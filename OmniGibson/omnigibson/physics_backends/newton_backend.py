@@ -1934,9 +1934,8 @@ class NewtonBackend(PhysicsBackend):
                     if bounding[approximation]:
                         builder.approximate_meshes(method, shape_indices=bounding[approximation])
 
-            if gm.RENDER_BACKEND != "kit":
-                # add_usd()'s own visual import is off; bake textured render-only shapes for Newton's viewers.
-                # Kit renders the stage's own visual meshes instead.
+            if self.sim.render_backend.requires_physics_visual_shapes:
+                # Main's Kit backend and Warp read scene visuals directly from USD.
                 add_usd_visual_shapes(newton, builder, self.sim.stage, obj.prim_path, info["path_body_map"])
 
             path_body_map.update(info["path_body_map"])
