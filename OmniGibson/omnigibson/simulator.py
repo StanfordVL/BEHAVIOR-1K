@@ -287,7 +287,7 @@ def _launch_simulator(*args, **kwargs):
 
             # Set the viewer camera, on any render backend that can render cameras
             if gm.RENDER_VIEWER_CAMERA and self._render_backend.supports_camera_capture:
-                self._set_viewer_camera(viewer_width=viewer_width, viewer_height=viewer_height)
+                self._render_backend.setup_viewer_camera(viewer_width, viewer_height)
 
             # Enable the USD edit guard - from now on, any USD edits outside editing_usd() will crash
             self._enable_usd_guard()

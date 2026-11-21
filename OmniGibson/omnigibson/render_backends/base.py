@@ -50,6 +50,9 @@ class RenderBackend(ABC):
 
     # ---- Simulator setup hooks ----
 
+    def setup_viewer_camera(self, viewer_width, viewer_height):
+        self.sim._set_viewer_camera(viewer_width=viewer_width, viewer_height=viewer_height)
+
     def apply_renderer_settings(self):
         """
         Applies this backend's renderer/lighting settings. Called once from `Simulator.__init__`.
