@@ -174,6 +174,8 @@ def _raise_vbd_contact_threads_per_body():
 
     import warp as wp
 
+    # (Newton 1.8+ also has a per-solver count for summing the cloth contacts, see
+    # _raise_vbd_solver_contact_threads(), but still uses this one for the body-body contacts and the proxy harvest)
     names = ("rigid_vbd_kernels", "solver_vbd", "vbd_coupling_kernels")
     modules = [importlib.import_module(f"newton._src.solvers.vbd.{name}") for name in names]
     current = [m for m in modules if hasattr(m, "_NUM_CONTACT_THREADS_PER_BODY")]
@@ -209,6 +211,69 @@ def _gather_body_states_kernel():
 
     _GATHER_BODY_STATES_KERNEL = gather_body_states
     return gather_body_states
+
+
+def _raise_vbd_solver_contact_threads(solver):
+    """
+    Newton 1.8+'s per-solver version of _raise_vbd_contact_threads_per_body(): it picks 128 threads per body only when
+    the cloth has >= 4096 particles per body, 4 otherwise, which a towel on a table in a furnished room isn't (one body
+    takes ~1000 contacts, but there are ~140 bodies). Raises it to _VBD_CONTACT_THREADS_PER_BODY, with its launch block
+    sizes
+    """
+    if (
+        getattr(solver, "_body_particle_contact_threads", _VBD_CONTACT_THREADS_PER_BODY)
+        >= _VBD_CONTACT_THREADS_PER_BODY
+    ):
+        return
+    from newton._src.solvers.vbd import solver_vbd
+
+    solver._body_particle_contact_threads = _VBD_CONTACT_THREADS_PER_BODY
+    if hasattr(solver, "_rigid_color_block_dims"):
+        solver._rigid_color_block_dims = tuple(
+            (
+                dims[0],
+                dims[1],
+                solver_vbd._select_rigid_block_dim(group.size * _VBD_CONTACT_THREADS_PER_BODY, solver.device),
+            )
+            for dims, group in zip(solver._rigid_color_block_dims, solver.model.body_color_groups)
+        )
+
+
+def _reset_mpm_grid(mpm, particle_q):
+    """
+    Reallocates @mpm's fixed grid around the particles at @particle_q. Newton 1.7's SolverImplicitMPM rebuilt a cleared
+    scratchpad on its next step. Later versions allocate the grid, and the fields that persist across steps sized to it,
+    once in their constructor and only refresh per-step data after that: a fresh scratchpad alone left those fields
+    sized to the old grid, and a grid grown over a second scene's particles segfaulted rasterizing the colliders. Redo
+    the constructor's allocation instead
+    """
+    import newton
+    import warp as wp
+    from packaging.version import Version
+
+    if mpm._scratchpad is None or Version(newton.__version__).release < (1, 8):
+        mpm._scratchpad = None
+        return
+    from newton._src.solvers.implicit_mpm.solver_implicit_mpm import ImplicitMPMScratchpad, LastStepData
+
+    mpm._last_step_data = LastStepData()
+    with wp.ScopedDevice(mpm.model.device):
+        mpm._scratchpad = ImplicitMPMScratchpad()
+        mpm._rebuild_scratchpad(mpm._particles_to_cells(particle_q))
+        mpm._require_velocity_space_fields(mpm._scratchpad, mpm._mpm_model.has_compliant_particles)
+        mpm._require_collision_space_fields(mpm._scratchpad, mpm._last_step_data)
+        mpm._require_strain_space_fields(mpm._scratchpad, mpm._last_step_data)
+        if mpm._sparse_rebuildable and mpm.collider_basis[:3] != "pic":
+            mpm._last_step_data.require_keyed_impulses(mpm._scratchpad.collider_node_count, mpm.model.device)
+    mpm._velocity_nodes_per_strain_sample = (
+        mpm._scratchpad.velocity_nodes_per_element if mpm.strain_basis != "Q1" and mpm.velocity_basis == "Q1" else -1
+    )
+
+
+def _mpm_grid_allocated(mpm):
+    """Whether @mpm has a fixed grid allocated, see _reset_mpm_grid()"""
+    scratch = mpm._scratchpad
+    return scratch is not None and scratch.grid is not None
 
 
 def _interpolate_body_poses(body_q_a, body_q_b, t):
@@ -2755,7 +2820,7 @@ class NewtonBackend(PhysicsBackend):
                 # Its constructor allocated the fixed grid around the cloth particles too, before they became
                 # collider particles: a towel parked away from the fluid stretched the grid over both. Reallocate it
                 # on the next step
-                solver._scratchpad = None
+                _reset_mpm_grid(solver, model.particle_q)
             return solver
         finally:
             margin.copy_(original)
@@ -3057,12 +3122,14 @@ class NewtonBackend(PhysicsBackend):
         import newton
 
         _raise_vbd_contact_threads_per_body()
-        return newton.solvers.SolverVBD(
+        solver = newton.solvers.SolverVBD(
             model=model,
             iterations=self._CLOTH_VBD_ITERATIONS,
             friction_epsilon=self._CLOTH_FRICTION_EPSILON,
             rigid_body_particle_contact_buffer_size=max(256, 4 * model.particle_count),
         )
+        _raise_vbd_solver_contact_threads(solver)
+        return solver
 
     def _add_cloth_object(self, builder, obj, path_cloth_particle_map):
         """
@@ -3425,14 +3492,14 @@ class NewtonBackend(PhysicsBackend):
         positions = _wp_to_torch(self._state_0.particle_q)[:, :3]
         positions = th.cat([positions[start:end] for start, end in spans])
         lower, upper = positions.min(dim=0).values, positions.max(dim=0).values
-        if mpm._scratchpad is None or self._fluid_grid_bounds is None:
+        if not _mpm_grid_allocated(mpm) or self._fluid_grid_bounds is None:
             # The grid gets allocated around the particles' current bounds on the next step
             self._fluid_grid_bounds = (lower, upper)
             return
         grid_lower, grid_upper = self._fluid_grid_bounds
         reach = mpm.grid_padding * mpm.voxel_size - self._FLUID_GRID_EDGE_MARGIN
         if bool((lower < grid_lower - reach).any() or (upper > grid_upper + reach).any()):
-            mpm._scratchpad = None
+            _reset_mpm_grid(mpm, self._state_0.particle_q)
             self._fluid_grid_bounds = (lower, upper)
 
     def _notify_fluid_particles_changed(self, mpm, grid_changed):
@@ -3442,7 +3509,7 @@ class NewtonBackend(PhysicsBackend):
         mpm.notify_model_changed(newton.ModelFlags.MODEL_PROPERTIES)
         if grid_changed:
             # A "fixed" grid is allocated once around the active particles, so new particles may fall outside it
-            mpm._scratchpad = None
+            _reset_mpm_grid(mpm, self._state_0.particle_q)
             self._fluid_grid_bounds = None
         # The surfaces' particle masks (see get_fluid_surface_meshes()) follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
