@@ -8,7 +8,7 @@ from omnigibson.macros import gm
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
-from omnigibson.utils.constants import PrimType
+from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import _live_matrix_from_pose
@@ -2171,6 +2171,14 @@ class NewtonBackend(PhysicsBackend):
             SolverImplicitMPM.register_custom_attributes(builder)
 
         objects = [obj for scene in self.sim.scenes for obj in scene.objects]
+        if any(
+            obj.category in GROUND_CATEGORIES and obj.prim_type != PrimType.CLOTH and obj.fixed_base for obj in objects
+        ):
+            # The ground plane coincides with the floors' tops and took their contacts and rays, so collide with
+            # the floors only (rigid fixed ones: a lone cloth carpet fell through)
+            builder.shape_flags[ground_shape] = int(builder.shape_flags[ground_shape]) & ~int(
+                newton.ShapeFlags.COLLIDE_SHAPES | newton.ShapeFlags.COLLIDE_PARTICLES
+            )
 
         from omnigibson.robots import Robot
 
