@@ -120,6 +120,7 @@ def _assign(wp_array, idx, value):
     target[idx] = th.as_tensor(value).reshape(-1).to(device=target.device, dtype=target.dtype)
 
 
+_GATHER_BODY_STATES_KERNEL = None
 _CLAMP_PROXY_FORCES_KERNEL = None
 
 
@@ -184,6 +185,51 @@ def _raise_vbd_contact_threads_per_body():
     threads = wp.constant(_VBD_CONTACT_THREADS_PER_BODY)
     for m in current:
         m._NUM_CONTACT_THREADS_PER_BODY = threads
+
+
+def _gather_body_states_kernel():
+    """Warp kernel copying body poses and velocities @ids of @src_q/@src_qd to @out_q/@out_qd, built lazily"""
+    global _GATHER_BODY_STATES_KERNEL
+    if _GATHER_BODY_STATES_KERNEL is not None:
+        return _GATHER_BODY_STATES_KERNEL
+
+    import warp as wp
+
+    @wp.kernel
+    def gather_body_states(
+        ids: wp.array(dtype=wp.int32),
+        src_q: wp.array(dtype=wp.transform),
+        src_qd: wp.array(dtype=wp.spatial_vector),
+        out_q: wp.array(dtype=wp.transform),
+        out_qd: wp.array(dtype=wp.spatial_vector),
+    ):
+        i = wp.tid()
+        out_q[i] = src_q[ids[i]]
+        out_qd[i] = src_qd[ids[i]]
+
+    _GATHER_BODY_STATES_KERNEL = gather_body_states
+    return gather_body_states
+
+
+def _interpolate_body_poses(body_q_a, body_q_b, t):
+    """(N, 7) body poses @t of the way from @body_q_a to @body_q_b (positions linearly, rotations normalized-linearly)"""
+    if t == 0.0:
+        return body_q_a.clone()
+    if t == 1.0:
+        return body_q_b.clone()
+    quat_a, quat_b = body_q_a[:, 3:7], body_q_b[:, 3:7]
+    # The shorter way around
+    quat_b = th.where((quat_a * quat_b).sum(dim=1, keepdim=True) < 0, -quat_b, quat_b)
+    quat = th.nn.functional.normalize(quat_a + (quat_b - quat_a) * t, dim=1)
+    return th.cat([body_q_a[:, :3] + (body_q_b[:, :3] - body_q_a[:, :3]) * t, quat], dim=1)
+
+
+def _quat_rotate_batch(q, v):
+    """Elementwise batched rotate v (N, 3) by q (N, 4) xyzw."""
+    qxyz = q[..., :3]
+    qw = q[..., 3:4]
+    t = 2.0 * th.linalg.cross(qxyz, v, dim=-1)
+    return v + qw * t + th.linalg.cross(qxyz, t, dim=-1)
 
 
 class _SceneQueryHit:
@@ -1138,6 +1184,23 @@ class NewtonBackend(PhysicsBackend):
         # Newton collision pipeline feeding the plain (rigid-only) SolverMuJoCo path -- see _rebuild()
         self._rigid_collision_pipeline = None
         self._mpm_in_place = False
+        # SolverImplicitMPM stepping the fluid once per step after the cloth substeps, when both are in the scene
+        self._fluid_solver = None
+        # SolverCoupledProxy stepping it against the rigid bodies, see _make_coupled_fluid_solver()
+        self._fluid_coupled = None
+        # (body_q, body_qd) warp arrays of where the rigid bodies end each fluid substep, which it replays
+        self._fluid_rigid_end = None
+        # CUDA graph replaying a fluid substep, and the key it was captured for; the key a graph gets captured for on
+        # the next substep (see _step_fluid())
+        self._fluid_graph = None
+        self._fluid_graph_key = None
+        self._fluid_graph_pending_key = None
+        self._fluid_graph_disabled = False
+        # [mesh, cloth particle ids, triangles, last positions] of the fluid's cloth collider, see
+        # _make_fluid_cloth_collider()
+        self._fluid_cloth_collider = None
+        # (body_count, 6) wrench the fluid put on each body over the last step, see _coupled_fluid_body_wrenches()
+        self._fluid_body_wrench = None
         self._pre_step_cb = None
         self._post_step_cb = None
         self._joint_break_cb = None
@@ -1456,6 +1519,10 @@ class NewtonBackend(PhysicsBackend):
                 substep_dt = self.get_physics_dt() / self._PARTICLE_SUBSTEPS
                 # Hold an applied force through every substep, so it delivers one full physics step's impulse
                 applied_body_f = self._applied_body_forces()
+                if self._fluid_body_wrench is not None and applied_body_f is not None:
+                    # Along with the fluid's push over the previous step
+                    applied_body_f += self._fluid_body_wrench
+                body_q_begin = _wp_to_torch(self._state_0.body_q).clone() if self._fluid_coupled is not None else None
                 for i in range(self._PARTICLE_SUBSTEPS):
                     if self._kinematic_moves:
                         self._apply_kinematic_moves((i + 1) / self._PARTICLE_SUBSTEPS)
@@ -1479,6 +1546,47 @@ class NewtonBackend(PhysicsBackend):
                     self._hold_cloth_particles()
                     self._held_cloth_particles = None
                 self._stepped_since_rebuild = True
+                if self._fluid_solver is not None:
+                    # Then the fluid, in one step, against the cloth's new pose
+                    self._keep_fluid_grid_around_particles()
+                    self._sync_fluid_cloth_collider()
+                    # SolverImplicitMPM zeroes every particle's velocity before giving the fluid's theirs back, and
+                    # the cloth, its velocity lost every step, fell at a few mm per step
+                    particle_qd = _wp_to_torch(self._state_0.particle_qd)
+                    cloth_ids = self._fluid_cloth_collider[1]
+                    cloth_qd = particle_qd[cloth_ids].clone()
+                    if self._fluid_coupled is not None:
+                        # In _FLUID_SUBSTEPS substeps, each against the bodies where they were partway through the
+                        # step, with the velocities that carried them to where they ended it (see
+                        # _make_coupled_fluid_solver())
+                        body_q, body_qd = _wp_to_torch(self._state_0.body_q), _wp_to_torch(self._state_0.body_qd)
+                        body_q_end, body_qd_end = body_q.clone(), body_qd.clone()
+                        step_body_qd = self._step_body_velocities(body_q_begin)
+                        n_sub = self._FLUID_SUBSTEPS
+                        wrench = None
+                        applied_wrench = self._fluid_body_wrench
+                        for k in range(n_sub):
+                            if applied_wrench is not None:
+                                # It rewinds the push the bodies got over this step, which is the last step's mean
+                                # push, not the push it found in its own last substep
+                                self._set_coupled_fluid_body_wrenches(applied_wrench)
+                            _wp_to_torch(self._fluid_rigid_end[0]).copy_(
+                                _interpolate_body_poses(body_q_begin, body_q_end, (k + 1) / n_sub)
+                            )
+                            _wp_to_torch(self._fluid_rigid_end[1]).copy_(step_body_qd)
+                            body_q.copy_(_interpolate_body_poses(body_q_begin, body_q_end, k / n_sub))
+                            self._step_fluid(self.get_physics_dt() / n_sub)
+                            sub_wrench = self._coupled_fluid_body_wrenches()
+                            wrench = sub_wrench if wrench is None else wrench + sub_wrench
+                        body_q.copy_(body_q_end)
+                        body_qd.copy_(body_qd_end)
+                        # Their mean push over the step
+                        self._fluid_body_wrench = wrench / n_sub
+                    else:
+                        self._fluid_solver.step(
+                            self._state_0, self._state_0, self._control, None, self.get_physics_dt()
+                        )
+                    particle_qd[cloth_ids] = cloth_qd
             else:
                 # Replay this substep from a CUDA graph when one is available.
                 step_dt = self.get_physics_dt()
@@ -2314,13 +2422,23 @@ class NewtonBackend(PhysicsBackend):
         self._bvh_dirty = False
 
         self._mpm_in_place = False
+        self._fluid_solver = None
+        self._fluid_coupled = None
+        self._fluid_cloth_collider = None
+        self._fluid_body_wrench = None
         has_cloth = bool(path_cloth_particle_map)
         has_fluid = any(end > start for start, end in path_fluid_particle_map.values())
         has_rigid = self._model.joint_count > 0
         self._rigid_collision_pipeline = None
-        if has_cloth and has_fluid:
-            raise NotImplementedError("Newton backend does not support cloth and fluid in the same scene yet")
-        if has_fluid and has_rigid:
+        # With both cloth and fluid, the cloth path below steps the cloth (and rigid bodies) alone, and a separate MPM
+        # solver then steps the fluid
+        cloth_with_fluid = has_cloth and has_fluid
+        cloth_particles = (
+            [i for start, end in path_cloth_particle_map.values() for i in range(start, end)]
+            if cloth_with_fluid
+            else None
+        )
+        if has_fluid and has_rigid and not cloth_with_fluid:
             from newton.solvers.experimental.coupled import SolverCoupledProxy
 
             rigid_body_indices = list(range(self._model.body_count))
@@ -2366,7 +2484,7 @@ class NewtonBackend(PhysicsBackend):
             self._collision_pipeline = newton.CollisionPipeline(self._model, soft_contact_max=0)
             self._contacts = self._collision_pipeline.contacts()
             self._mpm_in_place = True
-        elif has_fluid:
+        elif has_fluid and not cloth_with_fluid:
             # Fluid but no rigid bodies.
             mpm_config = self._make_mpm_config()
             self._solver = self._make_mpm_solver(self._model, mpm_config)
@@ -2385,7 +2503,7 @@ class NewtonBackend(PhysicsBackend):
                     SolverCoupledProxy.Entry(
                         name="vbd",
                         solver=lambda v: self._make_vbd_solver(v),
-                        particles=list(range(self._model.particle_count)),
+                        particles=cloth_particles or list(range(self._model.particle_count)),
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
@@ -2406,15 +2524,31 @@ class NewtonBackend(PhysicsBackend):
                     iterations=1,
                 ),
             )
-            self._collision_pipeline = self._make_particle_collision_pipeline()
+            self._collision_pipeline = self._make_particle_collision_pipeline(cloth_particles)
             self._contacts = self._collision_pipeline.contacts()
             self._mpm_in_place = False
         elif self._model.particle_count > 0:
             # Particles/cloth but no rigid bodies
             self._model.soft_contact_ke = self._CLOTH_SOFT_CONTACT_KE
             self._model.soft_contact_kd = self._CLOTH_SOFT_CONTACT_KD
-            self._solver = self._make_vbd_solver(self._model)
-            self._collision_pipeline = self._make_particle_collision_pipeline()
+            if cloth_with_fluid:
+                from newton.solvers.experimental.coupled import SolverCoupled
+
+                # Coupled only so VBD steps just the cloth particles. SolverCoupledProxy would step it only as part of
+                # a proxy, and without one it left the cloth where it was
+                self._solver = SolverCoupled(
+                    model=self._model,
+                    entries=[
+                        SolverCoupled.Entry(
+                            name="vbd",
+                            solver=lambda v: self._make_vbd_solver(v),
+                            particles=cloth_particles,
+                        )
+                    ],
+                )
+            else:
+                self._solver = self._make_vbd_solver(self._model)
+            self._collision_pipeline = self._make_particle_collision_pipeline(cloth_particles)
             self._contacts = self._collision_pipeline.contacts()
             self._mpm_in_place = False
         elif self._model.joint_count > 0:
@@ -2440,6 +2574,13 @@ class NewtonBackend(PhysicsBackend):
         else:
             self._collision_pipeline = None
             self._solver = None
+        if cloth_with_fluid and has_rigid:
+            self._fluid_coupled = self._make_coupled_fluid_solver(cloth_particles)
+            self._fluid_solver = self._fluid_coupled.solver("mpm")
+        elif cloth_with_fluid:
+            self._fluid_solver = self._make_mpm_solver(
+                self._model, self._make_mpm_config(), cloth_particles=cloth_particles
+            )
 
         self._elevate_low_friction_geom_priority(low_friction_body_idx)
         self._fix_cross_object_constraint_frames()
@@ -2541,12 +2682,16 @@ class NewtonBackend(PhysicsBackend):
             nconmax=self._RIGID_CONTACT_MAX,
         )
 
-    def _make_mpm_solver(self, model, config):
+    def _make_mpm_solver(self, model, config, cloth_particles=None):
         """
         SolverImplicitMPM for @model. It takes its colliders' thickness from the shape margins, which are 0 here, so
         water leaked through thin walls (e.g. a pot's): raise them to _FLUID_COLLIDER_THICKNESS while it reads them,
         then restore them for the rigid contacts.
+
+        With @cloth_particles, the solver steps after the cloth path (see step_physics_once()), the cloth a thin shell
+        moving with it (see _sync_fluid_cloth_collider()).
         """
+        import newton
         import warp as wp
         from newton.solvers import SolverImplicitMPM
 
@@ -2554,9 +2699,263 @@ class NewtonBackend(PhysicsBackend):
         original = margin.clone()
         margin.clamp_(min=self._FLUID_COLLIDER_THICKNESS)
         try:
-            return SolverImplicitMPM(model=model, config=config)
+            solver = SolverImplicitMPM(model=model, config=config)
+            if cloth_particles is not None:
+                # The default colliders: static shapes (body -1) and each body's shapes that collide with particles
+                shape_flags = model.shape_flags.numpy()
+                shape_body = model.shape_body.numpy()
+                collides = (shape_flags & int(newton.ShapeFlags.COLLIDE_PARTICLES)) != 0
+                body_ids = sorted({int(body) for body in shape_body[collides]})
+                cloth_mesh = self._make_fluid_cloth_collider(cloth_particles)
+                # SolverImplicitMPM would simulate the cloth particles as fluid too, unless they belong to a
+                # (particle-driven) deformable collider: give them one with a single triangle, far away. Inside
+                # SolverCoupledProxy, it moves that triangle onto the cloth along with its velocities, which it then
+                # needs (without them, it crashed on an illegal memory access)
+                unused_mesh = wp.Mesh(
+                    points=wp.full(len(cloth_particles), wp.vec3(1.0e6), dtype=wp.vec3, device=model.device),
+                    indices=wp.array([0, 1, 2], dtype=wp.int32, device=model.device),
+                    velocities=wp.zeros(len(cloth_particles), dtype=wp.vec3, device=model.device),
+                )
+                n_bodies = len(body_ids)
+                solver.setup_collider(
+                    collider_meshes=[None] * n_bodies + [cloth_mesh, unused_mesh],
+                    collider_body_ids=body_ids + [None, None],
+                    collider_margins=[None] * n_bodies + [self._FLUID_COLLIDER_THICKNESS, 0.0],
+                    collider_particle_ids=[None] * (n_bodies + 1) + [cloth_particles],
+                    # The rigid bodies keep their masses (kinematic ones none), so the fluid's push on them accounts
+                    # for how they give way to it: they only get it afterwards (see _make_coupled_fluid_solver()),
+                    # and as immovable walls a light container filled with fluid got pushed ever harder and flung its
+                    # fluid. The cloth doesn't get the push
+                )
+                # Its constructor allocated the fixed grid around the cloth particles too, before they became
+                # collider particles: a towel parked away from the fluid stretched the grid over both. Reallocate it
+                # on the next step
+                solver._scratchpad = None
+            return solver
         finally:
             margin.copy_(original)
+
+    # Fluid substeps per physics step with cloth in the scene, see step_physics_once(). The rigid bodies step in the
+    # cloth path's substeps, and against them in a single fluid step, a beaker gripped by R1Pro let a particle through
+    # its bottom every few seconds in a third of the pours; in two, none in 6 pours
+    _FLUID_SUBSTEPS = 2
+
+    # Half the thickness (m) of the shell around the cloth that the fluid collides against, see
+    # _make_fluid_cloth_collider()
+    _FLUID_CLOTH_SHELL_HALF_THICKNESS = 0.001
+
+    def _make_fluid_cloth_collider(self, cloth_particles):
+        """
+        Mesh for the fluid to collide against the cloth: a closed, thin shell around it, from a layer of the cloth's
+        triangles on either side and faces joining them along its edges. SolverImplicitMPM tells a collider's inside
+        from its outside by its faces' normals, so an open cloth mesh itself would let water through from one side.
+        """
+        import warp as wp
+
+        device = self._model.device.alias
+        cloth_ids = th.tensor(cloth_particles, dtype=th.long, device=device)
+        tris = th.searchsorted(cloth_ids, th.as_tensor(self._model.tri_indices.numpy(), dtype=th.long, device=device))
+        n = len(cloth_ids)
+        # Edges of a single triangle bound the cloth, each in its triangle's winding
+        edges = th.cat([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]])
+        _, edge_ids, counts = th.unique(th.sort(edges, dim=1).values, dim=0, return_inverse=True, return_counts=True)
+        a, b = edges[counts[edge_ids] == 1].T
+        # Front layer at [0, n), back layer (reversed winding) at [n, 2n), and two triangles per boundary edge
+        indices = th.cat(
+            [tris, tris[:, [0, 2, 1]] + n, th.stack([b, a, a + n], dim=1), th.stack([b, a + n, b + n], dim=1)]
+        )
+        points = wp.zeros(2 * n, dtype=wp.vec3, device=self._model.device)
+        velocities = wp.zeros(2 * n, dtype=wp.vec3, device=self._model.device)
+        self._fluid_cloth_collider = [None, cloth_ids, tris, None]
+        # Built around the cloth's current pose: a BVH built around placeholder points stays slow to refit and query
+        self._sync_fluid_cloth_collider(points, velocities)
+        mesh = wp.Mesh(
+            points=points, indices=wp.from_torch(indices.flatten().to(th.int32).contiguous()), velocities=velocities
+        )
+        self._fluid_cloth_collider[0] = mesh
+        return mesh
+
+    def _sync_fluid_cloth_collider(self, points=None, velocities=None):
+        """
+        Moves the fluid's cloth collider (see _make_fluid_cloth_collider()) to the cloth's current pose, or writes its
+        vertex @points and @velocities if given
+        """
+        import warp as wp
+
+        mesh, cloth_ids, tris, prev_q = self._fluid_cloth_collider
+        q = _wp_to_torch(self._state_0.particle_q)[cloth_ids, :3]
+        # The cloth's velocity over the whole step: its particle velocities are just its last substep's
+        qd = th.zeros_like(q) if prev_q is None else (q - prev_q) / self.get_physics_dt()
+        self._fluid_cloth_collider[3] = q
+        # Area-weighted vertex normals
+        face_normals = th.linalg.cross(q[tris[:, 1]] - q[tris[:, 0]], q[tris[:, 2]] - q[tris[:, 0]])
+        normals = th.zeros_like(q).index_add_(0, tris.flatten(), face_normals.repeat_interleave(3, dim=0))
+        offset = self._FLUID_CLOTH_SHELL_HALF_THICKNESS * th.nn.functional.normalize(normals, dim=1)
+        wp.to_torch(mesh.points if points is None else points).copy_(th.cat([q + offset, q - offset]))
+        wp.to_torch(mesh.velocities if velocities is None else velocities).copy_(th.cat([qd, qd]))
+        if points is None:
+            mesh.refit()
+
+    def _step_fluid(self, dt):
+        """
+        Steps the fluid's SolverCoupledProxy (see _make_coupled_fluid_solver()) by @dt on state_0, replaying a CUDA
+        graph when it can: uncaptured, SolverImplicitMPM spends most of a step rebuilding its function spaces on the
+        host. A graph holds for as long as the fluid solver keeps its grid and particle flags (it reallocates them when
+        particles near the grid's edge, or get added or removed): after a change, one step runs uncaptured and the next
+        is captured.
+        """
+        import warp as wp
+
+        mpm = self._fluid_solver
+        key = (id(self._state_0), dt, id(mpm._scratchpad), id(mpm._mpm_model.particle_flags))
+        if self._fluid_graph is not None and key == self._fluid_graph_key:
+            wp.capture_launch(self._fluid_graph)
+            return
+        self._fluid_graph = None
+        use_graph = gm.USE_NEWTON_STEP_GRAPH and not self._fluid_graph_disabled and not self._model.device.is_cpu
+        if use_graph and key == self._fluid_graph_pending_key:
+            try:
+                with wp.ScopedCapture() as capture:
+                    self._fluid_coupled.step(self._state_0, self._state_0, self._control, None, dt)
+                self._fluid_graph, self._fluid_graph_key = capture.graph, key
+                wp.capture_launch(self._fluid_graph)
+                return
+            except Exception as e:
+                # Not fatal: stay on the uncaptured path, just slower
+                self._fluid_graph_disabled = True
+                log.warning(f"Newton fluid step graph capture failed ({e}); falling back to uncaptured steps.")
+        self._fluid_coupled.step(self._state_0, self._state_0, self._control, None, dt)
+        self._fluid_graph_pending_key = (id(self._state_0), dt, id(mpm._scratchpad), id(mpm._mpm_model.particle_flags))
+
+    def _make_coupled_fluid_solver(self, cloth_particles):
+        """
+        SolverCoupledProxy stepping the fluid against the rigid bodies as the fluid-only path's does (see
+        _rebuild_impl()), so newton's own code syncs the bodies into it, rewinds their lagged push and harvests it: with
+        those written out by hand, a beaker held still leaked its fluid through its bottom a particle every few
+        seconds. The bodies still step with the cloth in the cloth path, so its "rigid" entry doesn't step them: it
+        replays where that left them (_fluid_rigid_end), and the fluid's push reaches them through
+        _coupled_fluid_body_wrenches().
+        """
+        import newton
+        import warp as wp
+        from newton.solvers.experimental.coupled import CouplingInterface, SolverCoupledProxy
+
+        backend = self
+
+        class _ReplayRigidSolver(newton.solvers.SolverBase, CouplingInterface):
+            """Steps the rigid bodies to where the cloth path left them (_fluid_rigid_end)"""
+
+            def __init__(self, model):
+                super().__init__(model)
+                self.body_local_to_global = None
+
+            def step(self, state_in, state_out, control, contacts, dt):
+                # A warp kernel on fixed buffers, so a CUDA graph can replay it (see _step_fluid())
+                body_q, body_qd = backend._fluid_rigid_end
+                ids = self.body_local_to_global
+                wp.launch(
+                    _gather_body_states_kernel(),
+                    dim=ids.shape[0],
+                    inputs=[ids, body_q, body_qd],
+                    outputs=[state_out.body_q, state_out.body_qd],
+                    device=self.model.device,
+                )
+
+        bodies = list(range(self._model.body_count))
+        body_flags = self._model.body_flags.numpy()
+        kinematic = int(newton.BodyFlags.KINEMATIC)
+        kinematic_bodies = [i for i in bodies if body_flags[i] & kinematic]
+        dynamic_bodies = [i for i in bodies if not body_flags[i] & kinematic]
+        no_proxy_collisions = lambda _model: None
+        mpm_config = self._make_mpm_config()
+        solver = SolverCoupledProxy(
+            model=self._model,
+            entries=[
+                SolverCoupledProxy.Entry(
+                    name="mpm",
+                    solver=lambda v: self._make_mpm_solver(v, mpm_config, cloth_particles=cloth_particles),
+                    particles=list(range(self._model.particle_count)),
+                    in_place=True,
+                ),
+                SolverCoupledProxy.Entry(name="rigid", solver=_ReplayRigidSolver, bodies=bodies),
+            ],
+            coupling=SolverCoupledProxy.Config(
+                proxies=[
+                    SolverCoupledProxy.Proxy(
+                        source="rigid",
+                        destination="mpm",
+                        bodies=group,
+                        mass_scale=1.0,
+                        mode=mode,
+                        collision_pipeline=no_proxy_collisions,
+                    )
+                    for group, mode in ((dynamic_bodies, "lagged"), (kinematic_bodies, "staggered"))
+                    if group
+                ],
+                iterations=1,
+            ),
+        )
+        solver.solver("rigid").body_local_to_global = wp.array(
+            solver._entries["rigid"].body_local_to_global.numpy(), dtype=wp.int32, device=self._model.device
+        )
+        self._fluid_rigid_end = (
+            wp.zeros(self._model.body_count, dtype=wp.transform, device=self._model.device),
+            wp.zeros(self._model.body_count, dtype=wp.spatial_vector, device=self._model.device),
+        )
+        self._fluid_graph = self._fluid_graph_key = self._fluid_graph_pending_key = None
+        return solver
+
+    def _coupled_fluid_body_wrenches(self):
+        """(body_count, 6) lagged push SolverCoupledProxy harvested from the fluid for each body, see
+        _make_coupled_fluid_solver()"""
+        import warp as wp
+
+        rigid = self._fluid_coupled._entries["rigid"]
+        local_to_global = wp.to_torch(rigid.body_local_to_global).long()
+        wrench = th.zeros((self._model.body_count, 6), dtype=th.float32, device=local_to_global.device)
+        for proxy in self._fluid_coupled._proxy_mappings:
+            if proxy.src_name != "rigid":
+                continue
+            proxy_ids = wp.to_torch(proxy.source_local_to_proxy_global).long()
+            hit = proxy_ids >= 0
+            wrench[local_to_global[hit]] += wp.to_torch(proxy.coupling_forces)[proxy_ids[hit]]
+        return wrench
+
+    def _set_coupled_fluid_body_wrenches(self, wrench):
+        """Sets the lagged push SolverCoupledProxy rewinds from the bodies to @wrench (body_count, 6), the inverse of
+        _coupled_fluid_body_wrenches()"""
+        import warp as wp
+
+        rigid = self._fluid_coupled._entries["rigid"]
+        local_to_global = wp.to_torch(rigid.body_local_to_global).long()
+        for proxy in self._fluid_coupled._proxy_mappings:
+            # Lagged proxies only: staggered ones (kinematic bodies) get no push
+            if proxy.src_name != "rigid" or int(proxy.mode) != 0:
+                continue
+            proxy_ids = wp.to_torch(proxy.source_local_to_proxy_global).long()
+            hit = proxy_ids >= 0
+            wp.to_torch(proxy.coupling_forces)[proxy_ids[hit]] = wrench[local_to_global[hit]].to(
+                wp.to_torch(proxy.coupling_forces).dtype
+            )
+
+    def _step_body_velocities(self, body_q_begin):
+        """
+        (body_count, 6) velocities that carry the bodies from @body_q_begin to their poses on state_0 over the step, as
+        the fluid-only path's single MuJoCo step gives them to the fluid: their own end-of-step velocities don't, since
+        the cloth path splits the step into substeps (nor do kinematic moves have any), and the bottom of a rising
+        container then caught up with its fluid and let it through
+        """
+        dt = self.get_physics_dt()
+        body_q = _wp_to_torch(self._state_0.body_q)
+        com = _wp_to_torch(self._model.body_com)
+        quat_begin, quat_end = body_q_begin[:, 3:7], body_q[:, 3:7]
+        lin = (body_q[:, :3] + _quat_rotate_batch(quat_end, com)) - (
+            body_q_begin[:, :3] + _quat_rotate_batch(quat_begin, com)
+        )
+        rel = T.quat_multiply(quat_end.T, th.cat([-quat_begin[:, :3], quat_begin[:, 3:]], dim=1).T).T
+        # The shorter way around
+        rel = th.where(rel[:, 3:] < 0, -rel, rel)
+        return th.cat([lin, T.quat2axisangle(rel)], dim=1) / dt
 
     def _clamp_cloth_proxy_forces(self):
         """
@@ -2843,6 +3242,9 @@ class NewtonBackend(PhysicsBackend):
             )
             positions = th.as_tensor(positions, dtype=particle_q.dtype, device=particle_q.device).reshape(-1, 3)
             particle_q[idx, :3] = positions
+            if self._fluid_cloth_collider is not None:
+                # A jump, not motion the fluid's cloth collider should take as velocity
+                self._fluid_cloth_collider[3] = None
             # Hold them there through the next step: left free, VBD pulled them back toward the rest of the cloth every
             # step while they kept being placed (e.g. dragging a carpet's edge to fold it), until it blew up
             if self._held_cloth_particles is not None:
@@ -2942,7 +3344,18 @@ class NewtonBackend(PhysicsBackend):
         """
         from newton.solvers.experimental.coupled import SolverCoupledProxy
 
-        if not self._mpm_in_place or self._solver is None or self._rebuilding or self.is_stopped():
+        if self._rebuilding or self.is_stopped():
+            return None
+        if self._fluid_coupled is not None:
+            # As the fluid-only path's: its "mpm" entry holds every particle in order
+            return (
+                self._fluid_solver,
+                [self._model, self._fluid_solver.model],
+                [self._state_0, self._state_1, self._fluid_coupled.entry_state("mpm", "input")],
+            )
+        if self._fluid_solver is not None:
+            return self._fluid_solver, [self._model], [self._state_0, self._state_1]
+        if not self._mpm_in_place or self._solver is None:
             return None
         if not isinstance(self._solver, SolverCoupledProxy):
             return self._solver, [self._model], [self._state_0, self._state_1]
@@ -3176,12 +3589,15 @@ class NewtonBackend(PhysicsBackend):
         """
         import warp as wp
 
-        if not self._mpm_in_place:
+        if not self._mpm_in_place and self._fluid_solver is None:
             return {}
         from newton.solvers.experimental.coupled import SolverCoupledProxy
 
-        # SolverImplicitMPM has a `solver` attribute too, so check the type
-        mpm = self._solver.solver("mpm") if isinstance(self._solver, SolverCoupledProxy) else self._solver
+        if self._fluid_solver is not None:
+            mpm = self._fluid_solver
+        else:
+            # SolverImplicitMPM has a `solver` attribute too, so check the type
+            mpm = self._solver.solver("mpm") if isinstance(self._solver, SolverCoupledProxy) else self._solver
         if self._fluid_surface_cache.get("solver") is not mpm:
             # Each rebuild makes a new solver (and particle layout), so the extraction contexts are per solver
             self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "flags": {}}
@@ -3195,8 +3611,8 @@ class NewtonBackend(PhysicsBackend):
                 )
             if system_name not in cache["flags"]:
                 flags = None
-                if len(systems) > 1:
-                    # Surface only this system's particles, so separate fluids don't merge into one mesh
+                if (start, end) != (0, self._model.particle_count):
+                    # Surface only this system's particles, so separate fluids (or cloth) don't merge into one mesh
                     flags = mpm._mpm_model.particle_flags.numpy().copy()
                     flags[:start] = 0
                     flags[end:] = 0
