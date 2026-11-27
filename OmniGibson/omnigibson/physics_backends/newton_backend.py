@@ -8,7 +8,7 @@ from omnigibson.macros import gm
 from omnigibson.physics_backends.base import PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
-from omnigibson.utils.constants import PrimType
+from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import _live_matrix_from_pose
@@ -2014,6 +2014,16 @@ class NewtonBackend(PhysicsBackend):
             SolverImplicitMPM.register_custom_attributes(builder)
 
         objects = [obj for scene in self.sim.scenes for obj in scene.objects]
+        if any(
+            obj.category in GROUND_CATEGORIES and obj.prim_type != PrimType.CLOTH and obj.fixed_base for obj in objects
+        ):
+            # A scene with its own floors has their tops where the ground plane is. The plane then took the weight of
+            # whatever stood on a floor (e.g. all of a robot's wheel contact force, leaving the floor untouched, so
+            # BDDL's "(ontop agent floor)" failed) and caught the rays meant for the floor. Collide with the floors only.
+            # (Fixed rigid ones: GROUND_CATEGORIES also has carpets, and a cloth carpet alone fell through the floor)
+            builder.shape_flags[ground_shape] = int(builder.shape_flags[ground_shape]) & ~int(
+                newton.ShapeFlags.COLLIDE_SHAPES | newton.ShapeFlags.COLLIDE_PARTICLES
+            )
 
         from omnigibson.robots import Robot
 
