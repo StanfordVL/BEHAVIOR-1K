@@ -2629,7 +2629,10 @@ class NewtonBackend(PhysicsBackend):
     # pokes out the far side of thin walls
     _FLUID_SURFACE_COLLIDER_DEPTH = 0.5 * _FLUID_COLLIDER_THICKNESS
     _FLUID_SURFACE_KWARGS = dict(
-        threshold=0.25,
+        # Density (fraction of packed particles') below which there's no surface. At the dam-break example's 0.25, the sparse edge of
+        # a puddle spreading over a tabletop (MPM has no surface tension) got none, so the drawn puddle shrank as its
+        # particles spread; at 0.1 it follows them (0.05 bulged past them)
+        threshold=0.1,
         smooth_lambda=0.0,
         anisotropic=True,
         kernel_scale=0.6,
