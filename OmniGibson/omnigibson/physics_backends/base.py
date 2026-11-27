@@ -24,6 +24,8 @@ class PhysicsBackend(ABC):
     supports_contact_reporting = False
     # How far (m) above a collider a physical particle may come to rest, which particle contact checks allow for
     particle_contact_slack = 0.0
+    # Whether cloth particles live in the mesh's USD points while simulating, see ClothPrim
+    cloth_particles_in_usd = True
 
     def __init__(self, sim=None):
         self.sim = sim
