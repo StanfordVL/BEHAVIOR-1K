@@ -2039,9 +2039,23 @@ class NewtonBackend(PhysicsBackend):
             return
         for path in notice.GetResyncedPaths():
             prim = stage.GetPrimAtPath(path.GetPrimPath())
+            # Removed visual particles (e.g. wiped-off dust) have no physics, and rebuilding for them reset the cloth
+            if (not prim or not prim.IsValid()) and self._is_visual_particle_path(path.GetPrimPath()):
+                continue
             if not prim or not prim.IsValid() or prim.IsA(lazy.pxr.UsdPhysics.Joint):
                 self._joints_dirty = True
                 return
+
+    def _is_visual_particle_path(self, path):
+        """Whether @path (an Sdf.Path) names a particle of an active visual particle system."""
+        from omnigibson.systems.macro_particle_system import MacroVisualParticleSystem
+
+        name = path.name
+        for scene in self.sim.scenes:
+            for system in scene.active_systems.values():
+                if isinstance(system, MacroVisualParticleSystem) and system.particle_name_prefix in name:
+                    return True
+        return False
 
     def _apply_floor_contact_friction(self, builder, robot, robot_path_body_map):
         # Holonomic only: a differential-drive robot needs friction at these links for traction.
