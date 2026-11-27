@@ -19,6 +19,9 @@ class PhysicsBackend(ABC):
     # How far (m) above a collider's surface a physical (fluid/granular) particle may come to rest, which contact checks
     # against particles need to allow for
     particle_contact_slack = 0.0
+    # Whether cloth particles are the mesh prim's USD points while simulating (False: the backend keeps them in its own
+    # state, see ClothPrim)
+    cloth_particles_in_usd = True
 
     def __init__(self, sim=None):
         self.sim = sim
