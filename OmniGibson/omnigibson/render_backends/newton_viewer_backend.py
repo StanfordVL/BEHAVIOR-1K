@@ -91,6 +91,9 @@ class _NewtonCameraResource:
         self._viewer.begin_frame(0.0)
         self._viewer.log_state(backend._state_0)
         _log_fluid_surfaces(self._viewer, backend)
+        if backend._path_cloth_particle_map:
+            # Cloth is drawn as its mesh: its particles would show as beads all over it
+            self._viewer.show_particles = False
         self._viewer.end_frame()
 
         # (H, W, 3) uint8, host copy regardless of the viewer's own rendering device.
