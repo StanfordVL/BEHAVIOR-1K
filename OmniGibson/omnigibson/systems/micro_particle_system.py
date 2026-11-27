@@ -843,6 +843,15 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         # This is simply the contact offset
         return self._particle_contact_offset
 
+    def _create_backend_particle_system(self):
+        """Registers this system with a non-PhysX physics backend, along with the properties of its particles"""
+        og.sim.physics_backend.create_particle_system(
+            self.name,
+            particle_radius=self.particle_radius,
+            particle_density=self.particle_density,
+            material="viscous" if self.is_fluid and self.is_viscous else "fluid" if self.is_fluid else "granular",
+        )
+
     @property
     def particle_density(self):
         """
@@ -945,7 +954,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         # n_instancers == 0 assertion), so instancer_idn/particle_group/orientations/scales/
         # prototype_indices are ignored for this backend (no physical meaning for pointlike particles).
         if gm.PHYSICS_BACKEND != "physx":
-            og.sim.physics_backend.create_particle_system(self.name)
+            self._create_backend_particle_system()
             og.sim.physics_backend.generate_particles(self.name, positions, velocities=velocities)
             return None
 
@@ -1408,7 +1417,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         velocities = th.cat([v.to(positions.device) for v in velocities]) if velocities else th.zeros((0, 3))
 
         backend = og.sim.physics_backend
-        backend.create_particle_system(self.name)
+        self._create_backend_particle_system()
         n_particles = len(backend.get_particle_positions(self.name))
         if n_particles != len(positions):
             # A count change is structural (a model rebuild); otherwise just overwrite the live state

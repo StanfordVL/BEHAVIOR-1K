@@ -506,7 +506,7 @@ class PhysXBackend(PhysicsBackend):
 
     # PhysX particle systems go through MicroPhysicalParticleSystem/PhysxParticleInstancer directly, not these.
 
-    def create_particle_system(self, system_name):
+    def create_particle_system(self, system_name, particle_radius=None, particle_density=None, material=None):
         raise NotImplementedError(
             "PhysX particle-system creation goes through MicroPhysicalParticleSystem/"
             "PhysxParticleInstancer directly, not this abstraction."

@@ -1090,6 +1090,8 @@ class NewtonBackend(PhysicsBackend):
         self._path_fluid_particle_map = {}  # system_name -> (particle_start, particle_end) in the CURRENT model
         # system_name -> end of its preallocated particle slots in the CURRENT model (see generate_particles())
         self._fluid_particle_capacity = {}
+        # system_name -> (particle radius, particle density, material), see create_particle_system()
+        self._fluid_system_props = {}
         # MPM per-particle state of a freshly created particle (see generate_particles())
         self._fluid_mpm_state_defaults = {}
         # Active fluid particles' (lower, upper) bounds when the fixed MPM grid was last allocated
@@ -1855,13 +1857,14 @@ class NewtonBackend(PhysicsBackend):
             if n_particles > 0:
                 # Preallocate inactive particle slots, so particles can be added later without rebuilding the model
                 n_free = max(n_particles, self._FLUID_MIN_FREE_PARTICLES)
+                radius, mass, material = self._fluid_particle_props(system_name)
                 builder.add_particles(
                     pos=[wp.vec3(*p) for p in pos.tolist()] + [wp.vec3(*pos[0].tolist())] * n_free,
                     vel=[wp.vec3(*v) for v in vel.tolist()] + [wp.vec3(0.0, 0.0, 0.0)] * n_free,
-                    mass=[self._FLUID_DEFAULT_PARTICLE_MASS] * (n_particles + n_free),
-                    radius=[self._FLUID_DEFAULT_PARTICLE_RADIUS] * (n_particles + n_free),
+                    mass=[mass] * (n_particles + n_free),
+                    radius=[radius] * (n_particles + n_free),
                     flags=[int(newton.ParticleFlags.ACTIVE)] * n_particles + [0] * n_free,
-                    custom_attributes=self._FLUID_MATERIAL_DEFAULTS,
+                    custom_attributes=material,
                 )
             path_fluid_particle_map[system_name] = (particle_start, particle_start + n_particles)
             self._fluid_particle_capacity[system_name] = builder.particle_count
@@ -2201,11 +2204,18 @@ class NewtonBackend(PhysicsBackend):
     # Fluid (SolverImplicitMPM) defaults: water as in newton's example_mpm_water_dam_break.py -- frictionless, with
     # newton's own (incompressible) yield defaults.
     _FLUID_DEFAULT_PARTICLE_RADIUS = 0.01
-    _FLUID_DEFAULT_PARTICLE_MASS = 1000.0 * (2 * _FLUID_DEFAULT_PARTICLE_RADIUS) ** 3
+    _FLUID_DEFAULT_PARTICLE_DENSITY = 1000.0
     _FLUID_MATERIAL_DEFAULTS = {
         "mpm:friction": 0.0,
         "mpm:tensile_yield_ratio": 1.0,
         "mpm:viscosity": 0.0,
+    }
+    # MPM materials by create_particle_system() material: viscous fluids (e.g. honey) as in newton's
+    # example_mpm_viscous.py, and frictional, cohesionless granular materials (e.g. salt) as in example_mpm_granular.py
+    _PARTICLE_MATERIALS = {
+        "fluid": _FLUID_MATERIAL_DEFAULTS,
+        "viscous": {**_FLUID_MATERIAL_DEFAULTS, "mpm:viscosity": 50.0},
+        "granular": {"mpm:friction": 0.68, "mpm:tensile_yield_ratio": 0.0, "mpm:viscosity": 0.0},
     }
     # Minimum number of inactive particle slots preallocated per particle system (see generate_particles())
     _FLUID_MIN_FREE_PARTICLES = 1024
@@ -2393,12 +2403,27 @@ class NewtonBackend(PhysicsBackend):
             "vel": _wp_to_torch(self._state_0.particle_qd)[start:end, :3].clone(),
         }
 
-    def create_particle_system(self, system_name):
+    def create_particle_system(self, system_name, particle_radius=None, particle_density=None, material=None):
         if system_name not in self._fluid_systems:
             self._fluid_systems[system_name] = {
                 "pos": th.zeros((0, 3), device=self.sim.device),
                 "vel": th.zeros((0, 3), device=self.sim.device),
             }
+        radius, density, mat = self._fluid_system_props.get(system_name, (None, None, "fluid"))
+        self._fluid_system_props[system_name] = (
+            radius if particle_radius is None else float(particle_radius),
+            density if particle_density is None else float(particle_density),
+            mat if material is None else material,
+        )
+
+    def _fluid_particle_props(self, system_name):
+        """(particle radius, particle mass, MPM material attributes) of @system_name's particles"""
+        radius, density, material = self._fluid_system_props.get(system_name, (None, None, "fluid"))
+        radius = self._FLUID_DEFAULT_PARTICLE_RADIUS if radius is None else radius
+        density = self._FLUID_DEFAULT_PARTICLE_DENSITY if density is None else density
+        # SolverImplicitMPM takes each particle's volume to be (2 * radius)^3, so this mass gives it @density
+        mass = density * (2.0 * radius) ** 3
+        return radius, mass, self._PARTICLE_MATERIALS[material]
 
     def _live_fluid_solver(self):
         """
@@ -2595,7 +2620,7 @@ class NewtonBackend(PhysicsBackend):
                 system["vel"] = velocities
 
     # Surface reconstruction settings from newton's example_mpm_water_dam_break.py, with the voxel sized to
-    # _FLUID_VOXEL_SIZE and the kernel to the particle radius
+    # _FLUID_VOXEL_SIZE and the kernel to each system's particle radius (see _fluid_surface_kwargs())
     _FLUID_SURFACE_VOXEL_SIZE = 0.3 * _FLUID_VOXEL_SIZE
     # Surface kernel radius in particle radii. Wider than the gap the collider thickness keeps (plus the wall), the
     # surface reaches through thin container walls: 6 cm (6 of the former 1 cm radii) and 4 radii both did
@@ -2604,9 +2629,6 @@ class NewtonBackend(PhysicsBackend):
     # pokes out the far side of thin walls
     _FLUID_SURFACE_COLLIDER_DEPTH = 0.5 * _FLUID_COLLIDER_THICKNESS
     _FLUID_SURFACE_KWARGS = dict(
-        kernel_radius=max(
-            _FLUID_SURFACE_KERNEL_RADII * _FLUID_DEFAULT_PARTICLE_RADIUS, 1.5 * _FLUID_SURFACE_VOXEL_SIZE
-        ),
         threshold=0.25,
         smooth_lambda=0.0,
         anisotropic=True,
@@ -2622,6 +2644,14 @@ class NewtonBackend(PhysicsBackend):
         redistance_iterations=1,
         mesh_smooth_iterations=1,
     )
+
+    def _fluid_surface_kwargs(self, system_name):
+        """ParticleSurface settings for @system_name, with the kernel sized to its particles"""
+        radius = self._fluid_particle_props(system_name)[0]
+        return {
+            **self._FLUID_SURFACE_KWARGS,
+            "kernel_radius": max(self._FLUID_SURFACE_KERNEL_RADII * radius, 1.5 * self._FLUID_SURFACE_VOXEL_SIZE),
+        }
 
     def get_fluid_surface_meshes(self):
         """
@@ -2648,7 +2678,7 @@ class NewtonBackend(PhysicsBackend):
         for system_name, (start, end) in systems.items():
             if system_name not in cache["surfaces"]:
                 cache["surfaces"][system_name] = mpm.create_particle_surface(
-                    voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._FLUID_SURFACE_KWARGS
+                    voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._fluid_surface_kwargs(system_name)
                 )
             if system_name not in cache["flags"]:
                 flags = None
