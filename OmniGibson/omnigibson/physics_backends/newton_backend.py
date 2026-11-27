@@ -2828,7 +2828,8 @@ class NewtonBackend(PhysicsBackend):
     _FLUID_SURFACE_KWARGS = dict(
         # Any wider and it reaches through thin container walls
         kernel_radius=max(2.5 * _FLUID_TYPICAL_PARTICLE_RADIUS, 1.5 * _FLUID_SURFACE_VOXEL_SIZE),
-        threshold=0.25,
+        # Low enough that a puddle's sparse, spreading edge still gets a surface
+        threshold=0.1,
         smooth_lambda=0.0,
         anisotropic=True,
         kernel_scale=0.6,
