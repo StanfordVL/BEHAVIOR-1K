@@ -351,6 +351,13 @@ class PhysicsBackend(ABC):
         """Return the live (position, xyzw orientation) world pose of a tracked rigid body, or None if untracked."""
         return None
 
+    def set_kinematic_world_pose(self, prim_path, position, orientation):
+        """
+        Moves the kinematic-only rigid body at @prim_path to @position and xyzw @orientation while playing. Called
+        after its USD xform is written, so backends that pick that up on their own (e.g. PhysX) do nothing here.
+        """
+        pass
+
     # ---- Per-prim articulation view I/O (backs EntityPrim / JointPrim) ----
 
     @abstractmethod

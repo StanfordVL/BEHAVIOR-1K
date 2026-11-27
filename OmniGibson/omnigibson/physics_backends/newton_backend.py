@@ -1261,6 +1261,12 @@ class NewtonBackend(PhysicsBackend):
         self._cloth_stiffness_scale = {}  # cloth prim_path -> k its stiffness defaults were scaled by
         # Cloth particles placed by set_cloth_particle_positions(), held there through the next step
         self._held_cloth_particles = None
+        # body index -> its FIXED world joint, see set_kinematic_world_pose()
+        self._kinematic_world_joints = None
+        # Kinematic moves pending for the next step, see set_kinematic_world_pose()
+        self._kinematic_moves = {}
+        # Whether the model was stepped since its last rebuild
+        self._stepped_since_rebuild = False
         # Fluid/granular particles, keyed by instancer path (system prim path + instancer name, unique per scene)
         self._fluid_systems = {}  # instancer_path -> {"pos": (N, 3) tensor, "vel": (N, 3) tensor}
         self._fluid_instancers = {}  # instancer_path -> NewtonParticleInstancer
@@ -1588,7 +1594,9 @@ class NewtonBackend(PhysicsBackend):
                 substep_dt = self.get_physics_dt() / self._PARTICLE_SUBSTEPS
                 # Hold applied forces through every substep, so they deliver a full step's impulse
                 applied_body_f = self._applied_body_forces()
-                for _ in range(self._PARTICLE_SUBSTEPS):
+                for i in range(self._PARTICLE_SUBSTEPS):
+                    if self._kinematic_moves:
+                        self._apply_kinematic_moves((i + 1) / self._PARTICLE_SUBSTEPS)
                     if self._held_cloth_particles is not None:
                         self._hold_cloth_particles()
                     self._state_0.clear_forces()
@@ -1604,9 +1612,11 @@ class NewtonBackend(PhysicsBackend):
                         self._solver.step(self._state_0, self._state_1, self._control, self._contacts, substep_dt)
                         self._clamp_cloth_proxy_forces()
                     self._state_0, self._state_1 = self._state_1, self._state_0
+                self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
                     self._hold_cloth_particles()
                     self._held_cloth_particles = None
+                self._stepped_since_rebuild = True
             else:
                 # Replay this substep from a CUDA graph when one is available.
                 step_dt = self.get_physics_dt()
@@ -1798,6 +1808,62 @@ class NewtonBackend(PhysicsBackend):
             return None
         body_q = _wp_to_torch(self._state_0.body_q)
         return body_q[body_idx, :3].clone(), body_q[body_idx, 3:7].clone()
+
+    def set_kinematic_world_pose(self, prim_path, position, orientation):
+        # Rewrite the body's FIXED world joint, spreading the move over the cloth substeps like a PhysX kinematic target
+        if self._rebuilding or self.is_stopped() or self._state_0 is None or self._solver is None:
+            return
+        body_idx = self._path_body_map.get(prim_path)
+        if body_idx is None:
+            return
+        import newton
+
+        model = self._model
+        if self._kinematic_world_joints is None:
+            joint_parent, joint_child = model.joint_parent.numpy(), model.joint_child.numpy()
+            fixed = model.joint_type.numpy() == int(newton.JointType.FIXED)
+            self._kinematic_world_joints = {
+                int(joint_child[j]): j for j in range(model.joint_count) if fixed[j] and joint_parent[j] == -1
+            }
+        joint_idx = self._kinematic_world_joints.get(body_idx)
+        if joint_idx is None:
+            return
+        body_q = _wp_to_torch(self._state_0.body_q)
+        target = th.cat([th.as_tensor(position, dtype=th.float32), th.as_tensor(orientation, dtype=th.float32)])
+        target = target.to(body_q.device)
+        # Keep the pose this step started from
+        start = self._kinematic_moves[body_idx][1] if body_idx in self._kinematic_moves else body_q[body_idx].clone()
+        self._kinematic_moves[body_idx] = (joint_idx, start, target)
+        # Readers see the target right away, as on PhysX
+        body_q[body_idx] = target
+        # Teleport bodies placed before the first step after a rebuild
+        if not self._substeps_particles() or not self._stepped_since_rebuild:
+            self._apply_kinematic_moves(1.0)
+            self._kinematic_moves = {}
+
+    def _substeps_particles(self):
+        """Whether step_physics_once() splits each step into substeps (the cloth path)."""
+        return bool(self._path_cloth_particle_map)
+
+    def _apply_kinematic_moves(self, frac):
+        """Places every body moved by set_kinematic_world_pose() @frac of the way to its target pose."""
+        import newton
+
+        body_idx = list(self._kinematic_moves)
+        joint_idx, start, target = zip(*(self._kinematic_moves[b] for b in body_idx))
+        start, target = th.stack(start), th.stack(target)
+        pos = start[:, :3] + frac * (target[:, :3] - start[:, :3])
+        quat = T.quat_slerp(start[:, 3:], target[:, 3:], th.full((len(body_idx), 1), frac, device=start.device))
+        joint_X_c = _wp_to_torch(self._model.joint_X_c)[list(joint_idx)]
+        # A fixed joint places its child at X_p * inv(X_c), so X_p = pose * X_c
+        u, w, v = quat[:, :3], quat[:, 3:], joint_X_c[:, :3]
+        uv = th.linalg.cross(u, v)
+        joint_X_p = _wp_to_torch(self._model.joint_X_p)
+        joint_X_p[list(joint_idx), :3] = pos + v + 2.0 * (w * uv + th.linalg.cross(u, uv))
+        joint_X_p[list(joint_idx), 3:] = T.quat_multiply(quat.T, joint_X_c[:, 3:].T).T
+        _wp_to_torch(self._state_0.body_q)[body_idx] = th.cat([pos, quat], dim=1)
+        self._solver.notify_model_changed(newton.ModelFlags.JOINT_PROPERTIES)
+        self._bvh_dirty = True
 
     def before_play(self, sim):
         self._rebuild()
@@ -2147,6 +2213,9 @@ class NewtonBackend(PhysicsBackend):
         self._path_joint_map = path_joint_map
         self._path_cloth_particle_map = path_cloth_particle_map
         self._held_cloth_particles = None
+        self._kinematic_world_joints = None
+        self._kinematic_moves = {}
+        self._stepped_since_rebuild = False
 
         path_fluid_particle_map = {}
         self._fluid_particle_capacity = {}
