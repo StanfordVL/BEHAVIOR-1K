@@ -1923,6 +1923,17 @@ class NewtonBackend(PhysicsBackend):
                 hide_collision_shapes=True,
                 ignore_paths=getattr(obj, "ignore_paths", None) or ignore_paths_by_obj.get(obj),
             )
+            if has_fluid_particles:
+                # Keep bounding sphere/box approximations (e.g. R1Pro's wheels), which the MPM collider supports
+                bounding = {"boundingsphere": [], "boundingcube": []}
+                for path, shape_id in info["path_shape_map"].items():
+                    approximation = self.sim.stage.GetPrimAtPath(path).GetAttribute("physics:approximation").Get()
+                    if approximation is not None and str(approximation).lower() in bounding:
+                        bounding[str(approximation).lower()].append(shape_id)
+                for approximation, method in (("boundingsphere", "bounding_sphere"), ("boundingcube", "bounding_box")):
+                    if bounding[approximation]:
+                        builder.approximate_meshes(method, shape_indices=bounding[approximation])
+
             if gm.RENDER_BACKEND != "kit":
                 # add_usd()'s own visual import is off; bake textured render-only shapes for Newton's viewers.
                 # Kit renders the stage's own visual meshes instead.
