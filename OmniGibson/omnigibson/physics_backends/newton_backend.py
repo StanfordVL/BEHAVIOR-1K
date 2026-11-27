@@ -2404,6 +2404,8 @@ class NewtonBackend(PhysicsBackend):
     # Minimum inactive particle slots per particle instancer, see _add_fluid_particles()
     _FLUID_MIN_FREE_PARTICLES = 1024
     _FLUID_VOXEL_SIZE = 0.05
+    # MPM can't resolve colliders thinner than a voxel: particles may rest up to a voxel above them
+    particle_contact_slack = _FLUID_VOXEL_SIZE
     # How close (m) fluid particles may come to the fixed MPM grid's edge before it is reallocated
     _FLUID_GRID_EDGE_MARGIN = 0.5
     # Minimum MPM collider thickness (m): thinner leaked, thicker kept pushing the water near walls
