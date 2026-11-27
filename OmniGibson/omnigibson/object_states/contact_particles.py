@@ -52,16 +52,17 @@ class ContactParticles(RelativeObjectState, KinematicsMixin):
         # Grab the relaxed AABB of this object or its link for coarse filtering of particles to ignore checking
         lower, upper = self.obj.states[AABB].get_value() if link is None else link.visual_aabb
 
-        # Add margin for filtering inbound
-        lower = lower - (system.particle_radius + m.CONTACT_AABB_TOLERANCE)
-        upper = upper + (system.particle_radius + m.CONTACT_AABB_TOLERANCE)
+        # Add margin for filtering inbound, including how far above a surface the backend may rest particles
+        slack = og.sim.physics_backend.particle_contact_slack
+        lower = lower - (system.particle_radius + m.CONTACT_AABB_TOLERANCE + slack)
+        upper = upper + (system.particle_radius + m.CONTACT_AABB_TOLERANCE + slack)
 
         # Iterate over all particles and aggregate contacts
         positions = system.get_particles_position_orientation()[0]
         lower, upper = lower.to(positions.device), upper.to(positions.device)
         # Only check positions that are within the relaxed AABB of this object
         inbound_idxs = ((lower < positions) & (positions < upper)).all(dim=-1).nonzero()
-        dist = system.particle_contact_radius + m.CONTACT_TOLERANCE
+        dist = system.particle_contact_radius + m.CONTACT_TOLERANCE + slack
         for idx in inbound_idxs:
             og.sim.physics_backend.overlap_sphere(dist, positions[idx.item()].cpu().numpy(), report_hit, False)
 

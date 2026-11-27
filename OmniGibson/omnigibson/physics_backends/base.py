@@ -16,6 +16,9 @@ class PhysicsBackend(ABC):
     """
 
     supports_contact_reporting = False
+    # How far (m) above a collider's surface a physical (fluid/granular) particle may come to rest, which contact checks
+    # against particles need to allow for
+    particle_contact_slack = 0.0
 
     def __init__(self, sim=None):
         self.sim = sim
