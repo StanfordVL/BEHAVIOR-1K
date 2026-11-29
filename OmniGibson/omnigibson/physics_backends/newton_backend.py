@@ -5,7 +5,7 @@ import torch as th
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
-from omnigibson.physics_backends.base import PhysicsBackend
+from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import PrimType
@@ -716,10 +716,125 @@ class _NewtonBatchArticulationView:
             target[self._handles[row]._global_qd_idx] = data[row]
 
 
+class NewtonParticleInstancer(ParticleInstancer):
+    """
+    ParticleInstancer for a MicroPhysicalParticleSystem's particles in the Newton model; see
+    NewtonBackend.create_particle_instancer(). Newton simulates positions and velocities; orientations, scales and
+    prototype ids have no physical meaning for its pointlike particles, so they are only kept for state round-trips.
+    """
+
+    def __init__(self, backend, system, instancer_path, idn, particle_group):
+        self._backend = backend
+        self.system = system
+        self.instancer_path = instancer_path
+        self._idn = idn
+        self._particle_group = particle_group
+        device = backend.sim.device
+        self._orientations = th.zeros((0, 4), device=device)
+        self._scales = th.zeros((0, 3), device=device)
+        self._prototype_ids = th.zeros(0, dtype=th.int32, device=device)
+
+    @property
+    def scene(self):
+        return self.system.scene
+
+    @property
+    def idn(self):
+        return self._idn
+
+    @property
+    def particle_group(self):
+        return self._particle_group
+
+    @particle_group.setter
+    def particle_group(self, group):
+        self._particle_group = group
+
+    def add_particles(self, positions, velocities=None, orientations=None, scales=None, prototype_indices=None):
+        positions = th.as_tensor(positions, dtype=th.float32, device=self._backend.sim.device).reshape(-1, 3)
+        n_new = len(positions)
+        if orientations is None:
+            orientations = th.zeros((n_new, 4), device=positions.device)
+            orientations[:, -1] = 1.0
+        scales = th.ones((n_new, 3), device=positions.device) if scales is None else scales
+        prototype_indices = th.zeros(n_new, dtype=th.int32) if prototype_indices is None else prototype_indices
+        self._orientations = th.cat([self._orientations, th.as_tensor(orientations).to(positions).reshape(-1, 4)])
+        self._scales = th.cat([self._scales, th.as_tensor(scales).to(positions).reshape(-1, 3)])
+        self._prototype_ids = th.cat(
+            [self._prototype_ids, th.as_tensor(prototype_indices).to(self._prototype_ids).reshape(-1)]
+        )
+        self._backend._add_fluid_particles(self.instancer_path, positions, velocities=velocities)
+
+    def remove_particles(self, idxs):
+        if len(idxs) == 0:
+            return
+        keep = th.ones(len(self._orientations), dtype=th.bool, device=self._orientations.device)
+        keep[th.as_tensor(idxs, dtype=th.long, device=keep.device)] = False
+        self._orientations, self._scales, self._prototype_ids = (
+            self._orientations[keep],
+            self._scales[keep],
+            self._prototype_ids[keep],
+        )
+        self._backend._remove_fluid_particles(self.instancer_path, idxs)
+
+    def remove(self):
+        self._backend._remove_fluid_system(self.instancer_path)
+
+    @property
+    def particle_positions(self):
+        return self._backend._get_fluid_positions(self.instancer_path)
+
+    @particle_positions.setter
+    def particle_positions(self, pos):
+        if self.n_particles > 0 or len(pos) > 0:
+            self._backend._set_fluid_positions(self.instancer_path, self._checked(pos, 3))
+
+    @property
+    def particle_velocities(self):
+        return self._backend._get_fluid_velocities(self.instancer_path)
+
+    @particle_velocities.setter
+    def particle_velocities(self, vel):
+        if self.n_particles > 0 or len(vel) > 0:
+            self._backend._set_fluid_velocities(self.instancer_path, self._checked(vel, 3))
+
+    @property
+    def particle_orientations(self):
+        return self._orientations
+
+    @particle_orientations.setter
+    def particle_orientations(self, quat):
+        self._orientations = self._checked(quat, 4)
+
+    @property
+    def particle_scales(self):
+        return self._scales
+
+    @particle_scales.setter
+    def particle_scales(self, scales):
+        self._scales = self._checked(scales, 3)
+
+    @property
+    def particle_prototype_ids(self):
+        return self._prototype_ids
+
+    @particle_prototype_ids.setter
+    def particle_prototype_ids(self, prototype_ids):
+        self._prototype_ids = self._checked(prototype_ids, None).to(th.int32)
+
+    def _checked(self, values, width):
+        values = th.as_tensor(values, dtype=th.float32, device=self._backend.sim.device)
+        values = values.reshape(-1) if width is None else values.reshape(-1, width)
+        assert (
+            len(values) == self.n_particles
+        ), f"Got mismatch in particle setting size: {len(values)}, vs. number of particles {self.n_particles}!"
+        return values
+
+
 class _ParticleImportRoot:
     """
     Stands in for a scene object in _rebuild_impl()'s import loop, for a macro particle system. Imported from the
-    system prim  while ignoring every other child, e.g. the particle template.
+    system prim while ignoring every other child, e.g. the particle template.
     """
 
     prim_type = PrimType.RIGID
@@ -766,8 +881,6 @@ class _NewtonRigidBodyBatchView:
         if self._pattern is None:
             return
         backend = self._backend
-        # Only a view that would actually see the pending particles forces the deferred rebuild -- scene-wide views
-        # (RigidBodyViewAPI, RigidContactAPI) are re-created on every update_handles().
         if backend._macro_particles_dirty and _match_paths(self._pattern, backend._macro_particle_roots()):
             backend.ensure_model_current()
         if self._generation != backend._model_generation:
@@ -1080,12 +1193,10 @@ class NewtonBackend(PhysicsBackend):
         self._contacts_dirty = True
         self._rebuilding = False
         self._path_joint_map = {}
-        # Fluid/granular particle systems (MicroPhysicalParticleSystem, e.g. "water") -- their
-        # particle count changes at runtime (generate_particles()/remove_particles()), so the
-        # authoritative current state lives here (synced from the live model before each mutation),
-        # not just derived from a fixed USD mesh.
-        self._fluid_systems = {}  # system_name -> {"pos": (N, 3) tensor, "vel": (N, 3) tensor}
-        self._path_fluid_particle_map = {}  # system_name -> (particle_start, particle_end) in the CURRENT model
+        # Fluid/granular particles, keyed by instancer path (system prim path + instancer name, unique per scene)
+        self._fluid_systems = {}  # instancer_path -> {"pos": (N, 3) tensor, "vel": (N, 3) tensor}
+        self._fluid_instancers = {}  # instancer_path -> NewtonParticleInstancer
+        self._path_fluid_particle_map = {}  # instancer_path -> (particle_start, particle_end) in the CURRENT model
         self._fluid_surface_cache = {}  # see get_fluid_surface_meshes()
         self._articulation_handles = {}
         self._rigid_body_handles = {}
@@ -1099,8 +1210,6 @@ class NewtonBackend(PhysicsBackend):
         self._breakable_joints = {}
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
-        # Set when a body's density (or a zero mass, meaning "derive from density") is authored on a live
-        # model.
         self._mass_properties_dirty = False
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
@@ -1670,8 +1779,8 @@ class NewtonBackend(PhysicsBackend):
 
         from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes
 
-        for system_name in list(self._path_fluid_particle_map):
-            self._sync_fluid_system_from_model(system_name)
+        for instancer_path in list(self._path_fluid_particle_map):
+            self._sync_fluid_system_from_model(instancer_path)
         captured_state = self._capture_state()
         self._already_broken_joints = set()
 
@@ -1724,9 +1833,8 @@ class NewtonBackend(PhysicsBackend):
                 floating=not obj.fixed_base,
                 enable_self_collisions=False,
                 collapse_fixed_joints=False,
-                # Apply each collider's authored physics:approximation (convexHull on BEHAVIOR assets).
                 # Scenes with fluid keep the raw meshes:
-                # SolverImplicitMPM cannot build a collider from a convex mesh ("Shape type 10 not supported")
+                # SolverImplicitMPM cannot build a collider from a convex mesh.
                 skip_mesh_approximation=bool(self._fluid_systems),
                 load_visual_shapes=False,
                 schema_resolvers=[
@@ -1823,7 +1931,7 @@ class NewtonBackend(PhysicsBackend):
         self._path_joint_map = path_joint_map
 
         path_fluid_particle_map = {}
-        for system_name, particles in self._fluid_systems.items():
+        for instancer_path, particles in self._fluid_systems.items():
             particle_start = builder.particle_count
             pos = particles["pos"]
             vel = particles["vel"]
@@ -1834,7 +1942,7 @@ class NewtonBackend(PhysicsBackend):
                 radius=[self._FLUID_DEFAULT_PARTICLE_RADIUS] * len(pos),
                 custom_attributes=self._FLUID_MATERIAL_DEFAULTS,
             )
-            path_fluid_particle_map[system_name] = (particle_start, builder.particle_count)
+            path_fluid_particle_map[instancer_path] = (particle_start, builder.particle_count)
         self._path_fluid_particle_map = path_fluid_particle_map
 
         joint_qd_start = builder.joint_qd_start
@@ -2153,8 +2261,7 @@ class NewtonBackend(PhysicsBackend):
         self._model_generation += 1
         self._restore_state(captured_state)
 
-    # Fluid (SolverImplicitMPM) defaults: water as in newton's example_mpm_water_dam_break.py -- frictionless, with
-    # newton's own (incompressible) yield defaults.
+    # Fluid (SolverImplicitMPM) defaults.
     _FLUID_DEFAULT_PARTICLE_RADIUS = 0.01
     _FLUID_DEFAULT_PARTICLE_MASS = 1000.0 * (2 * _FLUID_DEFAULT_PARTICLE_RADIUS) ** 3
     _FLUID_MATERIAL_DEFAULTS = {
@@ -2189,8 +2296,7 @@ class NewtonBackend(PhysicsBackend):
         )
 
     def _make_mpm_config(self):
-        """SolverImplicitMPM.Config, validated standalone against a water-like blob (settles/spreads
-        flat under gravity, no explosion) -- matches newton's own coupled-MPM example's tuning."""
+        """SolverImplicitMPM.Config, matches newton's own coupled-MPM example's tuning."""
         from newton.solvers import SolverImplicitMPM
 
         config = SolverImplicitMPM.Config()
@@ -2237,7 +2343,8 @@ class NewtonBackend(PhysicsBackend):
                 "world_quat": world_quat,
             }
         for path, handle in self._rigid_body_handles.items():
-            if not handle.is_physics_handle_valid():
+            # Bodies removed since the last handle refresh, e.g. another scene's objects during og.clear()
+            if not handle.is_physics_handle_valid() or not self.sim.stage.GetPrimAtPath(handle.prim_path).IsValid():
                 continue
             pos, quat = handle.get_world_poses()
             captured["rigid_bodies"][path] = {
@@ -2314,65 +2421,96 @@ class NewtonBackend(PhysicsBackend):
 
     # ---- Fluid/granular particle-system state I/O ----
 
-    def _sync_fluid_system_from_model(self, system_name):
-        """Write the live model's current state for `system_name` back into self._fluid_systems, if built."""
-        if system_name not in self._path_fluid_particle_map:
+    def _sync_fluid_system_from_model(self, instancer_path):
+        """Write the live model's current state for `instancer_path` back into self._fluid_systems, if built."""
+        if instancer_path not in self._path_fluid_particle_map:
             return
-        start, end = self._path_fluid_particle_map[system_name]
+        start, end = self._path_fluid_particle_map[instancer_path]
         if end == start:
-            self._fluid_systems[system_name] = {
+            self._fluid_systems[instancer_path] = {
                 "pos": th.zeros((0, 3), dtype=th.float32, device=self.sim.device),
                 "vel": th.zeros((0, 3), dtype=th.float32, device=self.sim.device),
             }
             return
-        self._fluid_systems[system_name] = {
+        self._fluid_systems[instancer_path] = {
             "pos": _wp_to_torch(self._state_0.particle_q)[start:end, :3].clone(),
             "vel": _wp_to_torch(self._state_0.particle_qd)[start:end, :3].clone(),
         }
 
-    def create_particle_system(self, system_name):
-        if system_name not in self._fluid_systems:
-            self._fluid_systems[system_name] = {
-                "pos": th.zeros((0, 3), device=self.sim.device),
-                "vel": th.zeros((0, 3), device=self.sim.device),
-            }
+    def create_particle_instancer(
+        self, system, name, idn, particle_group, positions, velocities, orientations, scales, prototype_indices
+    ):
+        instancer = NewtonParticleInstancer(
+            backend=self,
+            system=system,
+            instancer_path=f"{system.prim_path}/{name}",
+            idn=idn,
+            particle_group=particle_group,
+        )
+        assert instancer.instancer_path not in self._fluid_systems, f"{instancer.instancer_path} already exists!"
+        self._fluid_systems[instancer.instancer_path] = {
+            "pos": th.zeros((0, 3), device=self.sim.device),
+            "vel": th.zeros((0, 3), device=self.sim.device),
+        }
+        self._fluid_instancers[instancer.instancer_path] = instancer
+        if len(positions) > 0:
+            instancer.add_particles(
+                positions=positions,
+                velocities=velocities,
+                orientations=orientations,
+                scales=scales,
+                prototype_indices=prototype_indices,
+            )
+        return instancer
 
-    def generate_particles(self, system_name, positions, velocities=None):
-        self._sync_fluid_system_from_model(system_name)
+    def get_fluid_system(self, instancer_path):
+        """The particle system owning @instancer_path, a get_fluid_surface_meshes() key."""
+        return self._fluid_instancers[instancer_path].system
+
+    def _remove_fluid_system(self, instancer_path):
+        n_particles = len(self._get_fluid_positions(instancer_path))
+        self._fluid_instancers.pop(instancer_path)
+        self._fluid_systems.pop(instancer_path)
+        self._path_fluid_particle_map.pop(instancer_path, None)
+        if n_particles > 0:
+            self._rebuild()
+
+    def _add_fluid_particles(self, instancer_path, positions, velocities=None):
+        self._sync_fluid_system_from_model(instancer_path)
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
         velocities = (
             th.zeros_like(positions)
             if velocities is None
             else th.as_tensor(velocities, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
         )
-        system = self._fluid_systems[system_name]
+        system = self._fluid_systems[instancer_path]
         system["pos"] = th.cat([system["pos"], positions])
         system["vel"] = th.cat([system["vel"], velocities])
-        self._path_fluid_particle_map.pop(system_name, None)
+        self._path_fluid_particle_map.pop(instancer_path, None)
         self._rebuild()
 
-    def remove_particles(self, system_name, idxs):
-        self._sync_fluid_system_from_model(system_name)
-        system = self._fluid_systems[system_name]
+    def _remove_fluid_particles(self, instancer_path, idxs):
+        self._sync_fluid_system_from_model(instancer_path)
+        system = self._fluid_systems[instancer_path]
         keep = th.ones(len(system["pos"]), dtype=th.bool, device=system["pos"].device)
         keep[th.as_tensor(idxs, dtype=th.long, device=system["pos"].device)] = False
         system["pos"] = system["pos"][keep]
         system["vel"] = system["vel"][keep]
-        self._path_fluid_particle_map.pop(system_name, None)
+        self._path_fluid_particle_map.pop(instancer_path, None)
         self._rebuild()
 
-    def get_particle_positions(self, system_name):
-        if system_name in self._path_fluid_particle_map:
-            start, end = self._path_fluid_particle_map[system_name]
+    def _get_fluid_positions(self, instancer_path):
+        if instancer_path in self._path_fluid_particle_map:
+            start, end = self._path_fluid_particle_map[instancer_path]
             if end == start:
                 return th.zeros((0, 3), dtype=th.float32, device=self.sim.device)
             return _wp_to_torch(self._state_0.particle_q)[start:end, :3]
-        return self._fluid_systems[system_name]["pos"]
+        return self._fluid_systems[instancer_path]["pos"]
 
-    def set_particle_positions(self, system_name, positions, idxs=None):
+    def _set_fluid_positions(self, instancer_path, positions, idxs=None):
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
-        if system_name in self._path_fluid_particle_map:
-            start, end = self._path_fluid_particle_map[system_name]
+        if instancer_path in self._path_fluid_particle_map:
+            start, end = self._path_fluid_particle_map[instancer_path]
             if end == start:
                 return
             particle_q = _wp_to_torch(self._state_0.particle_q)
@@ -2383,24 +2521,24 @@ class NewtonBackend(PhysicsBackend):
             )
             particle_q[idx, :3] = positions
         else:
-            system = self._fluid_systems[system_name]
+            system = self._fluid_systems[instancer_path]
             if idxs is not None:
                 system["pos"][idxs] = positions.to(system["pos"].device)
             else:
                 system["pos"] = positions
 
-    def get_particle_velocities(self, system_name):
-        if system_name in self._path_fluid_particle_map:
-            start, end = self._path_fluid_particle_map[system_name]
+    def _get_fluid_velocities(self, instancer_path):
+        if instancer_path in self._path_fluid_particle_map:
+            start, end = self._path_fluid_particle_map[instancer_path]
             if end == start:
                 return th.zeros((0, 3), dtype=th.float32, device=self.sim.device)
             return _wp_to_torch(self._state_0.particle_qd)[start:end, :3]
-        return self._fluid_systems[system_name]["vel"]
+        return self._fluid_systems[instancer_path]["vel"]
 
-    def set_particle_velocities(self, system_name, velocities, idxs=None):
+    def _set_fluid_velocities(self, instancer_path, velocities, idxs=None):
         velocities = th.as_tensor(velocities, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
-        if system_name in self._path_fluid_particle_map:
-            start, end = self._path_fluid_particle_map[system_name]
+        if instancer_path in self._path_fluid_particle_map:
+            start, end = self._path_fluid_particle_map[instancer_path]
             if end == start:
                 return
             particle_qd = _wp_to_torch(self._state_0.particle_qd)
@@ -2411,7 +2549,7 @@ class NewtonBackend(PhysicsBackend):
             )
             particle_qd[idx, :3] = velocities
         else:
-            system = self._fluid_systems[system_name]
+            system = self._fluid_systems[instancer_path]
             if idxs is not None:
                 system["vel"][idxs] = velocities.to(system["vel"].device)
             else:
@@ -2443,7 +2581,7 @@ class NewtonBackend(PhysicsBackend):
         Surface meshes reconstructed from the live MPM particles, for rendering fluid as a liquid instead of beads.
 
         Returns:
-            dict: system_name -> (vertices, indices, normals) warp arrays, or None if the system has no surface
+            dict: instancer_path -> (vertices, indices, normals) warp arrays, or None if the system has no surface
                 (e.g. a few isolated droplets). Empty if no fluid is currently simulated.
         """
         import warp as wp
@@ -2457,9 +2595,9 @@ class NewtonBackend(PhysicsBackend):
         cache = self._fluid_surface_cache
         systems = {name: span for name, span in self._path_fluid_particle_map.items() if span[1] > span[0]}
         meshes = {}
-        for system_name, (start, end) in systems.items():
-            if system_name not in cache["surfaces"]:
-                cache["surfaces"][system_name] = mpm.create_particle_surface(
+        for instancer_path, (start, end) in systems.items():
+            if instancer_path not in cache["surfaces"]:
+                cache["surfaces"][instancer_path] = mpm.create_particle_surface(
                     voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._FLUID_SURFACE_KWARGS
                 )
                 flags = None
@@ -2469,16 +2607,16 @@ class NewtonBackend(PhysicsBackend):
                     flags[:start] = 0
                     flags[end:] = 0
                     flags = wp.array(flags, dtype=wp.int32, device=self._model.device)
-                cache["flags"][system_name] = flags
+                cache["flags"][instancer_path] = flags
             mesh = mpm.extract_particle_surface(
                 self._state_0,
-                cache["surfaces"][system_name],
+                cache["surfaces"][instancer_path],
                 extrapolate_into_colliders=True,
                 collider_extrapolation_depth=2.0 * self._FLUID_SURFACE_VOXEL_SIZE,
-                particle_flags=cache["flags"][system_name],
+                particle_flags=cache["flags"][instancer_path],
             )
             vertices, indices, normals = mesh.to_arrays()
-            meshes[system_name] = None if vertices is None else (vertices, indices, normals)
+            meshes[instancer_path] = None if vertices is None else (vertices, indices, normals)
         return meshes
 
     def _sync_fk(self):

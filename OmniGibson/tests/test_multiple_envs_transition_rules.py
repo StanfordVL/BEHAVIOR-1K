@@ -9,7 +9,7 @@ world coordinates -- outside the cloned scene's own containers -- and the
 rules' Contains gate could then never pass outside env 0.
 
 Fixed by storing particle poses scene-relative in BaseSystem._dump_state /
-_load_state (mirroring PhysxParticleInstancer, which was already scene-aware).
+_load_state (mirroring ParticleInstancer, which was already scene-aware).
 
 Run standalone (one Environment per process):
   OMNIGIBSON_HEADLESS=1 pytest tests/test_multiple_envs_transition_rules.py -v -s
@@ -129,6 +129,7 @@ def test_cooking_physical_particle_rule_fires_per_scene_with_isolation(multi_env
         )
     og.sim.step()
     for s in range(N_ENVS):
+        assert water[s].n_particles == 1, f"scene {s}'s water holds another scene's particles"
         assert pots[s].states[Contains].get_value(rice[s]), f"setup failed: rice not contained in scene {s}"
         assert pots[s].states[Contains].get_value(water[s]), f"setup failed: water not contained in scene {s}"
 

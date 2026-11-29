@@ -1,4 +1,3 @@
-import math
 from types import SimpleNamespace
 
 import torch as th
@@ -6,14 +5,14 @@ import trimesh
 
 import omnigibson as og
 import omnigibson.lazy as lazy
-import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros, gm
 from omnigibson.prims.geom_prim import GeomPrim
 from omnigibson.prims.material_prim import OmniPBRMaterialPrim, OmniSurfaceMaterialPrim
+from omnigibson.physics_backends.base import ParticleInstancer
 from omnigibson.prims.prim_base import BasePrim
 from omnigibson.systems.system_base import BaseSystem, PhysicalParticleSystem
 from omnigibson.utils.numpy_utils import vtarray_to_torch
-from omnigibson.utils.physx_utils import create_physx_particle_system, create_physx_particleset_pointinstancer
+from omnigibson.utils.physx_utils import create_physx_particle_system
 from omnigibson.utils.python_utils import assert_valid_key, torch_delete
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import (
@@ -42,7 +41,7 @@ m.MIN_PARTICLE_CONTACT_OFFSET = 0.005  # Minimum particle contact offset for phy
 m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY = None  # If set, the maximum particle velocity for micro particle systems
 
 
-class PhysxParticleInstancer(BasePrim):
+class PhysxParticleInstancer(ParticleInstancer, BasePrim):
     """
     Simple class that wraps the raw omniverse point instancer prim and provides convenience functions for
     particle access
@@ -147,17 +146,6 @@ class PhysxParticleInstancer(BasePrim):
             self.particle_orientations = torch_delete(self.particle_orientations, idxs, dim=0)
             self.particle_scales = torch_delete(self.particle_scales, idxs, dim=0)
             self.particle_prototype_ids = torch_delete(self.particle_prototype_ids, idxs, dim=0)
-
-    def remove_all_particles(self):
-        self.remove_particles(idxs=th.arange(self.n_particles))
-
-    @property
-    def n_particles(self):
-        """
-        Returns:
-            int: Number of particles owned by this instancer
-        """
-        return len(self.particle_positions)
 
     @property
     def idn(self):
@@ -305,141 +293,6 @@ class PhysxParticleInstancer(BasePrim):
             prototype_ids.shape[0] == self.n_particles
         ), f"Got mismatch in particle setting size: {prototype_ids.shape[0]}, vs. number of particles {self.n_particles}!"
         self.set_attribute(attr="protoIndices", val=prototype_ids.int().cpu().numpy())
-
-    @property
-    def state_size(self):
-        # idn (1), particle_group (1), n_particles (1), and the corresponding states for each particle
-        # N * (pos (3) + vel (3) + orn (4) + scale (3) + prototype_id (1))
-        return 3 + self.n_particles * 14
-
-    def _dump_state(self):
-        if self.particle_positions.numel() == 0 and self.particle_orientations.numel() == 0:
-            local_positions, local_orientations = [], []
-        else:
-            local_positions = []
-            local_orientations = []
-            for global_pos, global_ori in zip(self.particle_positions, self.particle_orientations):
-                local_pos, local_ori = self.scene.convert_world_pose_to_scene_relative(
-                    global_pos,
-                    global_ori,
-                )
-                local_positions.append(local_pos)
-                local_orientations.append(local_ori)
-        return dict(
-            idn=self._idn,
-            particle_group=self.particle_group,
-            n_particles=self.n_particles,
-            particle_positions=(
-                th.stack(local_positions)
-                if len(local_positions) > 0
-                else th.empty(0, dtype=th.float32, device=og.sim.device)
-            ),
-            particle_velocities=self.particle_velocities,
-            particle_orientations=(
-                th.stack(local_orientations)
-                if len(local_orientations) > 0
-                else th.empty(0, dtype=th.float32, device=og.sim.device)
-            ),
-            particle_scales=self.particle_scales,
-            particle_prototype_ids=self.particle_prototype_ids,
-        )
-
-    def _load_state(self, state):
-        # Sanity check the identification number and particle group
-        assert self._idn == state["idn"], (
-            f"Got mismatch in identification number for this particle instancer when "
-            f"loading state! Should be: {self._idn}, got: {state['idn']}."
-        )
-        assert self.particle_group == state["particle_group"], (
-            f"Got mismatch in particle group for this particle "
-            f"instancer when loading state! Should be: {self.particle_group}, got: {state['particle_group']}."
-        )
-
-        local_positions = state["particle_positions"]
-        local_orientations = state["particle_orientations"]
-        if local_positions.numel() == 0 and local_orientations.numel() == 0:
-            global_positions, global_orientations = th.tensor([]), th.tensor([])
-            setattr(self, "particle_positions", global_positions)
-            setattr(self, "particle_orientations", global_orientations)
-        else:
-            global_positions, global_orientations = zip(
-                *[
-                    self.scene.convert_scene_relative_pose_to_world(local_pos, local_ori)
-                    for local_pos, local_ori in zip(local_positions, local_orientations)
-                ]
-            )
-            setattr(self, "particle_positions", th.stack(global_positions))
-            setattr(self, "particle_orientations", th.stack(global_orientations))
-
-        # Set values appropriately
-        keys = (
-            "particle_velocities",
-            "particle_scales",
-            "particle_prototype_ids",
-        )
-        for key in keys:
-            # Make sure the loaded state is a numpy array, it could have been accidentally casted into a list during
-            # JSON-serialization
-            val = th.tensor(state[key]) if not isinstance(state[key], th.Tensor) else state[key]
-            setattr(self, key, val)
-
-    def serialize(self, state):
-        return self.pack_state(state)
-
-    @staticmethod
-    def pack_state(state):
-        # Compress into a 1D array
-        device = state["particle_positions"].device
-        return th.cat(
-            [
-                th.tensor([state["idn"], state["particle_group"], state["n_particles"]], device=device),
-                state["particle_positions"].reshape(-1).to(device),
-                state["particle_velocities"].reshape(-1).to(device),
-                state["particle_orientations"].reshape(-1).to(device),
-                state["particle_scales"].reshape(-1).to(device),
-                state["particle_prototype_ids"].to(device),
-            ]
-        )
-
-    def deserialize(self, state):
-        # Sanity check the identification number
-        assert self._idn == state[0], (
-            f"Got mismatch in identification number for this particle instancer when "
-            f"deserializing state! Should be: {self._idn}, got: {state[0]}."
-        )
-        assert self.particle_group == state[1], (
-            f"Got mismatch in particle group for this particle "
-            f"instancer when deserializing state! Should be: {self.particle_group}, got: {state[1]}."
-        )
-        return self.unpack_state(state)
-
-    @staticmethod
-    def unpack_state(state):
-        # De-compress from 1D array
-        n_particles = int(state[2])
-        state_dict = dict(
-            idn=int(state[0]),
-            particle_group=int(state[1]),
-            n_particles=n_particles,
-        )
-
-        # Process remaining keys and reshape automatically
-        keys = (
-            "particle_positions",
-            "particle_velocities",
-            "particle_orientations",
-            "particle_scales",
-            "particle_prototype_ids",
-        )
-        sizes = ((n_particles, 3), (n_particles, 3), (n_particles, 4), (n_particles, 3), (n_particles,))
-
-        idx = 3
-        for key, size in zip(keys, sizes):
-            length = math.prod(size)
-            state_dict[key] = state[idx : idx + length].reshape(size)
-            idx += length
-
-        return state_dict, idx
 
 
 class MicroParticleSystem(BaseSystem):
@@ -715,13 +568,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
 
     @property
     def n_particles(self):
-        # Newton particles live directly in the backend's own model, not in a PhysxParticleInstancer
-        # (self.particle_instancers stays empty for this backend), so query the backend directly.
-        # object_states (Filled/Covered/Contains/particle_modifier) and transition_rules all read this
-        # to decide whether a system has any particles, so it must reflect the live backend state.
-        if self.initialized and gm.PHYSICS_BACKEND != "physx":
-            og.sim.physics_backend.create_particle_system(self.name)
-            return len(og.sim.physics_backend.get_particle_positions(self.name))
         return sum([instancer.n_particles for instancer in self.particle_instancers.values()])
 
     @property
@@ -778,14 +624,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         )
 
     def _clear(self):
-        if gm.PHYSICS_BACKEND != "physx":
-            # Backend-side particles live directly in the model, not in a PhysxParticleInstancer, so
-            # there's nothing in self.particle_instancers to clean up -- clear the backend's copy instead.
-            og.sim.physics_backend.create_particle_system(self.name)
-            n = len(og.sim.physics_backend.get_particle_positions(self.name))
-            if n > 0:
-                og.sim.physics_backend.remove_particles(self.name, list(range(n)))
-
         for prototype in self.particle_prototypes:
             og.sim.remove_prim(prototype)
 
@@ -815,10 +653,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         # We have the number of particle instancers (1), the instancer groups, particle groups, and,
         # number of particles in each instancer (3n),
         # and the corresponding states in each instancer (X)
-        if gm.PHYSICS_BACKEND != "physx":
-            # A single default instancer's worth, see _dump_backend_state()
-            n_particles = self.n_particles
-            return 1 if n_particles == 0 else 1 + 3 + 3 + 14 * n_particles
         return (
             1 + 3 * len(self.particle_instancers) + sum(inst.state_size for inst in self.particle_instancers.values())
         )
@@ -827,7 +661,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
     def default_particle_instancer(self):
         """
         Returns:
-            PhysxParticleInstancer: Default particle instancer for this particle system
+            ParticleInstancer: Default particle instancer for this particle system
         """
         # Default instancer is the 0th ID instancer
         name = self.particle_instancer_idn_to_name(idn=self.default_instancer_idn)
@@ -881,14 +715,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
             instancer_idn (None or int): Unique identification number of the particle instancer to delete the particles
                 from. If None, this system will delete particles from the default particle instancer
         """
-        # No PhysxParticleInstancer equivalent standalone -- Newton particles live directly in the
-        # backend's own model, with only a single global instancer's worth of concept needed (multiple
-        # instancers per system are already unsupported today, see generate_particle_instancer's own
-        # n_instancers == 0 assertion), so instancer_idn is ignored for this backend.
-        if gm.PHYSICS_BACKEND != "physx":
-            og.sim.physics_backend.remove_particles(self.name, idxs)
-            return
-
         # Create a new particle instancer if a new idn is requested, otherwise use the pre-existing one
         inst = (
             self.default_particle_instancer
@@ -934,20 +760,10 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
                 each particle. If None, will randomly sample from all available prototypes
 
         Returns:
-            PhysxParticleInstancer: Particle instancer that includes the generated particles
+            ParticleInstancer: Particle instancer that includes the generated particles
         """
         if not isinstance(positions, th.Tensor):
             positions = th.tensor(positions, dtype=th.float32)
-
-        # No PhysxParticleInstancer equivalent standalone -- Newton particles live directly in the
-        # backend's own model, with only a single global instancer's worth of concept needed (multiple
-        # instancers per system are already unsupported today, see generate_particle_instancer's own
-        # n_instancers == 0 assertion), so instancer_idn/particle_group/orientations/scales/
-        # prototype_indices are ignored for this backend (no physical meaning for pointlike particles).
-        if gm.PHYSICS_BACKEND != "physx":
-            og.sim.physics_backend.create_particle_system(self.name)
-            og.sim.physics_backend.generate_particles(self.name, positions, velocities=velocities)
-            return None
 
         # Create a new particle instancer if a new idn is requested, otherwise use the pre-existing one
         inst = (
@@ -987,8 +803,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
             )
 
         # Update semantics
-        prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(prim_path=self.prim_path)
-        add_semantic_label(prim=prim, label=self.name)
+        add_semantic_label(prim=og.sim.stage.GetPrimAtPath(self.prim_path), label=self.name)
 
         return inst
 
@@ -1027,7 +842,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
                 each particle. If None, will use all 0s (i.e.: the first prototype created)
 
         Returns:
-            PhysxParticleInstancer: Generated particle instancer
+            ParticleInstancer: Generated particle instancer
         """
         # Run sanity checks
         assert self.initialized, "Must initialize system before generating particle instancers!"
@@ -1047,34 +862,17 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         # Generate standardized prim path for this instancer
         name = self.particle_instancer_idn_to_name(idn=idn)
 
-        # Create the instancer
-        instance = create_physx_particleset_pointinstancer(
-            name=name,
-            particle_system_path=self.prim_path,
-            physx_particle_system_path=self.system_prim_path,
-            particle_group=particle_group,
-            positions=th.zeros((n_particles, 3)) if positions is None else positions,
-            self_collision=self.self_collision,
-            fluid=self.is_fluid,
-            particle_mass=None,
-            particle_density=self.particle_density,
-            orientations=orientations,
-            velocities=velocities,
-            angular_velocities=None,
-            scales=self.sample_scales(n=n_particles) if scales is None else scales,
-            prototype_prim_paths=[pp.prim_path for pp in self.particle_prototypes],
-            prototype_indices=prototype_indices,
-            enabled=not self.visual_only,
-        )
-
-        # Create the instancer object that wraps the raw prim
-        instancer = PhysxParticleInstancer(
-            relative_prim_path=absolute_prim_path_to_scene_relative(self.scene, instance.GetPrimPath().pathString),
+        instancer = og.sim.physics_backend.create_particle_instancer(
+            system=self,
             name=name,
             idn=idn,
+            particle_group=particle_group,
+            positions=th.zeros((n_particles, 3)) if positions is None else positions,
+            velocities=velocities,
+            orientations=orientations,
+            scales=self.sample_scales(n=n_particles) if scales is None else scales,
+            prototype_indices=prototype_indices,
         )
-        instancer.load(self.scene)
-        instancer.initialize()
         self.particle_instancers[name] = instancer
 
         return instancer
@@ -1210,16 +1008,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         return f"{self.name}Instancer{idn}"
 
     def get_particles_position_orientation(self):
-        # Newton particles live directly in the backend's own model, not in a PhysxParticleInstancer.
-        # Orientations have no physical meaning for MPM's pointlike particles (see generate_particles());
-        # report canonical orientation for every particle so shape-matched callers (e.g. ContactParticles'
-        # AABB pre-filter, ParticleRemover's visual/cloth-path particle selection) don't break.
-        if self.initialized and gm.PHYSICS_BACKEND != "physx":
-            og.sim.physics_backend.create_particle_system(self.name)
-            positions = og.sim.physics_backend.get_particle_positions(self.name)
-            orientations = th.zeros((len(positions), 4))
-            orientations[:, -1] = 1.0
-            return positions, orientations
         return self.default_particle_instancer.particle_positions, self.default_particle_instancer.particle_orientations
 
     def get_particles_local_pose(self):
@@ -1233,11 +1021,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         return self.get_particle_position_orientation(idx=idx)
 
     def set_particles_position_orientation(self, positions=None, orientations=None):
-        if self.initialized and gm.PHYSICS_BACKEND != "physx":
-            # orientations are ignored -- no physical meaning for Newton's pointlike particles.
-            if positions is not None:
-                og.sim.physics_backend.set_particle_positions(self.name, positions)
-            return
         if positions is not None:
             self.default_particle_instancer.particle_positions = positions
         if orientations is not None:
@@ -1247,12 +1030,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         self.set_particles_position_orientation(positions=positions, orientations=orientations)
 
     def set_particle_position_orientation(self, idx, position=None, orientation=None):
-        if self.initialized and gm.PHYSICS_BACKEND != "physx":
-            # orientation is ignored -- no physical meaning for Newton's pointlike particles, matching
-            # set_particles_position_orientation()'s bulk convention.
-            if position is not None:
-                og.sim.physics_backend.set_particle_positions(self.name, position, idxs=[idx])
-            return
         if position is not None:
             positions = self.default_particle_instancer.particle_positions
             positions[idx] = position
@@ -1313,8 +1090,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
             self.generate_particle_instancer(idn=idn, particle_group=info["group"], n_particles=info["count"])
 
     def _dump_state(self):
-        if gm.PHYSICS_BACKEND != "physx":
-            return self._dump_backend_state()
         return dict(
             n_instancers=self.n_instancers,
             instancer_idns=self.instancer_idns,
@@ -1326,10 +1101,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         )
 
     def _load_state(self, state):
-        if gm.PHYSICS_BACKEND != "physx":
-            self._load_backend_state(state)
-            return
-
         # Synchronize the particle instancers
         self._sync_particle_instancers(
             idns=(
@@ -1353,73 +1124,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         for name, inst_state in state["particle_states"].items():
             self.particle_instancers[name].load_state(inst_state, serialized=False)
 
-    def _dump_backend_state(self):
-        """
-        Non-PhysX backends keep this system's particles in the backend itself, not in PhysxParticleInstancers.
-        Dump them as one default instancer's state, scene-relative like PhysxParticleInstancer._dump_state(), so
-        states stay interchangeable across backends.
-        """
-        backend = og.sim.physics_backend
-        backend.create_particle_system(self.name)
-        positions = backend.get_particle_positions(self.name)
-        n_particles = len(positions)
-        if n_particles == 0:
-            return dict(
-                n_instancers=0,
-                instancer_idns=[],
-                instancer_particle_groups=[],
-                instancer_particle_counts=[],
-                particle_states=dict(),
-            )
-        device = positions.device
-        pose_inv = self.scene.pose_inv.to(device)
-        # Pointlike particles have no orientation of their own; store the world-identity one in the scene frame
-        local_orientation = T.mat2quat(pose_inv[:3, :3])
-        inst_state = dict(
-            idn=self.default_instancer_idn,
-            particle_group=0,
-            n_particles=n_particles,
-            particle_positions=positions @ pose_inv[:3, :3].T + pose_inv[:3, 3],
-            # clone(): the backend returns a view into its live state
-            particle_velocities=backend.get_particle_velocities(self.name).clone(),
-            particle_orientations=local_orientation.repeat(n_particles, 1),
-            particle_scales=th.ones((n_particles, 3), device=device),
-            particle_prototype_ids=th.zeros(n_particles, device=device),
-        )
-        return dict(
-            n_instancers=1,
-            instancer_idns=[self.default_instancer_idn],
-            instancer_particle_groups=[0],
-            instancer_particle_counts=[n_particles],
-            particle_states={self.particle_instancer_idn_to_name(idn=self.default_instancer_idn): inst_state},
-        )
-
-    def _load_backend_state(self, state):
-        """Loads a (PhysX- or backend-dumped) state into the backend's particles; see _dump_backend_state()"""
-        positions, velocities = [], []
-        for inst_state in state["particle_states"].values():
-            local_positions = th.as_tensor(inst_state["particle_positions"], dtype=th.float32).reshape(-1, 3)
-            if len(local_positions) == 0:
-                continue
-            pose = self.scene.pose.to(local_positions.device)
-            positions.append(local_positions @ pose[:3, :3].T + pose[:3, 3])
-            velocities.append(th.as_tensor(inst_state["particle_velocities"], dtype=th.float32).reshape(-1, 3))
-        positions = th.cat(positions) if positions else th.zeros((0, 3))
-        velocities = th.cat([v.to(positions.device) for v in velocities]) if velocities else th.zeros((0, 3))
-
-        backend = og.sim.physics_backend
-        backend.create_particle_system(self.name)
-        n_particles = len(backend.get_particle_positions(self.name))
-        if n_particles != len(positions):
-            # A count change is structural (a model rebuild); otherwise just overwrite the live state
-            if n_particles > 0:
-                backend.remove_particles(self.name, list(range(n_particles)))
-            if len(positions) > 0:
-                backend.generate_particles(self.name, positions, velocities=velocities)
-        elif n_particles > 0:
-            backend.set_particle_positions(self.name, positions)
-            backend.set_particle_velocities(self.name, velocities)
-
     def serialize(self, state):
         # Array is number of particle instancers, then the corresponding states for each particle instancer
         return th.cat(
@@ -1428,7 +1132,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
                 th.tensor(state["instancer_idns"], device=og.sim.device),
                 th.tensor(state["instancer_particle_groups"], device=og.sim.device),
                 th.tensor(state["instancer_particle_counts"], device=og.sim.device),
-                *[PhysxParticleInstancer.pack_state(inst_state) for inst_state in state["particle_states"].values()],
+                *[ParticleInstancer.pack_state(inst_state) for inst_state in state["particle_states"].values()],
             ]
         )
 
@@ -1441,24 +1145,19 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
             instancer_info[info_name] = state[idx : idx + n_instancers].int().tolist()
             idx += n_instancers
 
-        # Syncing is needed so that each particle instancer can further deserialize its own state. Other backends
-        # have no instancers (see _dump_backend_state()), so their states are only unpacked here
-        if gm.PHYSICS_BACKEND == "physx":
-            log.debug(f"Syncing {self.name} particles with {n_instancers} instancers...")
-            self._sync_particle_instancers(
-                idns=instancer_info["instancer_idns"],
-                particle_groups=instancer_info["instancer_particle_groups"],
-                particle_counts=instancer_info["instancer_particle_counts"],
-            )
+        # Syncing is needed so that each particle instancer can further deserialize its own state
+        log.debug(f"Syncing {self.name} particles with {n_instancers} instancers...")
+        self._sync_particle_instancers(
+            idns=instancer_info["instancer_idns"],
+            particle_groups=instancer_info["instancer_particle_groups"],
+            particle_counts=instancer_info["instancer_particle_counts"],
+        )
 
         # Procedurally deserialize the particle states
         particle_states = dict()
         for idn in instancer_info["instancer_idns"]:
             name = self.particle_instancer_idn_to_name(idn=idn)
-            if gm.PHYSICS_BACKEND == "physx":
-                particle_states[name], deserialized_items = self.particle_instancers[name].deserialize(state[idx:])
-            else:
-                particle_states[name], deserialized_items = PhysxParticleInstancer.unpack_state(state[idx:])
+            particle_states[name], deserialized_items = self.particle_instancers[name].deserialize(state[idx:])
             idx += deserialized_items
 
         return (
@@ -1471,14 +1170,6 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         )
 
     def remove_all_particles(self):
-        if gm.PHYSICS_BACKEND != "physx":
-            # Backend-side particles live directly in the model, not in a PhysxParticleInstancer (which
-            # stays empty under Newton) -- clear the backend's copy instead, matching _clear()'s gating.
-            og.sim.physics_backend.create_particle_system(self.name)
-            n = len(og.sim.physics_backend.get_particle_positions(self.name))
-            if n > 0:
-                og.sim.physics_backend.remove_particles(self.name, list(range(n)))
-            return
         self._sync_particle_instancers(idns=[], particle_groups=[], particle_counts=[])
 
 

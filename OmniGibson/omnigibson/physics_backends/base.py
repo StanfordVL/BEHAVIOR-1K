@@ -7,7 +7,13 @@ chosen via gm.PHYSICS_BACKEND.
 Rendering lives in the sibling ``render_backends.RenderBackend`` interface.
 """
 
+import math
 from abc import ABC, abstractmethod
+
+import torch as th
+
+import omnigibson as og
+from omnigibson.utils.python_utils import Serializable
 
 
 class PhysicsBackend(ABC):
@@ -461,35 +467,19 @@ class PhysicsBackend(ABC):
     def set_cloth_stiffness(self, prim_path, bend=None, damping=None, shear=None, stretch=None):
         """Set any subset of this cloth's bend/damping/shear/stretch stiffness values (None = unchanged)."""
 
-    # ---- Fluid/granular particle-system state I/O ----
+    # ---- Fluid/granular particles ----
 
     @abstractmethod
-    def create_particle_system(self, system_name):
-        """Register a new, initially-empty named particle system."""
+    def create_particle_instancer(
+        self, system, name, idn, particle_group, positions, velocities, orientations, scales, prototype_indices
+    ):
+        """
+        Create one set of particles for MicroPhysicalParticleSystem @system, which tracks it as @name / @idn.
+        Positions and velocities are world-frame (N, 3); velocities, orientations and prototype_indices may be None.
 
-    @abstractmethod
-    def generate_particles(self, system_name, positions, velocities=None):
-        """Add new particles (world-frame positions, optional velocities, else zero) to a system."""
-
-    @abstractmethod
-    def remove_particles(self, system_name, idxs):
-        """Remove particles at the given indices from a system."""
-
-    @abstractmethod
-    def get_particle_positions(self, system_name):
-        """Return an (N, 3) world-frame particle position tensor for a system."""
-
-    @abstractmethod
-    def set_particle_positions(self, system_name, positions, idxs=None):
-        """Set world-frame particle positions (shape must match get_particle_positions)."""
-
-    @abstractmethod
-    def get_particle_velocities(self, system_name):
-        """Return an (N, 3) world-frame particle velocity tensor for a system."""
-
-    @abstractmethod
-    def set_particle_velocities(self, system_name, velocities, idxs=None):
-        """Set world-frame particle velocities (shape must match get_particle_velocities)."""
+        Returns:
+            ParticleInstancer: this backend's handle on the new particles
+        """
 
     # ---- Joint-break events ----
 
@@ -500,3 +490,159 @@ class PhysicsBackend(ABC):
     @abstractmethod
     def decode_joint_break_event(self, event):
         """Return the broken joint's prim path as a string, given a raw backend event."""
+
+
+class ParticleInstancer(Serializable):
+    """
+    One set of particles belonging to a MicroPhysicalParticleSystem, as a physics backend stores them. Created by
+    PhysicsBackend.create_particle_instancer(). Positions and velocities are world-frame; state is scene-relative.
+
+    Subclasses provide scene, idn, particle_group, add_particles(), remove_particles(), remove(), and the
+    particle_positions / velocities / orientations / scales / prototype_ids properties with setters.
+    """
+
+    def remove_all_particles(self):
+        self.remove_particles(idxs=th.arange(self.n_particles))
+
+    @property
+    def n_particles(self):
+        """
+        Returns:
+            int: Number of particles owned by this instancer
+        """
+        return len(self.particle_positions)
+
+    @property
+    def state_size(self):
+        # idn (1), particle_group (1), n_particles (1), and the corresponding states for each particle
+        # N * (pos (3) + vel (3) + orn (4) + scale (3) + prototype_id (1))
+        return 3 + self.n_particles * 14
+
+    def _dump_state(self):
+        if self.particle_positions.numel() == 0 and self.particle_orientations.numel() == 0:
+            local_positions, local_orientations = [], []
+        else:
+            local_positions = []
+            local_orientations = []
+            for global_pos, global_ori in zip(self.particle_positions, self.particle_orientations):
+                local_pos, local_ori = self.scene.convert_world_pose_to_scene_relative(
+                    global_pos,
+                    global_ori,
+                )
+                local_positions.append(local_pos)
+                local_orientations.append(local_ori)
+        return dict(
+            idn=self.idn,
+            particle_group=self.particle_group,
+            n_particles=self.n_particles,
+            particle_positions=(
+                th.stack(local_positions)
+                if len(local_positions) > 0
+                else th.empty(0, dtype=th.float32, device=og.sim.device)
+            ),
+            particle_velocities=self.particle_velocities,
+            particle_orientations=(
+                th.stack(local_orientations)
+                if len(local_orientations) > 0
+                else th.empty(0, dtype=th.float32, device=og.sim.device)
+            ),
+            particle_scales=self.particle_scales,
+            particle_prototype_ids=self.particle_prototype_ids,
+        )
+
+    def _load_state(self, state):
+        # Sanity check the identification number and particle group
+        assert self.idn == state["idn"], (
+            f"Got mismatch in identification number for this particle instancer when "
+            f"loading state! Should be: {self.idn}, got: {state['idn']}."
+        )
+        assert self.particle_group == state["particle_group"], (
+            f"Got mismatch in particle group for this particle "
+            f"instancer when loading state! Should be: {self.particle_group}, got: {state['particle_group']}."
+        )
+
+        local_positions = state["particle_positions"]
+        local_orientations = state["particle_orientations"]
+        if local_positions.numel() == 0 and local_orientations.numel() == 0:
+            global_positions, global_orientations = th.tensor([]), th.tensor([])
+            setattr(self, "particle_positions", global_positions)
+            setattr(self, "particle_orientations", global_orientations)
+        else:
+            global_positions, global_orientations = zip(
+                *[
+                    self.scene.convert_scene_relative_pose_to_world(local_pos, local_ori)
+                    for local_pos, local_ori in zip(local_positions, local_orientations)
+                ]
+            )
+            setattr(self, "particle_positions", th.stack(global_positions))
+            setattr(self, "particle_orientations", th.stack(global_orientations))
+
+        # Set values appropriately
+        keys = (
+            "particle_velocities",
+            "particle_scales",
+            "particle_prototype_ids",
+        )
+        for key in keys:
+            # Make sure the loaded state is a numpy array, it could have been accidentally casted into a list during
+            # JSON-serialization
+            val = th.tensor(state[key]) if not isinstance(state[key], th.Tensor) else state[key]
+            setattr(self, key, val)
+
+    def serialize(self, state):
+        return self.pack_state(state)
+
+    @staticmethod
+    def pack_state(state):
+        # Compress into a 1D array
+        device = state["particle_positions"].device
+        return th.cat(
+            [
+                th.tensor([state["idn"], state["particle_group"], state["n_particles"]], device=device),
+                state["particle_positions"].reshape(-1).to(device),
+                state["particle_velocities"].reshape(-1).to(device),
+                state["particle_orientations"].reshape(-1).to(device),
+                state["particle_scales"].reshape(-1).to(device),
+                state["particle_prototype_ids"].to(device),
+            ]
+        )
+
+    def deserialize(self, state):
+        # Sanity check the identification number
+        assert self.idn == state[0], (
+            f"Got mismatch in identification number for this particle instancer when "
+            f"deserializing state! Should be: {self.idn}, got: {state[0]}."
+        )
+        assert self.particle_group == state[1], (
+            f"Got mismatch in particle group for this particle "
+            f"instancer when deserializing state! Should be: {self.particle_group}, got: {state[1]}."
+        )
+        return self.unpack_state(state)
+
+    @staticmethod
+    def unpack_state(state):
+        # De-compress from 1D array
+        n_particles = int(state[2])
+        state_dict = dict(
+            idn=int(state[0]),
+            particle_group=int(state[1]),
+            n_particles=n_particles,
+        )
+
+        # Process remaining keys and reshape automatically
+        keys = (
+            "particle_positions",
+            "particle_velocities",
+            "particle_orientations",
+            "particle_scales",
+            "particle_prototype_ids",
+        )
+        sizes = ((n_particles, 3), (n_particles, 3), (n_particles, 4), (n_particles, 3), (n_particles,))
+
+        idx = 3
+        for key, size in zip(keys, sizes):
+            length = math.prod(size)
+            state_dict[key] = state[idx : idx + length].reshape(size)
+            idx += length
+
+        return state_dict, idx

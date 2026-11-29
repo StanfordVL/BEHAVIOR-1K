@@ -15,6 +15,9 @@ _ON_NEWTON = gm["PHYSICS_BACKEND"] == "newton"
 skip_newton_multi_scene_fluid = pytest.mark.skipif(
     _ON_NEWTON, reason="Newton's fixed MPM grid spans every scene's water, which overruns 11 GB CI GPUs"
 )
+skip_newton_fluid_contact = pytest.mark.skipif(
+    _ON_NEWTON, reason="Newton's MPM water rests ~1.5 cm above colliders, outside the towel's particle-contact range"
+)
 SYSTEM_EXAMPLES = {
     "water": FluidSystem,
     "white_rice": GranularSystem,

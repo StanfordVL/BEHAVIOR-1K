@@ -119,15 +119,15 @@ def _log_fluid_surfaces(viewer, backend):
     viewer.show_particles = not meshes
     # Last mesh logged per system, re-logged hidden when its surface goes away: the GL viewer can't take an empty mesh
     logged = getattr(viewer, "_og_fluid_surfaces", {})
-    for system_name, last_mesh in logged.items():
-        if meshes.get(system_name) is None:
-            viewer.log_mesh(f"/fluid/{system_name}", *last_mesh, hidden=True, dynamic=True)
-    for system_name, mesh in meshes.items():
+    for instancer_path, last_mesh in logged.items():
+        if meshes.get(instancer_path) is None:
+            viewer.log_mesh(f"/fluid{instancer_path}", *last_mesh, hidden=True, dynamic=True)
+    for instancer_path, mesh in meshes.items():
         if mesh is None:
             continue
-        color, opacity = _fluid_look(system_name)
+        color, opacity = _fluid_look(backend.get_fluid_system(instancer_path))
         viewer.log_mesh(
-            f"/fluid/{system_name}",
+            f"/fluid{instancer_path}",
             *mesh,
             dynamic=True,
             color=color,
@@ -135,17 +135,14 @@ def _log_fluid_surfaces(viewer, backend):
             metallic=0.0,
             opacity=opacity,
         )
-        logged[system_name] = mesh
+        logged[instancer_path] = mesh
     viewer._og_fluid_surfaces = logged
 
 
-def _fluid_look(system_name):
+def _fluid_look(system):
     """The fluid system's (color, opacity), or a translucent water blue if its material preset is unknown."""
-    for scene in og.sim.scenes:
-        if scene.is_system_active(system_name):
-            system = scene.get_system(system_name, force_init=False)
-            if getattr(system, "render_opacity", None) is not None:
-                return tuple(float(c) for c in system.color), system.render_opacity
+    if getattr(system, "render_opacity", None) is not None:
+        return tuple(float(c) for c in system.color), system.render_opacity
     return (0.12, 0.42, 0.8), 0.6
 
 
