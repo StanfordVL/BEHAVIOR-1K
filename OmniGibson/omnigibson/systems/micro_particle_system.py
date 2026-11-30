@@ -1239,9 +1239,9 @@ class FluidSystem(MicroPhysicalParticleSystem):
         # color the material would have from its preset's inputs plus this fluid's overrides instead, and an opacity
         # from how see-through it is (clear water vs. milk), for backends that render the fluid as a flat surface.
         if gm.PHYSICS_BACKEND != "physx":
-            preset = OmniSurfaceMaterialPrim.FLUID_PRESET_COLOR_INPUTS.get(self._material_mtl_name)
+            preset = OmniSurfaceMaterialPrim.preset_color_inputs(self._material_mtl_name)
             if preset is not None:
-                inputs = SimpleNamespace(**dict(zip(OmniSurfaceMaterialPrim.COLOR_INPUT_NAMES, preset)))
+                inputs = SimpleNamespace(**preset)
                 if self._customize_fluid_material is not None:
                     self._customize_fluid_material(inputs)
                 color, transmission = OmniSurfaceMaterialPrim.average_color_and_transmission(

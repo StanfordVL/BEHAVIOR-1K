@@ -1,3 +1,8 @@
+import functools
+import importlib.util
+import os
+import re
+
 import cv2
 from omnigibson.utils.ui_utils import create_module_logger
 import torch as th
@@ -766,20 +771,54 @@ class OmniSurfaceMaterialPrim(MaterialPrim):
         """
         self.set_input(inp="specular_transmission_scattering_color", val=lazy.pxr.Gf.Vec3f(*color))
 
-    # The inputs average_color_and_transmission() reads, as OmniSurfacePresets.mdl sets them for the presets BEHAVIOR's
-    # fluids use. Lets the color be computed without Kit (and so without the MDL), e.g. on the Newton backend.
-    FLUID_PRESET_COLOR_INPUTS = {
-        "ClearWater": (0.0, (1.0, 1.0, 1.0), True, 1.0, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)),
-        "DeepWater": (0.0, (1.0, 1.0, 1.0), True, 1.0, (0.744, 0.940, 1.0), (0.067, 0.134, 0.5)),
-        "Bubble": (0.0, (1.0, 1.0, 1.0), True, 1.0, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)),
-        "OrangeJuice": (1.0, (0.831, 0.426, 0.0), True, 0.3, (0.999, 0.513, 0.001), (0.999, 0.513, 0.001)),
-        "MapleSyrup": (0.0, (1.0, 1.0, 1.0), True, 1.0, (0.95, 0.35, 0.001), (0.5, 0.1, 0.001)),
-        "Honey": (0.0, (1.0, 1.0, 1.0), True, 1.0, (1.0, 0.474, 0.115), (1.0, 0.39, 0.0)),
-        "Jade": (1.0, (0.060, 0.440, 0.192), True, 0.6, (0.060, 0.440, 0.192), (0.0, 0.0, 0.0)),
-        "WholeMilk": (1.0, (1.0, 1.0, 1.0), False, 0.0, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)),
-        "SkimMilk": (1.0, (1.0, 1.0, 1.0), False, 0.0, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)),
-        "PeanutButter": (1.0, (1.0, 1.0, 1.0), False, 0.0, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)),
-    }
+    # Where OmniSurfacePresets.mdl ships, relative to each package that bundles it
+    _PRESETS_MDL_LOCATIONS = (
+        ("omni", "mdl/core/Base"),
+        ("isaacsim", "kit/mdl/core/Base"),
+        ("ovrtx", "bin/library/mdl/Base"),
+    )
+
+    @classmethod
+    def preset_color_inputs(cls, preset_name):
+        """
+        Reads a preset's COLOR_INPUT_NAMES values from OmniSurfacePresets.mdl, so the color can be computed without
+        Kit, e.g. on the Newton backend
+
+        Args:
+            preset_name (str): Preset name, minus the "OmniSurface_" prefix
+
+        Returns:
+            None or dict: Input name to value, or None if the preset or the MDL file can't be found
+        """
+        mdl_text = cls._presets_mdl_text()
+        pattern = rf"export material OmniSurface_{preset_name}\(\*\) = .*?\((.*?)\n\);"
+        body = mdl_text and re.search(pattern, mdl_text, re.S)
+        if not body:
+            return None
+        args = dict(re.findall(r"^\s*(\w+):\s*(.+?),?$", body[1], re.M))
+
+        def parse(value):
+            if value in ("true", "false"):
+                return value == "true"
+            kind, numbers = re.fullmatch(r"(float|color)\((.*)\)", value).groups()
+            numbers = [float(x) for x in numbers.split(",")]
+            return numbers[0] if kind == "float" else tuple(numbers * 3 if len(numbers) == 1 else numbers)
+
+        return {name: parse(args[name]) for name in cls.COLOR_INPUT_NAMES}
+
+    @staticmethod
+    @functools.cache
+    def _presets_mdl_text():
+        for package, subdir in OmniSurfaceMaterialPrim._PRESETS_MDL_LOCATIONS:
+            spec = importlib.util.find_spec(package)
+            for root in (spec.submodule_search_locations or []) if spec is not None else []:
+                path = os.path.join(root, subdir, "OmniSurfacePresets.mdl")
+                if os.path.exists(path):
+                    with open(path) as f:
+                        return f.read()
+        log.warning("OmniSurfacePresets.mdl not found; fluid colors fall back to the default")
+        return None
+
     COLOR_INPUT_NAMES = (
         "diffuse_reflection_weight",
         "diffuse_reflection_color",

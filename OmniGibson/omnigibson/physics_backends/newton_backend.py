@@ -1940,7 +1940,7 @@ class NewtonBackend(PhysicsBackend):
                 vel=[wp.vec3(*v) for v in vel.tolist()],
                 mass=[self._FLUID_DEFAULT_PARTICLE_MASS] * len(pos),
                 radius=[self._FLUID_DEFAULT_PARTICLE_RADIUS] * len(pos),
-                custom_attributes=self._FLUID_MATERIAL_DEFAULTS,
+                custom_attributes=self._fluid_material(self._fluid_instancers[instancer_path].system),
             )
             path_fluid_particle_map[instancer_path] = (particle_start, builder.particle_count)
         self._path_fluid_particle_map = path_fluid_particle_map
@@ -2264,11 +2264,19 @@ class NewtonBackend(PhysicsBackend):
     # Fluid (SolverImplicitMPM) defaults.
     _FLUID_DEFAULT_PARTICLE_RADIUS = 0.01
     _FLUID_DEFAULT_PARTICLE_MASS = 1000.0 * (2 * _FLUID_DEFAULT_PARTICLE_RADIUS) ** 3
-    _FLUID_MATERIAL_DEFAULTS = {
-        "mpm:friction": 0.0,
-        "mpm:tensile_yield_ratio": 1.0,
-        "mpm:viscosity": 0.0,
-    }
+    # Pa*s. Water's 1e-3 is negligible at this grid resolution; viscous fluids use honey's
+    _FLUID_VISCOSITY = 0.0
+    _VISCOUS_FLUID_VISCOSITY = 10.0
+
+    @classmethod
+    def _fluid_material(cls, system):
+        """MPM material for @system's particles: an inviscid or viscous liquid, like PhysX's two PBD presets."""
+        return {
+            "mpm:friction": 0.0,
+            "mpm:tensile_yield_ratio": 1.0,
+            "mpm:viscosity": cls._VISCOUS_FLUID_VISCOSITY if system.is_viscous else cls._FLUID_VISCOSITY,
+        }
+
     _FLUID_VOXEL_SIZE = 0.05
 
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
