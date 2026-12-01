@@ -582,7 +582,7 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
                 )
             # NOTE: system registry states need no such conversion -- particle systems dump/load
             # their particle poses in the SCENE frame (see BaseSystem._dump_state and
-            # PhysxParticleInstancer._dump_state), so load_state below places each scene's particles
+            # ParticleInstancer._dump_state), so load_state below places each scene's particles
             # at that scene's own world offset.
             self.load_state(init_state, serialized=False)
         self._initial_file = self.save(as_dict=True)

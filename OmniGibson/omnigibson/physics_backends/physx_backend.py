@@ -504,6 +504,41 @@ class PhysXBackend(PhysicsBackend):
                 if value is not None:
                     prim.GetAttribute(self._CLOTH_STIFFNESS_ATTRS[key]).Set(value)
 
+    def create_particle_instancer(
+        self, system, name, idn, particle_group, positions, velocities, orientations, scales, prototype_indices
+    ):
+        from omnigibson.systems.micro_particle_system import PhysxParticleInstancer
+        from omnigibson.utils.physx_utils import create_physx_particleset_pointinstancer
+        from omnigibson.utils.usd_utils import absolute_prim_path_to_scene_relative
+
+        # PhysX simulates and stores the particles on a PointInstancer prim under the system
+        instance = create_physx_particleset_pointinstancer(
+            name=name,
+            particle_system_path=system.prim_path,
+            physx_particle_system_path=system.system_prim_path,
+            particle_group=particle_group,
+            positions=positions,
+            self_collision=system.self_collision,
+            fluid=system.is_fluid,
+            particle_mass=None,
+            particle_density=system.particle_density,
+            orientations=orientations,
+            velocities=velocities,
+            angular_velocities=None,
+            scales=scales,
+            prototype_prim_paths=[pp.prim_path for pp in system.particle_prototypes],
+            prototype_indices=prototype_indices,
+            enabled=not system.visual_only,
+        )
+        instancer = PhysxParticleInstancer(
+            relative_prim_path=absolute_prim_path_to_scene_relative(system.scene, instance.GetPrimPath().pathString),
+            name=name,
+            idn=idn,
+        )
+        instancer.load(system.scene)
+        instancer.initialize()
+        return instancer
+
     # ---- Joint-break events ----
 
     def is_joint_break_event(self, event):

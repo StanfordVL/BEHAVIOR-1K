@@ -359,7 +359,7 @@ class BaseSystem(Serializable):
         if self._store_local_poses:
             positions, orientations = self.get_particles_local_pose()
         else:
-            # Store poses in the SCENE frame (not world frame), mirroring PhysxParticleInstancer, so
+            # Store poses in the SCENE frame (not world frame), mirroring ParticleInstancer, so
             # that states authored in one scene (e.g. dataset task instances, authored with the scene
             # at the world origin) load correctly into cloned scenes at other world offsets.
             positions, orientations = self.get_particles_position_orientation()
