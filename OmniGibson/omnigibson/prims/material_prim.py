@@ -1,3 +1,8 @@
+import functools
+import importlib.util
+import os
+import re
+
 import cv2
 from omnigibson.utils.ui_utils import create_module_logger
 import torch as th
@@ -7,7 +12,12 @@ from omnigibson.macros import gm
 import omnigibson.lazy as lazy
 from omnigibson.prims.prim_base import BasePrim
 from omnigibson.utils.physx_utils import bind_material
-from omnigibson.utils.usd_utils import absolute_prim_path_to_scene_relative, get_sdf_value_type_name
+from omnigibson.utils.usd_utils import (
+    absolute_prim_path_to_scene_relative,
+    get_sdf_value_type_name,
+    is_prim_path_valid,
+    get_prim_at_path,
+)
 
 
 log = create_module_logger(module_name=__name__)
@@ -57,9 +67,9 @@ class MaterialPrim(BasePrim):
 
         # Otherwise, create a new one and return it
         material_class = cls
-        if lazy.isaacsim.core.utils.prims.is_prim_path_valid(prim_path):
+        if is_prim_path_valid(prim_path):
             # If the prim already exists, infer its type.
-            material_prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(prim_path)
+            material_prim = get_prim_at_path(prim_path)
             shader_prim = lazy.omni.usd.get_shader_from_material(material_prim)
             assert shader_prim is not None, (
                 f"Material prim at {prim_path} exists, but does not have a shader associated with it! "
@@ -197,7 +207,7 @@ class MaterialPrim(BasePrim):
         og.sim.update_handles()
 
         # Return generated material
-        return lazy.isaacsim.core.utils.prims.get_prim_at_path(self.prim_path)
+        return get_prim_at_path(self.prim_path)
 
     @classmethod
     def clear(cls):
@@ -272,7 +282,7 @@ class MaterialPrim(BasePrim):
         if non_default_inp is not None:
             return non_default_inp
 
-        return self._shader_node.GetInput(inp).GetDefaultValue()
+        return self._shader_node.GetShaderInput(inp).GetDefaultValue()
 
     def set_input(self, inp, val):
         """
@@ -314,7 +324,7 @@ class MaterialPrim(BasePrim):
         Returns:
             set: All the shader input names associated with this material that have default values
         """
-        return set(self._shader_node.GetInputNames())
+        return set(self._shader_node.GetShaderInputNames())
 
     def get_shader_input_names_by_type(self, input_type, include_default=False):
         """
@@ -332,7 +342,7 @@ class MaterialPrim(BasePrim):
         shader_default_input_names = {
             inp_name
             for inp_name in self.shader_default_input_names
-            if self._shader_node.GetInput(inp_name).GetType() == input_type
+            if self._shader_node.GetShaderInput(inp_name).GetType() == input_type
         }
         return shader_input_names | shader_default_input_names
 
@@ -761,19 +771,94 @@ class OmniSurfaceMaterialPrim(MaterialPrim):
         """
         self.set_input(inp="specular_transmission_scattering_color", val=lazy.pxr.Gf.Vec3f(*color))
 
-    @property
-    def average_diffuse_color(self):
-        base_color_weight = self.diffuse_reflection_weight
-        transmission_weight = self.enable_specular_transmission * self.specular_transmission_weight
+    # Where OmniSurfacePresets.mdl ships, relative to each package that bundles it
+    _PRESETS_MDL_LOCATIONS = (
+        ("omni", "mdl/core/Base"),
+        ("isaacsim", "kit/mdl/core/Base"),
+        ("ovrtx", "bin/library/mdl/Base"),
+    )
+
+    @classmethod
+    def preset_color_inputs(cls, preset_name):
+        """
+        Reads a preset's COLOR_INPUT_NAMES values from OmniSurfacePresets.mdl, so the color can be computed without
+        Kit, e.g. on the Newton backend
+
+        Args:
+            preset_name (str): Preset name, minus the "OmniSurface_" prefix
+
+        Returns:
+            None or dict: Input name to value, or None if the preset or the MDL file can't be found
+        """
+        mdl_text = cls._presets_mdl_text()
+        pattern = rf"export material OmniSurface_{preset_name}\(\*\) = .*?\((.*?)\n\);"
+        body = mdl_text and re.search(pattern, mdl_text, re.S)
+        if not body:
+            return None
+        args = dict(re.findall(r"^\s*(\w+):\s*(.+?),?$", body[1], re.M))
+
+        def parse(value):
+            if value in ("true", "false"):
+                return value == "true"
+            kind, numbers = re.fullmatch(r"(float|color)\((.*)\)", value).groups()
+            numbers = [float(x) for x in numbers.split(",")]
+            return numbers[0] if kind == "float" else tuple(numbers * 3 if len(numbers) == 1 else numbers)
+
+        return {name: parse(args[name]) for name in cls.COLOR_INPUT_NAMES}
+
+    @staticmethod
+    @functools.cache
+    def _presets_mdl_text():
+        for package, subdir in OmniSurfaceMaterialPrim._PRESETS_MDL_LOCATIONS:
+            spec = importlib.util.find_spec(package)
+            for root in (spec.submodule_search_locations or []) if spec is not None else []:
+                path = os.path.join(root, subdir, "OmniSurfacePresets.mdl")
+                if os.path.exists(path):
+                    with open(path) as f:
+                        return f.read()
+        log.warning("OmniSurfacePresets.mdl not found; fluid colors fall back to the default")
+        return None
+
+    COLOR_INPUT_NAMES = (
+        "diffuse_reflection_weight",
+        "diffuse_reflection_color",
+        "enable_specular_transmission",
+        "specular_transmission_weight",
+        "specular_transmission_color",
+        "specular_transmission_scattering_color",
+    )
+
+    @staticmethod
+    def average_color_and_transmission(
+        diffuse_reflection_weight,
+        diffuse_reflection_color,
+        enable_specular_transmission,
+        specular_transmission_weight,
+        specular_transmission_color,
+        specular_transmission_scattering_color,
+    ):
+        """
+        Returns:
+            2-tuple:
+                - 3-array: weighted sum of the base (diffuse) color and the transmission colors
+                - float: fraction of that weight that is transmission, i.e. how see-through the material is
+        """
+        base_color_weight = diffuse_reflection_weight
+        transmission_weight = enable_specular_transmission * specular_transmission_weight
         total_weight = base_color_weight + transmission_weight
 
         # If the fluid doesn't have any color, we add a "blue" tint by default
         if total_weight == 0.0:
-            return th.tensor([0.0, 0.0, 1.0])
+            return th.tensor([0.0, 0.0, 1.0]), 0.0
 
         base_color_weight /= total_weight
         transmission_weight /= total_weight
         # Weighted sum of base color and transmission color
-        return base_color_weight * self.diffuse_reflection_color + transmission_weight * (
-            0.5 * self.specular_transmission_color + 0.5 * self.specular_transmission_scattering_color
+        color = base_color_weight * th.as_tensor(diffuse_reflection_color) + transmission_weight * (
+            0.5 * th.as_tensor(specular_transmission_color) + 0.5 * th.as_tensor(specular_transmission_scattering_color)
         )
+        return color, float(transmission_weight)
+
+    @property
+    def average_diffuse_color(self):
+        return self.average_color_and_transmission(*(getattr(self, name) for name in self.COLOR_INPUT_NAMES))[0]

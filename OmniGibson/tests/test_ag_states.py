@@ -9,6 +9,8 @@ Covers:
   - expected-value check: AG block in serialized tensor matches known hand-crafted params
 """
 
+import os
+
 import pytest
 import torch as th
 
@@ -48,6 +50,7 @@ _AG_BLOCK_LEN = 2 + _AG_STATE_SIZE
 def _force_ag_grasp(robot, arm, target_obj, frame_params):
     """Create an AG joint on `arm` with deterministic hand-crafted params."""
     target_link_name = sorted(target_obj.links.keys())[0]
+    frame_params = {k: v.to(og.sim.device) if isinstance(v, th.Tensor) else v for k, v in frame_params.items()}
     constraint_params = {
         "target_obj": target_obj,
         "target_link_name": target_link_name,
@@ -223,7 +226,8 @@ def test_ag_serialized_block_right_arm_only(env, assisted_robot, apple):
             0.0,
             1.0,  # child_frame_orn
             0.0,  # joint_type: FixedJoint
-        ]
+        ],
+        device=ag_block.device,
     )
     assert th.allclose(
         ag_block, expected, atol=1e-6
@@ -259,9 +263,11 @@ def test_ag_serialized_block_both_arms_layout(env, assisted_robot, apple, bowl):
 
 def _run_ag_roundtrip(robot_model):
     """Spin up a fresh env with the given robot and verify dict+tensor roundtrip."""
-    og.clear()
+    if og.sim is not None:
+        og.clear()
 
     config = {
+        "env": {"device": og.sim.device if og.sim is not None else os.environ.get("OMNIGIBSON_DEVICE")},
         "scene": {"type": "Scene"},
         "robots": [
             {
@@ -286,7 +292,7 @@ def _run_ag_roundtrip(robot_model):
     og.sim.play()
     og.sim.step()
 
-    robot = env.robots[0]
+    robot = env.scene.robots[0]
     obj = env.scene.object_registry("name", "apple")
     arm = robot.arm_names[0]
     params = _force_ag_grasp(robot, arm, obj, _LEFT_FRAME)

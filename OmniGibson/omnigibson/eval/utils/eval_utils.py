@@ -9,6 +9,10 @@ from omnigibson.macros import gm
 
 HEAD_RESOLUTION = (720, 720)
 WRIST_RESOLUTION = (480, 480)
+# Standard eval camera roles. Eval wrappers key their camera_spec() resolution by these roles; the
+# Evaluator maps each role to a concrete robot sensor via the robot config's
+# eval.camera_sensor_names (see get_robot_camera_names) when baking resolution at env creation.
+EVAL_CAMERA_ROLES = ("left_wrist", "right_wrist", "head")
 DEFAULT_EVAL_SEED = 0
 EVAL_TIMEOUT_MULTIPLIER = 1.5
 NUM_TEST_INSTANCES = 40
@@ -53,16 +57,18 @@ def seed_everything(seed: int, deterministic_torch: bool = False) -> int:
     return seed
 
 
-def _load_challenge_task_ids() -> dict[str, int]:
+def _load_challenge_task_misc() -> tuple[dict[str, int], dict[str, list[str]]]:
     task_ids = {}
+    task_rooms = {}
     task_misc_path = os.path.join(gm.DATA_PATH, "2026-challenge-task-instances", "metadata", "B100_task_misc.csv")
     with open(task_misc_path, newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             task_ids[row["Task"]] = int(row["Task ID"])
-    return task_ids
+            task_rooms[row["Task"]] = [room.strip() for room in row["Rooms to inlcude"].splitlines() if room.strip()]
+    return task_ids, task_rooms
 
 
-TASK_NAMES_TO_INDICES = _load_challenge_task_ids()
+TASK_NAMES_TO_INDICES, TASK_NAMES_TO_ROOMS = _load_challenge_task_misc()
 if not TASK_NAMES_TO_INDICES:
     raise RuntimeError(
         "Could not load challenge task metadata. Expected one of: "
@@ -133,6 +139,27 @@ PROPRIOCEPTION_INDICES = {
         }
     ),
 }
+
+
+def holonomic_base_qvel_to_robot_frame(base_qpos, base_qvel):
+    """
+    Convert holonomic base joint velocities to robot-local [vx, vy, wz].
+
+    Args:
+        base_qpos: Base joint positions containing x, y, rz, or the full 6-DoF base virtual joints.
+        base_qvel: Matching base joint velocities containing x, y, rz, or the full 6-DoF base virtual joints.
+    """
+    yaw = base_qpos[..., -1]
+    c = np.cos(yaw)
+    s = np.sin(yaw)
+    return np.stack(
+        [
+            c * base_qvel[..., 0] + s * base_qvel[..., 1],
+            -s * base_qvel[..., 0] + c * base_qvel[..., 1],
+            base_qvel[..., -1],
+        ],
+        axis=-1,
+    )
 
 
 def get_robot_camera_names(robot_name: str, robot_eval_config: dict | None) -> dict[str, str]:

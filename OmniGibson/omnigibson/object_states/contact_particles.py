@@ -58,11 +58,12 @@ class ContactParticles(RelativeObjectState, KinematicsMixin):
 
         # Iterate over all particles and aggregate contacts
         positions = system.get_particles_position_orientation()[0]
+        lower, upper = lower.to(positions.device), upper.to(positions.device)
         # Only check positions that are within the relaxed AABB of this object
         inbound_idxs = ((lower < positions) & (positions < upper)).all(dim=-1).nonzero()
         dist = system.particle_contact_radius + m.CONTACT_TOLERANCE
         for idx in inbound_idxs:
-            og.sim.psqi.overlap_sphere(dist, positions[idx.item()].cpu().numpy(), report_hit, False)
+            og.sim.physics_backend.overlap_sphere(dist, positions[idx.item()].cpu().numpy(), report_hit, False)
 
         # Return contacts
         return contacts

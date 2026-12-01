@@ -7,6 +7,7 @@ from scipy.spatial.transform import Rotation as R
 from scipy.spatial.transform import Slerp
 from torch.testing import assert_close
 
+import omnigibson.utils.transform_utils_np as NT
 from omnigibson.utils.numpy_utils import NumpyTypes
 from omnigibson.utils.transform_utils import (
     align_vector_sets,
@@ -152,6 +153,22 @@ class TestQuaternionOperations:
             q1, q2 = RANDOM_QUATERNIONS[i], RANDOM_QUATERNIONS[i + 1]
             dist = quat_distance(q2, q1)
             assert quaternions_close(quat_multiply(dist, q1), q2)
+
+    def test_get_orientation_diff_in_radian_np(self):
+        # The numpy version must return the angle of the relative rotation between the two
+        # orientations, like the torch version, not the angle between their rotation axes.
+        identity = np.array([0.0, 0.0, 0.0, 1.0])
+        q_z01 = R.from_rotvec([0.0, 0.0, 0.1]).as_quat()
+        q_z10 = R.from_rotvec([0.0, 0.0, 1.0]).as_quat()
+        assert np.isclose(NT.get_orientation_diff_in_radian(q_z01, q_z10), 0.9)
+        assert np.isclose(NT.get_orientation_diff_in_radian(identity, q_z01), 0.1)
+        assert np.isclose(NT.get_orientation_diff_in_radian(q_z01, q_z01), 0.0)
+
+        rng = np.random.default_rng(0)
+        for _ in range(100):
+            r0, r1 = R.random(random_state=rng), R.random(random_state=rng)
+            expected = (r0 * r1.inv()).magnitude()
+            assert np.isclose(NT.get_orientation_diff_in_radian(r0.as_quat(), r1.as_quat()), expected)
 
 
 class TestVectorOperations:
@@ -322,6 +339,20 @@ class TestAxisAngleConversions:
     def test_vecs2axisangle(self):
         vec1 = th.tensor([1.0, 0.0, 0.0])
         vec2 = th.tensor([0.0, 1.0, 0.0])
+        axisangle = vecs2axisangle(vec1, vec2)
+
+        scipy_R = R.align_vectors(vec2.unsqueeze(0).cpu().numpy(), vec1.unsqueeze(0).cpu().numpy())[0]
+        scipy_axisangle = scipy_R.as_rotvec().astype(NumpyTypes.FLOAT32)
+
+        assert_close(axisangle, th.from_numpy(scipy_axisangle))
+
+    def test_vecs2axisangle_non_orthogonal(self):
+        # test_vecs2axisangle above uses vectors 90 degrees apart, where the un-normalized cross
+        # product happens to have unit length. At any other angle it is scaled by sin(angle),
+        # so the returned rotation vector must still have magnitude equal to the angle.
+        angle = math.radians(30)
+        vec1 = th.tensor([1.0, 0.0, 0.0])
+        vec2 = th.tensor([math.cos(angle), math.sin(angle), 0.0])
         axisangle = vecs2axisangle(vec1, vec2)
 
         scipy_R = R.align_vectors(vec2.unsqueeze(0).cpu().numpy(), vec1.unsqueeze(0).cpu().numpy())[0]

@@ -158,6 +158,13 @@ gm.GUI_VIEWPORT_ONLY = False
 # Whether to use the viewer camera or not
 gm.RENDER_VIEWER_CAMERA = True
 
+# Whether to batch all per-env robot cameras into a single tiled render product when num_envs > 1.
+# Tiled rendering issues one render pass for every env instead of one per camera, which is much faster
+# at high env counts, but it fixes camera resolution at creation time and returns raw (unremapped)
+# segmentation IDs without the per-modality info dicts. When False, every env renders through its own
+# per-camera render product, regardless of num_envs.
+gm.ENABLE_TILED_RENDERING = os.getenv("OMNIGIBSON_ENABLE_TILED_RENDERING", "False").lower() in ("true", "1", "t")
+
 # Do not suppress known omni warnings / errors, and also put omnigibson in a debug state
 # This includes extra information for things such as object sampling, and also any debug
 # logging messages
@@ -171,6 +178,18 @@ gm.NO_OMNI_LOGS = os.getenv("OMNIGIBSON_NO_OMNI_LOGS", "False").lower() in ("tru
 
 # Whether to print out disclaimers (i.e.: known failure cases resulting from Omniverse's current bugs / limitations)
 gm.SHOW_DISCLAIMERS = False
+
+# Which physics backend to use. Must be a key in omnigibson.physics_backends.PHYSICS_BACKENDS
+gm.PHYSICS_BACKEND = "physx"
+
+# Which render backend to use. Must be a key in omnigibson.render_backends.RENDER_BACKENDS:
+# "kit" (Omniverse Kit / RTX, all modalities), "gl" (Newton's rasterized ViewerGL, rgb only), "ovrtx" (Newton's
+# ray-traced ViewerRTX, rgb only), or "none". Supported pairs with PHYSICS_BACKEND are listed in
+# omnigibson.render_backends.SUPPORTED_BACKEND_COMBINATIONS: physx + kit, and newton + none / gl / ovrtx.
+gm.RENDER_BACKEND = "kit"
+
+# Whether the Newton backend replays its physics substep from a captured CUDA graph (GPU only)
+gm.USE_NEWTON_STEP_GRAPH = os.getenv("OMNIGIBSON_NEWTON_STEP_GRAPH", "True").lower() in ("true", "1", "t")
 
 # Whether to use omni's GPU dynamics
 # This is necessary for certain features; e.g. particles (fluids / cloth)
