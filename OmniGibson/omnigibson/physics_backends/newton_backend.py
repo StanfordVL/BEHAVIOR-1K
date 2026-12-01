@@ -825,9 +825,9 @@ class NewtonParticleInstancer(ParticleInstancer):
     def _checked(self, values, width):
         values = th.as_tensor(values, dtype=th.float32, device=self._backend.sim.device)
         values = values.reshape(-1) if width is None else values.reshape(-1, width)
-        assert (
-            len(values) == self.n_particles
-        ), f"Got mismatch in particle setting size: {len(values)}, vs. number of particles {self.n_particles}!"
+        assert len(values) == self.n_particles, (
+            f"Got mismatch in particle setting size: {len(values)}, vs. number of particles {self.n_particles}!"
+        )
         return values
 
 
