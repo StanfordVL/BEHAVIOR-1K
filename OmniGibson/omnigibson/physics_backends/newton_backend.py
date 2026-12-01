@@ -2269,7 +2269,6 @@ class NewtonBackend(PhysicsBackend):
         self._collision_pipeline = None
         if has_fluid and has_rigid:
             from newton.solvers.experimental.coupled import SolverCoupledProxy
-            from newton.solvers import SolverImplicitMPM
 
             rigid_body_indices = list(range(self._model.body_count))
             body_flags = self._model.body_flags.numpy()
@@ -2284,7 +2283,7 @@ class NewtonBackend(PhysicsBackend):
                 entries=[
                     SolverCoupledProxy.Entry(
                         name="mpm",
-                        solver=lambda v: SolverImplicitMPM(model=v, config=mpm_config),
+                        solver=lambda v: self._make_mpm_solver(v, mpm_config),
                         particles=list(range(self._model.particle_count)),
                         in_place=True,
                     ),
@@ -2318,7 +2317,7 @@ class NewtonBackend(PhysicsBackend):
         elif has_fluid:
             # Fluid but no rigid bodies.
             mpm_config = self._make_mpm_config()
-            self._solver = SolverImplicitMPM(model=self._model, config=mpm_config)
+            self._solver = self._make_mpm_solver(self._model, mpm_config)
             self._mpm_in_place = True
         elif self._model.joint_count > 0:
             try:
@@ -2396,6 +2395,8 @@ class NewtonBackend(PhysicsBackend):
     _FLUID_VOXEL_SIZE = 0.05
     # How close (m) fluid particles may come to the fixed MPM grid's edge before it is reallocated
     _FLUID_GRID_EDGE_MARGIN = 0.5
+    # Minimum MPM collider thickness (m): thinner leaked, thicker kept pushing the water near walls
+    _FLUID_COLLIDER_THICKNESS = 0.005
 
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
     _RIGID_CONTACT_MAX = 250_000
@@ -2420,6 +2421,22 @@ class NewtonBackend(PhysicsBackend):
         return newton.CollisionPipeline(
             self._model, broad_phase="explicit", rigid_contact_max=rigid_contact_max, soft_contact_max=0
         )
+
+    def _make_mpm_solver(self, model, config):
+        """
+        SolverImplicitMPM for @model, with its colliders at least _FLUID_COLLIDER_THICKNESS thick (it reads the shape
+        margins, which are 0 here).
+        """
+        import warp as wp
+        from newton.solvers import SolverImplicitMPM
+
+        margin = wp.to_torch(model.shape_margin)
+        original = margin.clone()
+        margin.clamp_(min=self._FLUID_COLLIDER_THICKNESS)
+        try:
+            return SolverImplicitMPM(model=model, config=config)
+        finally:
+            margin.copy_(original)
 
     def _make_mpm_config(self):
         """SolverImplicitMPM.Config, matches newton's own coupled-MPM example's tuning."""
@@ -2795,8 +2812,11 @@ class NewtonBackend(PhysicsBackend):
     # Surface reconstruction settings from newton's example_mpm_water_dam_break.py, with the voxel and kernel sized
     # to _FLUID_VOXEL_SIZE and the ~2.4 cm fluid particle spacing
     _FLUID_SURFACE_VOXEL_SIZE = 0.3 * _FLUID_VOXEL_SIZE
+    # How far (m) the surface extends into colliders; past the collider thickness it shows through thin walls
+    _FLUID_SURFACE_COLLIDER_DEPTH = 0.5 * _FLUID_COLLIDER_THICKNESS
     _FLUID_SURFACE_KWARGS = dict(
-        kernel_radius=max(6.0 * _FLUID_TYPICAL_PARTICLE_RADIUS, 1.5 * _FLUID_SURFACE_VOXEL_SIZE),
+        # Any wider and it reaches through thin container walls
+        kernel_radius=max(2.5 * _FLUID_TYPICAL_PARTICLE_RADIUS, 1.5 * _FLUID_SURFACE_VOXEL_SIZE),
         threshold=0.25,
         smooth_lambda=0.0,
         anisotropic=True,
@@ -2853,7 +2873,7 @@ class NewtonBackend(PhysicsBackend):
                 self._state_0,
                 cache["surfaces"][instancer_path],
                 extrapolate_into_colliders=True,
-                collider_extrapolation_depth=2.0 * self._FLUID_SURFACE_VOXEL_SIZE,
+                collider_extrapolation_depth=self._FLUID_SURFACE_COLLIDER_DEPTH,
                 particle_flags=cache["flags"][instancer_path],
             )
             vertices, indices, normals = mesh.to_arrays()
