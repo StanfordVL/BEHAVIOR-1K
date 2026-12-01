@@ -1,4 +1,4 @@
-import math
+from types import SimpleNamespace
 
 import torch as th
 import trimesh
@@ -8,15 +8,17 @@ import omnigibson.lazy as lazy
 from omnigibson.macros import create_module_macros, gm
 from omnigibson.prims.geom_prim import GeomPrim
 from omnigibson.prims.material_prim import OmniPBRMaterialPrim, OmniSurfaceMaterialPrim
+from omnigibson.physics_backends.base import ParticleInstancer
 from omnigibson.prims.prim_base import BasePrim
 from omnigibson.systems.system_base import BaseSystem, PhysicalParticleSystem
 from omnigibson.utils.numpy_utils import vtarray_to_torch
-from omnigibson.utils.physx_utils import create_physx_particle_system, create_physx_particleset_pointinstancer
+from omnigibson.utils.physx_utils import create_physx_particle_system
 from omnigibson.utils.python_utils import assert_valid_key, torch_delete
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import (
     absolute_prim_path_to_scene_relative,
     create_primitive_mesh,
+    copy_mesh_prim_to_path,
     scene_relative_prim_path_to_absolute,
 )
 from omnigibson.utils.vision_utils import add_semantic_label
@@ -39,7 +41,7 @@ m.MIN_PARTICLE_CONTACT_OFFSET = 0.005  # Minimum particle contact offset for phy
 m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY = None  # If set, the maximum particle velocity for micro particle systems
 
 
-class PhysxParticleInstancer(BasePrim):
+class PhysxParticleInstancer(ParticleInstancer, BasePrim):
     """
     Simple class that wraps the raw omniverse point instancer prim and provides convenience functions for
     particle access
@@ -144,17 +146,6 @@ class PhysxParticleInstancer(BasePrim):
             self.particle_orientations = torch_delete(self.particle_orientations, idxs, dim=0)
             self.particle_scales = torch_delete(self.particle_scales, idxs, dim=0)
             self.particle_prototype_ids = torch_delete(self.particle_prototype_ids, idxs, dim=0)
-
-    def remove_all_particles(self):
-        self.remove_particles(idxs=th.arange(self.n_particles))
-
-    @property
-    def n_particles(self):
-        """
-        Returns:
-            int: Number of particles owned by this instancer
-        """
-        return len(self.particle_positions)
 
     @property
     def idn(self):
@@ -303,134 +294,6 @@ class PhysxParticleInstancer(BasePrim):
         )
         self.set_attribute(attr="protoIndices", val=prototype_ids.int().cpu().numpy())
 
-    @property
-    def state_size(self):
-        # idn (1), particle_group (1), n_particles (1), and the corresponding states for each particle
-        # N * (pos (3) + vel (3) + orn (4) + scale (3) + prototype_id (1))
-        return 3 + self.n_particles * 14
-
-    def _dump_state(self):
-        if self.particle_positions.numel() == 0 and self.particle_orientations.numel() == 0:
-            local_positions, local_orientations = [], []
-        else:
-            local_positions = []
-            local_orientations = []
-            for global_pos, global_ori in zip(self.particle_positions, self.particle_orientations):
-                local_pos, local_ori = self.scene.convert_world_pose_to_scene_relative(
-                    global_pos,
-                    global_ori,
-                )
-                local_positions.append(local_pos)
-                local_orientations.append(local_ori)
-        return dict(
-            idn=self._idn,
-            particle_group=self.particle_group,
-            n_particles=self.n_particles,
-            particle_positions=(
-                th.stack(local_positions)
-                if len(local_positions) > 0
-                else th.empty(0, dtype=th.float32, device=og.sim.device)
-            ),
-            particle_velocities=self.particle_velocities,
-            particle_orientations=(
-                th.stack(local_orientations)
-                if len(local_orientations) > 0
-                else th.empty(0, dtype=th.float32, device=og.sim.device)
-            ),
-            particle_scales=self.particle_scales,
-            particle_prototype_ids=self.particle_prototype_ids,
-        )
-
-    def _load_state(self, state):
-        # Sanity check the identification number and particle group
-        assert self._idn == state["idn"], (
-            f"Got mismatch in identification number for this particle instancer when "
-            f"loading state! Should be: {self._idn}, got: {state['idn']}."
-        )
-        assert self.particle_group == state["particle_group"], (
-            f"Got mismatch in particle group for this particle "
-            f"instancer when loading state! Should be: {self.particle_group}, got: {state['particle_group']}."
-        )
-
-        local_positions = state["particle_positions"]
-        local_orientations = state["particle_orientations"]
-        if local_positions.numel() == 0 and local_orientations.numel() == 0:
-            global_positions, global_orientations = th.tensor([]), th.tensor([])
-            setattr(self, "particle_positions", global_positions)
-            setattr(self, "particle_orientations", global_orientations)
-        else:
-            global_positions, global_orientations = zip(
-                *[
-                    self.scene.convert_scene_relative_pose_to_world(local_pos, local_ori)
-                    for local_pos, local_ori in zip(local_positions, local_orientations)
-                ]
-            )
-            setattr(self, "particle_positions", th.stack(global_positions))
-            setattr(self, "particle_orientations", th.stack(global_orientations))
-
-        # Set values appropriately
-        keys = (
-            "particle_velocities",
-            "particle_scales",
-            "particle_prototype_ids",
-        )
-        for key in keys:
-            # Make sure the loaded state is a numpy array, it could have been accidentally casted into a list during
-            # JSON-serialization
-            val = th.tensor(state[key]) if not isinstance(state[key], th.Tensor) else state[key]
-            setattr(self, key, val)
-
-    def serialize(self, state):
-        # Compress into a 1D array
-        device = state["particle_positions"].device
-        return th.cat(
-            [
-                th.tensor([state["idn"], state["particle_group"], state["n_particles"]], device=device),
-                state["particle_positions"].reshape(-1).to(device),
-                state["particle_velocities"].reshape(-1).to(device),
-                state["particle_orientations"].reshape(-1).to(device),
-                state["particle_scales"].reshape(-1).to(device),
-                state["particle_prototype_ids"].to(device),
-            ]
-        )
-
-    def deserialize(self, state):
-        # Sanity check the identification number
-        assert self._idn == state[0], (
-            f"Got mismatch in identification number for this particle instancer when "
-            f"deserializing state! Should be: {self._idn}, got: {state[0]}."
-        )
-        assert self.particle_group == state[1], (
-            f"Got mismatch in particle group for this particle "
-            f"instancer when deserializing state! Should be: {self.particle_group}, got: {state[1]}."
-        )
-
-        # De-compress from 1D array
-        n_particles = int(state[2])
-        state_dict = dict(
-            idn=int(state[0]),
-            particle_group=int(state[1]),
-            n_particles=n_particles,
-        )
-
-        # Process remaining keys and reshape automatically
-        keys = (
-            "particle_positions",
-            "particle_velocities",
-            "particle_orientations",
-            "particle_scales",
-            "particle_prototype_ids",
-        )
-        sizes = ((n_particles, 3), (n_particles, 3), (n_particles, 4), (n_particles, 3), (n_particles,))
-
-        idx = 3
-        for key, size in zip(keys, sizes):
-            length = math.prod(size)
-            state_dict[key] = state[idx : idx + length].reshape(size)
-            idx += length
-
-        return state_dict, idx
-
 
 class MicroParticleSystem(BaseSystem):
     """
@@ -457,6 +320,13 @@ class MicroParticleSystem(BaseSystem):
         # Run super first
         super().initialize(scene)
 
+        # No PhysX particle-system prim or PBD material infrastructure exists standalone -- neither has
+        # a Newton equivalent, and Newton adds its fluid particles at model-build time instead (see
+        # NewtonBackend._rebuild()), not via a shared system prim. Leave system_prim/_material unset (None)
+        # for this backend.
+        if gm.PHYSICS_BACKEND != "physx":
+            return
+
         # Run sanity checks
         if not gm.USE_GPU_DYNAMICS:
             raise ValueError(f"Failed to initialize {self.name} system. Please set gm.USE_GPU_DYNAMICS=True.")
@@ -480,7 +350,8 @@ class MicroParticleSystem(BaseSystem):
         self._customize_particle_material() if self._customize_particle_material is not None else None
 
     def _clear(self):
-        self._material.remove_user(self)
+        if self._material is not None:
+            self._material.remove_user(self)
 
         super()._clear()
 
@@ -744,7 +615,8 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         super().initialize(scene)
 
         # Potentially set system prim's max velocity value
-        if m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY is not None:
+        # PhysX only: Newton has no particle-system prim (see MicroParticleSystem.initialize())
+        if m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY is not None and gm.PHYSICS_BACKEND == "physx":
             self.system_prim.GetProperty("maxVelocity").Set(m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY)
 
         # TODO: remove this hack once omniverse fixes the issue (now we assume prototype IDs are all 0 always)
@@ -790,7 +662,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
     def default_particle_instancer(self):
         """
         Returns:
-            PhysxParticleInstancer: Default particle instancer for this particle system
+            ParticleInstancer: Default particle instancer for this particle system
         """
         # Default instancer is the 0th ID instancer
         name = self.particle_instancer_idn_to_name(idn=self.default_instancer_idn)
@@ -889,7 +761,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
                 each particle. If None, will randomly sample from all available prototypes
 
         Returns:
-            PhysxParticleInstancer: Particle instancer that includes the generated particles
+            ParticleInstancer: Particle instancer that includes the generated particles
         """
         if not isinstance(positions, th.Tensor):
             positions = th.tensor(positions, dtype=th.float32)
@@ -932,8 +804,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
             )
 
         # Update semantics
-        prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(prim_path=self.prim_path)
-        add_semantic_label(prim=prim, label=self.name)
+        add_semantic_label(prim=og.sim.stage.GetPrimAtPath(self.prim_path), label=self.name)
 
         return inst
 
@@ -972,7 +843,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
                 each particle. If None, will use all 0s (i.e.: the first prototype created)
 
         Returns:
-            PhysxParticleInstancer: Generated particle instancer
+            ParticleInstancer: Generated particle instancer
         """
         # Run sanity checks
         assert self.initialized, "Must initialize system before generating particle instancers!"
@@ -992,34 +863,17 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         # Generate standardized prim path for this instancer
         name = self.particle_instancer_idn_to_name(idn=idn)
 
-        # Create the instancer
-        instance = create_physx_particleset_pointinstancer(
-            name=name,
-            particle_system_path=self.prim_path,
-            physx_particle_system_path=self.system_prim_path,
-            particle_group=particle_group,
-            positions=th.zeros((n_particles, 3)) if positions is None else positions,
-            self_collision=self.self_collision,
-            fluid=self.is_fluid,
-            particle_mass=None,
-            particle_density=self.particle_density,
-            orientations=orientations,
-            velocities=velocities,
-            angular_velocities=None,
-            scales=self.sample_scales(n=n_particles) if scales is None else scales,
-            prototype_prim_paths=[pp.prim_path for pp in self.particle_prototypes],
-            prototype_indices=prototype_indices,
-            enabled=not self.visual_only,
-        )
-
-        # Create the instancer object that wraps the raw prim
-        instancer = PhysxParticleInstancer(
-            relative_prim_path=absolute_prim_path_to_scene_relative(self.scene, instance.GetPrimPath().pathString),
+        instancer = og.sim.physics_backend.create_particle_instancer(
+            system=self,
             name=name,
             idn=idn,
+            particle_group=particle_group,
+            positions=th.zeros((n_particles, 3)) if positions is None else positions,
+            velocities=velocities,
+            orientations=orientations,
+            scales=self.sample_scales(n=n_particles) if scales is None else scales,
+            prototype_indices=prototype_indices,
         )
-        instancer.load(self.scene)
-        instancer.initialize()
         self.particle_instancers[name] = instancer
 
         return instancer
@@ -1279,10 +1133,7 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
                 th.tensor(state["instancer_idns"], device=og.sim.device),
                 th.tensor(state["instancer_particle_groups"], device=og.sim.device),
                 th.tensor(state["instancer_particle_counts"], device=og.sim.device),
-                *[
-                    self.particle_instancers[name].serialize(inst_state)
-                    for name, inst_state in state["particle_states"].items()
-                ],
+                *[ParticleInstancer.pack_state(inst_state) for inst_state in state["particle_states"].values()],
             ]
         )
 
@@ -1365,6 +1216,10 @@ class FluidSystem(MicroPhysicalParticleSystem):
             if customize_particle_material is not None:
                 customize_particle_material(self._material)
 
+        # Kept raw so the color can be computed without a material on non-PhysX backends (see initialize())
+        self._customize_fluid_material = customize_particle_material
+        self._render_opacity = None
+
         # Create and return the class
         return super().__init__(
             name=name,
@@ -1379,6 +1234,23 @@ class FluidSystem(MicroPhysicalParticleSystem):
     def initialize(self, scene):
         # Run super first
         super().initialize(scene)
+
+        # No PhysX particle-system material/isosurface infrastructure exists standalone (see
+        # MicroParticleSystem.initialize(), which already leaves self._material unset for this backend). Compute the
+        # color the material would have from its preset's inputs plus this fluid's overrides instead, and an opacity
+        # from how see-through it is (clear water vs. milk), for backends that render the fluid as a flat surface.
+        if gm.PHYSICS_BACKEND != "physx":
+            preset = OmniSurfaceMaterialPrim.preset_color_inputs(self._material_mtl_name)
+            if preset is not None:
+                inputs = SimpleNamespace(**preset)
+                if self._customize_fluid_material is not None:
+                    self._customize_fluid_material(inputs)
+                color, transmission = OmniSurfaceMaterialPrim.average_color_and_transmission(
+                    *(getattr(inputs, name) for name in OmniSurfaceMaterialPrim.COLOR_INPUT_NAMES)
+                )
+                self._color = color.float()
+                self._render_opacity = 1.0 - 0.65 * transmission
+            return
 
         # Assert that the material is an OmniSurface material.
         assert isinstance(self._material, OmniSurfaceMaterialPrim), (
@@ -1406,6 +1278,15 @@ class FluidSystem(MicroPhysicalParticleSystem):
             with og.sim.editing_usd():
                 # Modify the grid smoothing radius to avoid "blobby" appearances
                 self.system_prim.GetAttribute("physxParticleIsosurface:gridSmoothingRadius").Set(0.0001)
+
+    @property
+    def render_opacity(self):
+        """
+        Returns:
+            None or float: Opacity to draw this fluid's surface with on non-PhysX backends (Kit renders its material
+                directly instead), or None if its material preset is unknown
+        """
+        return self._render_opacity
 
     @property
     def is_fluid(self):
@@ -1530,7 +1411,10 @@ class GranularSystem(MicroPhysicalParticleSystem):
         # Copy it to the standardized prim path
         prototype_path = f"{self.prim_path}/prototype0"
         with og.sim.editing_usd():
-            lazy.omni.kit.commands.execute("CopyPrim", path_from=visual_geom.prim_path, path_to=prototype_path)
+            if gm.PHYSICS_BACKEND == "physx":
+                lazy.omni.kit.commands.execute("CopyPrim", path_from=visual_geom.prim_path, path_to=prototype_path)
+            else:
+                copy_mesh_prim_to_path(visual_geom.prim_path, prototype_path)
 
         # Wrap it with GeomPrim with the correct scale
         relative_prototype_path = absolute_prim_path_to_scene_relative(self._scene, prototype_path)
@@ -1597,6 +1481,10 @@ class Cloth(MicroParticleSystem):
         Args:
             mesh_prim (Usd.Prim): Mesh prim to clothify
         """
+        # PhysX particle cloth only; the Newton backend does not simulate cloth yet
+        if gm.PHYSICS_BACKEND != "physx":
+            return
+
         with og.sim.editing_usd():
             # Convert into particle cloth
             lazy.omni.physx.scripts.particleUtils.add_physx_particle_cloth(

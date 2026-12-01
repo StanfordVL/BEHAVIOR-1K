@@ -54,11 +54,11 @@ jobs:
         id: setup_env
         working-directory: ${{ github.workspace }}
         run: |
-          REQUIRED_PY=$(sed -n 's/.*conda create -n "\$NEW_ENV_NAME" python=\([0-9]*\.[0-9]*\).*/\1/p' setup.sh | head -1)
-          CURRENT_PY=$(python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-          if [[ "$CURRENT_PY" != "$REQUIRED_PY" ]]; then
+          REQUIRED_ENV_VERSION=$(sed -n 's/^BEHAVIOR_ENV_VERSION=\([0-9]*\).*/\1/p' setup.sh | head -1)
+          CURRENT_ENV_VERSION=$(cat "$(python -c 'import sys; print(sys.prefix)')/.behavior_env_version" 2>/dev/null || echo 0)
+          if [[ "$CURRENT_ENV_VERSION" != "$REQUIRED_ENV_VERSION" ]]; then
             ENV_NAME="ci-${{ github.run_id }}"
-            echo "Python version mismatch (have $CURRENT_PY, need $REQUIRED_PY) -- creating a fresh conda env '$ENV_NAME'"
+            echo "Env version mismatch (image has $CURRENT_ENV_VERSION, setup.sh wants $REQUIRED_ENV_VERSION) -- creating a fresh conda env '$ENV_NAME'"
             # --primitives (curobo) needs a CUDA toolkit + nvcc to compile from source, which is
             # only present at Docker build time (see docker/Dockerfile) -- not in this ephemeral
             # runner. Skip it: test_curobo/test_primitives are already disabled in run_test's matrix,
@@ -96,6 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        backend: [physx]
         test_file:
           - test_controllers
           # - test_curobo
@@ -131,6 +132,27 @@ jobs:
             extra_files: >-
               tests/test_multiple_envs_grasp.py
               tests/test_multiple_envs_point_tasks.py
+        # Newton physics (no renderer). Only suites that exercise Newton itself; known gaps are
+        # skipped in the tests via the skip_newton_* markers in tests/utils.py.
+          - {backend: newton, test_file: test_ag_states}
+          - {backend: newton, test_file: test_controllers}
+          - {backend: newton, test_file: test_dump_load_states}
+          - {backend: newton, test_file: test_envs}
+          - {backend: newton, test_file: test_object_removal}
+          - {backend: newton, test_file: test_object_states}
+          - {backend: newton, test_file: test_multiple_envs_heat_narrow_phase}
+          - {backend: newton, test_file: test_multiple_envs_heat_states}
+          - {backend: newton, test_file: test_multiple_envs_dummy_scene}
+          - {backend: newton, test_file: test_multiple_envs_grasp}
+          - {backend: newton, test_file: test_systems}
+          - {backend: newton, test_file: test_transition_rules}
+          - {backend: newton, test_file: test_multiple_envs_transition_rules}
+          - backend: newton
+            test_file: test_multiple_envs_behavior_scene
+            extra_files: >-
+              tests/test_multiple_envs_behavior_task.py
+            # Builds the house env twice (with and without presampled robot pose); ~10 min each on Newton.
+            timeout: 60
         # --- BEGIN AUTO-GENERATED EXAMPLE INCLUDES ---
           - {test_file: test_examples, example: "environments.navigation_env_demo"}
           - {test_file: test_examples, example: "environments.vector_env_demo"}
@@ -170,11 +192,11 @@ jobs:
         id: setup_env
         working-directory: ${{ github.workspace }}
         run: |
-          REQUIRED_PY=$(sed -n 's/.*conda create -n "\$NEW_ENV_NAME" python=\([0-9]*\.[0-9]*\).*/\1/p' setup.sh | head -1)
-          CURRENT_PY=$(python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-          if [[ "$CURRENT_PY" != "$REQUIRED_PY" ]]; then
+          REQUIRED_ENV_VERSION=$(sed -n 's/^BEHAVIOR_ENV_VERSION=\([0-9]*\).*/\1/p' setup.sh | head -1)
+          CURRENT_ENV_VERSION=$(cat "$(python -c 'import sys; print(sys.prefix)')/.behavior_env_version" 2>/dev/null || echo 0)
+          if [[ "$CURRENT_ENV_VERSION" != "$REQUIRED_ENV_VERSION" ]]; then
             ENV_NAME="ci-${{ github.run_id }}-${{ strategy.job-index }}"
-            echo "Python version mismatch (have $CURRENT_PY, need $REQUIRED_PY) -- creating a fresh conda env '$ENV_NAME'"
+            echo "Env version mismatch (image has $CURRENT_ENV_VERSION, setup.sh wants $REQUIRED_ENV_VERSION) -- creating a fresh conda env '$ENV_NAME'"
             # --primitives (curobo) needs a CUDA toolkit + nvcc to compile from source, which is
             # only present at Docker build time (see docker/Dockerfile) -- not in this ephemeral
             # runner. Skip it: test_curobo/test_primitives are already disabled in run_test's matrix,
@@ -197,24 +219,33 @@ jobs:
         if: steps.setup_env.outputs.fresh_env != 'true'
         run: conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[dev,primitives,eval] --no-build-isolation
 
+      # isaacsim-core pins an older newton; install OmniGibson's pin on top (as setup.sh does)
+      - name: Install Newton
+        if: matrix.backend == 'newton'
+        run: conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
+
       - name: Print env
         run: printenv
 
       - name: Run tests
+        env:
+          OMNIGIBSON_PHYSICS_BACKEND: ${{ matrix.backend == 'newton' && 'newton' || '' }}
+          OMNIGIBSON_RENDER_BACKEND: ${{ matrix.backend == 'newton' && 'none' || '' }}
+          OMNIGIBSON_DEVICE: ${{ matrix.backend == 'newton' && 'cuda' || '' }}
         run: >
           conda run -n "$CONDA_ENV" --no-capture-output
-          pytest -s tests/${{ matrix.test_file }}.py
+          pytest -s tests/${{ matrix.test_file }}.py ${{ matrix.extra_files || '' }}
           ${{ matrix.example && format('-k "{0}"', matrix.example) || '' }}
           ${{ matrix.args && format('--test-args={0}', matrix.args) || '' }}
-          --junitxml=${{ matrix.test_file }}${{ matrix.example && format('_{0}', matrix.example) || '' }}.xml
+          --junitxml=${{ matrix.test_file }}${{ matrix.example && format('_{0}', matrix.example) || '' }}${{ matrix.backend == 'newton' && '_newton' || '' }}.xml
           -o junit_family=xunit1
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: ${{ matrix.timeout || 30 }}
 
       - name: Check for failures, errors, or missing XML
         if: always()
         run: |
-          xml=${{ matrix.test_file }}${{ matrix.example && format('_{0}', matrix.example) || '' }}.xml
+          xml=${{ matrix.test_file }}${{ matrix.example && format('_{0}', matrix.example) || '' }}${{ matrix.backend == 'newton' && '_newton' || '' }}.xml
           if [ ! -f "$xml" ]; then
             cat > "$xml" << 'EOF'
           <?xml version="1.0"?>
@@ -245,8 +276,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.run_id }}-tests-${{ matrix.test_file }}${{ matrix.example && format('-{0}', matrix.example) || '' }}
-          path: OmniGibson/${{ matrix.test_file }}${{ matrix.example && format('_{0}', matrix.example) || '' }}.xml
+          name: ${{ github.run_id }}-tests-${{ matrix.test_file }}${{ matrix.example && format('-{0}', matrix.example) || '' }}${{ matrix.backend == 'newton' && '-newton' || '' }}
+          path: OmniGibson/${{ matrix.test_file }}${{ matrix.example && format('_{0}', matrix.example) || '' }}${{ matrix.backend == 'newton' && '_newton' || '' }}.xml
           overwrite: true
 
       - name: Remove scratch conda environment

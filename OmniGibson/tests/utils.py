@@ -1,5 +1,6 @@
 import math
 
+import pytest
 import torch as th
 
 import omnigibson as og
@@ -8,6 +9,15 @@ from omnigibson.macros import gm
 from omnigibson.systems import FluidSystem, GranularSystem, MacroPhysicalParticleSystem, MacroVisualParticleSystem
 from omnigibson.utils.constants import PrimType
 
+# Known Newton gaps; remove a marker once the backend supports the feature.
+# Item access does not mark the macro as read, so scripts run under pytest (e.g. examples) can still set it.
+_ON_NEWTON = gm["PHYSICS_BACKEND"] == "newton"
+skip_newton_multi_scene_fluid = pytest.mark.skipif(
+    _ON_NEWTON, reason="Newton's fixed MPM grid spans every scene's water, which overruns 11 GB CI GPUs"
+)
+skip_newton_fluid_contact = pytest.mark.skipif(
+    _ON_NEWTON, reason="Newton's MPM water rests ~1.5 cm above colliders, outside the towel's particle-contact range"
+)
 SYSTEM_EXAMPLES = {
     "water": FluidSystem,
     "white_rice": GranularSystem,

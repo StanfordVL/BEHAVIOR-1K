@@ -9,6 +9,7 @@ from utils import (
     get_random_pose,
     place_obj_on_floor_plane,
     place_objA_on_objB_bbox,
+    skip_newton_fluid_contact,
 )
 
 import omnigibson as og
@@ -165,8 +166,18 @@ def test_inside(env, bottom_cabinet, bowl, dishtowel):
     assert not bowl.states[Inside].get_value(bottom_cabinet)
     assert not dishtowel.states[Inside].get_value(bottom_cabinet)
 
-    assert bowl.states[Inside].set_value(bottom_cabinet, True)
-    assert dishtowel.states[Inside].set_value(bottom_cabinet, True)
+    # The bowl can land where it leaves no room for the towel, so re-place both from scratch on a failure
+    state = og.sim.dump_state(serialized=False)
+    for _ in range(5):
+        if bowl.states[Inside].set_value(bottom_cabinet, True) and dishtowel.states[Inside].set_value(
+            bottom_cabinet, True
+        ):
+            break
+        og.sim.load_state(state, serialized=False)
+    else:
+        pytest.fail("failed to place the bowl and the dishtowel inside the cabinet")
+    assert bowl.states[Inside].get_value(bottom_cabinet)
+    assert dishtowel.states[Inside].get_value(bottom_cabinet)
 
     with pytest.raises(NotImplementedError):
         bowl.states[OnTop].set_value(bottom_cabinet, False)
@@ -1179,6 +1190,7 @@ def test_particle_remover(env, breakfast_table, vacuum, remover_dishtowel):
     water_system.remove_all_particles()
 
 
+@skip_newton_fluid_contact
 def test_saturated(env, remover_dishtowel):
     place_obj_on_floor_plane(remover_dishtowel)
 
