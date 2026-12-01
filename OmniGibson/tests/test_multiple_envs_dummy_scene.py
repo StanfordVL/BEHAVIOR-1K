@@ -118,9 +118,9 @@ class TestSceneCoordinates:
 
         global_pos_change = updated_global_pos - initial_global_pos
         expected_change = th.tensor([1.0, 0.5, 0.0], dtype=th.float32, device=og.sim.device)
-        assert th.allclose(
-            global_pos_change, expected_change, atol=1e-3
-        ), f"Global position change {global_pos_change} does not match expected change {expected_change}"
+        assert th.allclose(global_pos_change, expected_change, atol=1e-3), (
+            f"Global position change {global_pos_change} does not match expected change {expected_change}"
+        )
 
     def test_multi_scene_position_orientation_relative_to_scene(self, make_multi_env):
         env = make_multi_env(3)

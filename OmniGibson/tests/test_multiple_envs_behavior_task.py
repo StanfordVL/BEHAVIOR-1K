@@ -385,9 +385,9 @@ class TestBehaviorTaskPartialReset:
 
         pos_after = robot.get_position_orientation(frame="scene")[0]
         print(f"  pos_before={pos_before}, pos_after={pos_after}")
-        assert th.allclose(
-            pos_before, pos_after, atol=0.05
-        ), f"Scene 0 robot moved after resetting only scene 1: {pos_before} vs {pos_after}"
+        assert th.allclose(pos_before, pos_after, atol=0.05), (
+            f"Scene 0 robot moved after resetting only scene 1: {pos_before} vs {pos_after}"
+        )
 
 
 #  No-presampled-pose variant
