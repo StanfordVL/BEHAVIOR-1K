@@ -1197,6 +1197,12 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_systems = {}  # instancer_path -> {"pos": (N, 3) tensor, "vel": (N, 3) tensor}
         self._fluid_instancers = {}  # instancer_path -> NewtonParticleInstancer
         self._path_fluid_particle_map = {}  # instancer_path -> (particle_start, particle_end) in the CURRENT model
+        # instancer_path -> end of its preallocated particle slots, see _add_fluid_particles()
+        self._fluid_particle_capacity = {}
+        # MPM state of a fresh particle, see _add_fluid_particles()
+        self._fluid_mpm_state_defaults = {}
+        # Fluid particle bounds the fixed MPM grid was last allocated around
+        self._fluid_grid_bounds = None
         self._fluid_surface_cache = {}  # see get_fluid_surface_meshes()
         self._articulation_handles = {}
         self._rigid_body_handles = {}
@@ -1471,6 +1477,7 @@ class NewtonBackend(PhysicsBackend):
 
         if self._solver is not None:
             if self._mpm_in_place:
+                self._keep_fluid_grid_around_particles()
                 applied_body_f = self._applied_body_forces()
                 self._state_0.clear_forces()
                 self._restore_applied_body_forces(applied_body_f)
@@ -2004,6 +2011,7 @@ class NewtonBackend(PhysicsBackend):
         self._path_joint_map = path_joint_map
 
         path_fluid_particle_map = {}
+        self._fluid_particle_capacity = {}
         for instancer_path, particles in self._fluid_systems.items():
             particle_start = builder.particle_count
             pos = particles["pos"]
@@ -2011,15 +2019,22 @@ class NewtonBackend(PhysicsBackend):
             system = self._fluid_instancers[instancer_path].system
             # SolverImplicitMPM treats each particle as a (2r)^3 cube of material
             radius = system.particle_radius
-            builder.add_particles(
-                pos=[wp.vec3(*p) for p in pos.tolist()],
-                vel=[wp.vec3(*v) for v in vel.tolist()],
-                mass=[system.particle_density * (2 * radius) ** 3] * len(pos),
-                radius=[radius] * len(pos),
-                custom_attributes=self._fluid_material(system),
-            )
-            path_fluid_particle_map[instancer_path] = (particle_start, builder.particle_count)
+            n_particles = len(pos)
+            if n_particles > 0:
+                # Inactive slots, so particles can be added without a rebuild
+                n_free = max(n_particles, self._FLUID_MIN_FREE_PARTICLES)
+                builder.add_particles(
+                    pos=[wp.vec3(*p) for p in pos.tolist()] + [wp.vec3(*pos[0].tolist())] * n_free,
+                    vel=[wp.vec3(*v) for v in vel.tolist()] + [wp.vec3(0.0, 0.0, 0.0)] * n_free,
+                    mass=[system.particle_density * (2 * radius) ** 3] * (n_particles + n_free),
+                    radius=[radius] * (n_particles + n_free),
+                    flags=[int(newton.ParticleFlags.ACTIVE)] * n_particles + [0] * n_free,
+                    custom_attributes=self._fluid_material(system),
+                )
+            path_fluid_particle_map[instancer_path] = (particle_start, particle_start + n_particles)
+            self._fluid_particle_capacity[instancer_path] = builder.particle_count
         self._path_fluid_particle_map = path_fluid_particle_map
+        self._fluid_grid_bounds = None
 
         joint_qd_start = builder.joint_qd_start
         robot_authored_effort = {}
@@ -2222,6 +2237,16 @@ class NewtonBackend(PhysicsBackend):
             self._model.request_state_attributes("mujoco:qfrc_actuator")
         self._state_0 = self._model.state()
         self._state_1 = self._model.state()
+        mpm_state = getattr(self._state_0, "mpm", None)
+        self._fluid_mpm_state_defaults = (
+            {}
+            if mpm_state is None or self._model.particle_count == 0
+            else {
+                name: wp.to_torch(arr)[0].clone()
+                for name, arr in vars(mpm_state).items()
+                if isinstance(arr, wp.array) and arr.shape[0] == self._model.particle_count
+            }
+        )
         self._control = self._model.control()
         self._model.rigid_contact_max = self._RIGID_CONTACT_MAX
         self._contacts = self._model.contacts()
@@ -2366,7 +2391,11 @@ class NewtonBackend(PhysicsBackend):
             "mpm:viscosity": cls._VISCOUS_FLUID_VISCOSITY if system.is_viscous else cls._FLUID_VISCOSITY,
         }
 
+    # Minimum inactive particle slots per particle instancer, see _add_fluid_particles()
+    _FLUID_MIN_FREE_PARTICLES = 1024
     _FLUID_VOXEL_SIZE = 0.05
+    # How close (m) fluid particles may come to the fixed MPM grid's edge before it is reallocated
+    _FLUID_GRID_EDGE_MARGIN = 0.5
 
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
     _RIGID_CONTACT_MAX = 250_000
@@ -2572,14 +2601,103 @@ class NewtonBackend(PhysicsBackend):
         if n_particles > 0:
             self._fluid_particles_dirty = True
 
+    def _live_fluid_solver(self):
+        """The live SolverImplicitMPM and the models and states holding its particles, or None if unavailable."""
+        from newton.solvers.experimental.coupled import SolverCoupledProxy
+
+        if not self._mpm_in_place or self._solver is None or self._rebuilding or self.is_stopped():
+            return None
+        if not isinstance(self._solver, SolverCoupledProxy):
+            return self._solver, [self._model], [self._state_0, self._state_1]
+        # SolverCoupledProxy's "mpm" entry holds every particle in order, so indices match the model's
+        if self._solver.view("mpm").particle_count != self._model.particle_count:
+            return None
+        mpm = self._solver.solver("mpm")
+        return mpm, [self._model, mpm.model], [self._state_0, self._state_1, self._solver.entry_state("mpm", "input")]
+
+    def _fluid_mpm_state_arrays(self, states):
+        """Torch views of the per-particle MPM state arrays of every distinct state in @states."""
+        import warp as wp
+
+        arrays = []
+        for state in {id(state): state for state in states}.values():
+            mpm_state = getattr(state, "mpm", None)
+            for name in self._fluid_mpm_state_defaults:
+                arr = getattr(mpm_state, name, None)
+                if isinstance(arr, wp.array):
+                    arrays.append((name, wp.to_torch(arr)))
+        return arrays
+
+    def _set_fluid_particles_active(self, models, start, end, active):
+        """Sets or clears the ACTIVE flag of particles [@start, @end) in each of @models."""
+        import newton
+        import warp as wp
+
+        active_flag = int(newton.ParticleFlags.ACTIVE)
+        for model in models:
+            flags = wp.to_torch(model.particle_flags)[start:end]
+            flags.copy_(flags | active_flag if active else flags & ~active_flag)
+
+    def _keep_fluid_grid_around_particles(self):
+        """Reallocates the fixed MPM grid around the fluid particles once they near its edge (leaving it blows up)."""
+        live = self._live_fluid_solver()
+        spans = [(start, end) for start, end in self._path_fluid_particle_map.values() if end > start]
+        if live is None or not spans:
+            return
+        mpm = live[0]
+        positions = _wp_to_torch(self._state_0.particle_q)[:, :3]
+        positions = th.cat([positions[start:end] for start, end in spans])
+        lower, upper = positions.min(dim=0).values, positions.max(dim=0).values
+        if mpm._scratchpad is None or self._fluid_grid_bounds is None:
+            # The grid gets allocated around the particles' current bounds on the next step
+            self._fluid_grid_bounds = (lower, upper)
+            return
+        grid_lower, grid_upper = self._fluid_grid_bounds
+        reach = mpm.grid_padding * mpm.voxel_size - self._FLUID_GRID_EDGE_MARGIN
+        if bool((lower < grid_lower - reach).any() or (upper > grid_upper + reach).any()):
+            mpm._scratchpad = None
+            self._fluid_grid_bounds = (lower, upper)
+
+    def _notify_fluid_particles_changed(self, mpm, grid_changed):
+        """Lets @mpm pick up changed particle flags; with @grid_changed, also reallocates its grid."""
+        import newton
+
+        mpm.notify_model_changed(newton.ModelFlags.MODEL_PROPERTIES)
+        if grid_changed:
+            # A "fixed" grid is allocated once around the active particles, so new particles may fall outside it
+            mpm._scratchpad = None
+            self._fluid_grid_bounds = None
+        # The surfaces' particle masks (see get_fluid_surface_meshes()) follow the particle flags
+        self._fluid_surface_cache.get("flags", {}).clear()
+
     def _add_fluid_particles(self, instancer_path, positions, velocities=None):
-        self._sync_fluid_system_from_model(instancer_path)
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
         velocities = (
             th.zeros_like(positions)
             if velocities is None
             else th.as_tensor(velocities, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
         )
+        live = self._live_fluid_solver()
+        span = self._path_fluid_particle_map.get(instancer_path)
+        if (
+            live is not None
+            and span is not None
+            and span[1] + len(positions) <= self._fluid_particle_capacity[instancer_path]
+        ):
+            # Activate preallocated particle slots instead of rebuilding the model
+            mpm, models, states = live
+            start, end = span
+            new_end = end + len(positions)
+            _wp_to_torch(self._state_0.particle_q)[end:new_end, :3] = positions.to(self._model.device.alias)
+            _wp_to_torch(self._state_0.particle_qd)[end:new_end, :3] = velocities.to(self._model.device.alias)
+            for name, arr in self._fluid_mpm_state_arrays(states):
+                arr[end:new_end] = self._fluid_mpm_state_defaults[name]
+            self._set_fluid_particles_active(models, end, new_end, True)
+            self._path_fluid_particle_map[instancer_path] = (start, new_end)
+            self._notify_fluid_particles_changed(mpm, grid_changed=True)
+            return
+
+        self._sync_fluid_system_from_model(instancer_path)
         system = self._fluid_systems[instancer_path]
         system["pos"] = th.cat([system["pos"], positions])
         system["vel"] = th.cat([system["vel"], velocities])
@@ -2588,6 +2706,26 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_particles_dirty = True
 
     def _remove_fluid_particles(self, instancer_path, idxs):
+        live = self._live_fluid_solver()
+        span = self._path_fluid_particle_map.get(instancer_path)
+        if live is not None and span is not None:
+            # Shift the remaining particles forward and deactivate the freed slots instead of rebuilding the model
+            mpm, models, states = live
+            start, end = span
+            keep = th.ones(end - start, dtype=th.bool, device=self._model.device.alias)
+            keep[th.as_tensor(idxs, dtype=th.long, device=keep.device)] = False
+            new_end = start + int(keep.sum().item())
+            for arr in [_wp_to_torch(self._state_0.particle_q), _wp_to_torch(self._state_0.particle_qd)]:
+                arr[start:new_end] = arr[start:end][keep].clone()
+            for name, arr in self._fluid_mpm_state_arrays(states):
+                arr[start:new_end] = arr[start:end][keep].clone()
+                arr[new_end:end] = self._fluid_mpm_state_defaults[name]
+            _wp_to_torch(self._state_0.particle_qd)[new_end:end] = 0.0
+            self._set_fluid_particles_active(models, new_end, end, False)
+            self._path_fluid_particle_map[instancer_path] = (start, new_end)
+            self._notify_fluid_particles_changed(mpm, grid_changed=False)
+            return
+
         self._sync_fluid_system_from_model(instancer_path)
         system = self._fluid_systems[instancer_path]
         keep = th.ones(len(system["pos"]), dtype=th.bool, device=system["pos"].device)
@@ -2702,6 +2840,7 @@ class NewtonBackend(PhysicsBackend):
                 cache["surfaces"][instancer_path] = mpm.create_particle_surface(
                     voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._FLUID_SURFACE_KWARGS
                 )
+            if instancer_path not in cache["flags"]:
                 flags = None
                 if len(systems) > 1:
                     # Surface only this system's particles, so separate fluids don't merge into one mesh
