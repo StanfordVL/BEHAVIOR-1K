@@ -116,7 +116,8 @@ def _log_fluid_surfaces(viewer, backend):
     MPM particles are ~2 cm beads at the default radius, so log_state()'s particle spheres read as a pile of marbles.
     """
     meshes = backend.get_fluid_surface_meshes()
-    viewer.show_particles = not meshes
+    # A system with no reconstructable surface (e.g. a few isolated droplets) still needs drawing as particles
+    viewer.show_particles = not meshes or any(mesh is None for mesh in meshes.values())
     # Last mesh logged per system, re-logged hidden when its surface goes away: the GL viewer can't take an empty mesh
     logged = getattr(viewer, "_og_fluid_surfaces", {})
     for instancer_path, last_mesh in logged.items():

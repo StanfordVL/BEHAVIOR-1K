@@ -82,12 +82,17 @@ def test_dump_load_fluid_particles(env):
     for _ in range(5):
         og.sim.step()
     positions = water.get_particles_position_orientation()[0].clone()
+    velocities = water.default_particle_instancer.particle_velocities.clone()
 
     for serialized in (False, True):
         state = og.sim.dump_state(serialized=serialized)
+        # Let the particles fall on, so the load has to bring back their dumped velocities too
+        for _ in range(5):
+            og.sim.step()
         # Move every particle so the load has to bring it back
         water.set_particles_position_orientation(positions=positions + th.tensor([0.0, 0.0, 1.0]).to(positions.device))
         og.sim.load_state(state, serialized=serialized)
         assert th.allclose(water.get_particles_position_orientation()[0], positions, atol=1e-3)
+        assert th.allclose(water.default_particle_instancer.particle_velocities, velocities, atol=1e-3)
 
     env.scene.clear_system("water")

@@ -615,7 +615,8 @@ class MicroPhysicalParticleSystem(MicroParticleSystem, PhysicalParticleSystem):
         super().initialize(scene)
 
         # Potentially set system prim's max velocity value
-        if m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY is not None:
+        # PhysX only: Newton has no particle-system prim (see MicroParticleSystem.initialize())
+        if m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY is not None and gm.PHYSICS_BACKEND == "physx":
             self.system_prim.GetProperty("maxVelocity").Set(m.MICRO_PARTICLE_SYSTEM_MAX_VELOCITY)
 
         # TODO: remove this hack once omniverse fixes the issue (now we assume prototype IDs are all 0 always)

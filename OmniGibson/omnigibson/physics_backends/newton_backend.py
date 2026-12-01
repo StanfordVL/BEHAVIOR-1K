@@ -1215,6 +1215,8 @@ class NewtonBackend(PhysicsBackend):
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
         self._known_macro_particle_paths = frozenset()
         self._macro_particles_dirty = False
+        # A fluid particle-set change waiting for the next rebuild; see ensure_model_current()
+        self._fluid_particles_dirty = False
         self._ensuring_model_current = False
         self._model_generation = 0
         # sync_to_render_layer()'s per-body cache, rebuilt whenever the model generation changes
@@ -1455,9 +1457,10 @@ class NewtonBackend(PhysicsBackend):
         return graph
 
     def step_physics_once(self, current_time):
-        if self._mass_properties_dirty or self._macro_particles_dirty:
+        if self._mass_properties_dirty or self._macro_particles_dirty or self._fluid_particles_dirty:
             self._mass_properties_dirty = False
             self._macro_particles_dirty = False
+            self._fluid_particles_dirty = False
             self._joints_dirty = True
         if self._joints_dirty:
             self._joints_dirty = False
@@ -1569,7 +1572,7 @@ class NewtonBackend(PhysicsBackend):
         Applies a lazily-deferred model change (e.g. new macro particles) now, if one is pending and it's safe to.
         """
         if (
-            not self._macro_particles_dirty
+            not (self._macro_particles_dirty or self._fluid_particles_dirty)
             or self._rebuilding
             or self._ensuring_model_current
             or self.sim.currently_stepping
@@ -1578,6 +1581,7 @@ class NewtonBackend(PhysicsBackend):
         self._ensuring_model_current = True
         try:
             self._macro_particles_dirty = False
+            self._fluid_particles_dirty = False
             self._rebuild()
             self.sim.update_handles()
         finally:
@@ -1860,6 +1864,8 @@ class NewtonBackend(PhysicsBackend):
 
         newton.solvers.SolverMuJoCo.register_custom_attributes(builder)
 
+        # An instancer with no particles gets no MPM solver, so it must not change how colliders are imported
+        has_fluid_particles = any(len(particles["pos"]) > 0 for particles in self._fluid_systems.values())
         if self._fluid_systems:
             # Must be registered before any particles referencing "mpm:*" custom attributes are added.
             from newton.solvers import SolverImplicitMPM
@@ -1900,7 +1906,7 @@ class NewtonBackend(PhysicsBackend):
                 collapse_fixed_joints=False,
                 # Scenes with fluid keep the raw meshes:
                 # SolverImplicitMPM cannot build a collider from a convex mesh.
-                skip_mesh_approximation=bool(self._fluid_systems),
+                skip_mesh_approximation=has_fluid_particles,
                 load_visual_shapes=False,
                 schema_resolvers=[
                     newton.usd.SchemaResolverNewton(),
@@ -2002,12 +2008,15 @@ class NewtonBackend(PhysicsBackend):
             particle_start = builder.particle_count
             pos = particles["pos"]
             vel = particles["vel"]
+            system = self._fluid_instancers[instancer_path].system
+            # SolverImplicitMPM treats each particle as a (2r)^3 cube of material
+            radius = system.particle_radius
             builder.add_particles(
                 pos=[wp.vec3(*p) for p in pos.tolist()],
                 vel=[wp.vec3(*v) for v in vel.tolist()],
-                mass=[self._FLUID_DEFAULT_PARTICLE_MASS] * len(pos),
-                radius=[self._FLUID_DEFAULT_PARTICLE_RADIUS] * len(pos),
-                custom_attributes=self._fluid_material(self._fluid_instancers[instancer_path].system),
+                mass=[system.particle_density * (2 * radius) ** 3] * len(pos),
+                radius=[radius] * len(pos),
+                custom_attributes=self._fluid_material(system),
             )
             path_fluid_particle_map[instancer_path] = (particle_start, builder.particle_count)
         self._path_fluid_particle_map = path_fluid_particle_map
@@ -2325,19 +2334,32 @@ class NewtonBackend(PhysicsBackend):
 
         self._known_object_paths = frozenset(obj.prim_path for obj in objects)
         self._known_macro_particle_paths = frozenset(macro_particle_paths)
+        self._macro_particles_dirty = False
+        self._fluid_particles_dirty = False
         self._model_generation += 1
         self._restore_state(captured_state)
 
     # Fluid (SolverImplicitMPM) defaults.
-    _FLUID_DEFAULT_PARTICLE_RADIUS = 0.01
-    _FLUID_DEFAULT_PARTICLE_MASS = 1000.0 * (2 * _FLUID_DEFAULT_PARTICLE_RADIUS) ** 3
+    # Typical fluid particle radius (0.99 * the 0.012 contact offset every fluid uses), for surface reconstruction
+    _FLUID_TYPICAL_PARTICLE_RADIUS = 0.99 * 0.012
     # Pa*s. Water's 1e-3 is negligible at this grid resolution; viscous fluids use honey's
     _FLUID_VISCOSITY = 0.0
     _VISCOUS_FLUID_VISCOSITY = 10.0
+    # Cohesionless dry grains, from newton's example_mpm_granular.py
+    _GRANULAR_FRICTION = 0.68
 
     @classmethod
     def _fluid_material(cls, system):
-        """MPM material for @system's particles: an inviscid or viscous liquid, like PhysX's two PBD presets."""
+        """
+        MPM material for @system's particles: an inviscid or viscous liquid, like PhysX's two PBD presets, or a
+        frictional, cohesionless granular material.
+        """
+        if not system.is_fluid:
+            return {
+                "mpm:friction": cls._GRANULAR_FRICTION,
+                "mpm:tensile_yield_ratio": 0.0,
+                "mpm:viscosity": 0.0,
+            }
         return {
             "mpm:friction": 0.0,
             "mpm:tensile_yield_ratio": 1.0,
@@ -2548,7 +2570,7 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_systems.pop(instancer_path)
         self._path_fluid_particle_map.pop(instancer_path, None)
         if n_particles > 0:
-            self._rebuild()
+            self._fluid_particles_dirty = True
 
     def _add_fluid_particles(self, instancer_path, positions, velocities=None):
         self._sync_fluid_system_from_model(instancer_path)
@@ -2561,8 +2583,9 @@ class NewtonBackend(PhysicsBackend):
         system = self._fluid_systems[instancer_path]
         system["pos"] = th.cat([system["pos"], positions])
         system["vel"] = th.cat([system["vel"], velocities])
+        # Until the deferred rebuild, the getters/setters work on the staged copy in self._fluid_systems
         self._path_fluid_particle_map.pop(instancer_path, None)
-        self._rebuild()
+        self._fluid_particles_dirty = True
 
     def _remove_fluid_particles(self, instancer_path, idxs):
         self._sync_fluid_system_from_model(instancer_path)
@@ -2572,15 +2595,16 @@ class NewtonBackend(PhysicsBackend):
         system["pos"] = system["pos"][keep]
         system["vel"] = system["vel"][keep]
         self._path_fluid_particle_map.pop(instancer_path, None)
-        self._rebuild()
+        self._fluid_particles_dirty = True
 
     def _get_fluid_positions(self, instancer_path):
         if instancer_path in self._path_fluid_particle_map:
             start, end = self._path_fluid_particle_map[instancer_path]
             if end == start:
                 return th.zeros((0, 3), dtype=th.float32, device=self.sim.device)
-            return _wp_to_torch(self._state_0.particle_q)[start:end, :3]
-        return self._fluid_systems[instancer_path]["pos"]
+            # A copy: MPM steps _state_0 in place, so a view would change under the caller
+            return _wp_to_torch(self._state_0.particle_q)[start:end, :3].clone()
+        return self._fluid_systems[instancer_path]["pos"].clone()
 
     def _set_fluid_positions(self, instancer_path, positions, idxs=None):
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
@@ -2607,8 +2631,8 @@ class NewtonBackend(PhysicsBackend):
             start, end = self._path_fluid_particle_map[instancer_path]
             if end == start:
                 return th.zeros((0, 3), dtype=th.float32, device=self.sim.device)
-            return _wp_to_torch(self._state_0.particle_qd)[start:end, :3]
-        return self._fluid_systems[instancer_path]["vel"]
+            return _wp_to_torch(self._state_0.particle_qd)[start:end, :3].clone()
+        return self._fluid_systems[instancer_path]["vel"].clone()
 
     def _set_fluid_velocities(self, instancer_path, velocities, idxs=None):
         velocities = th.as_tensor(velocities, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
@@ -2631,10 +2655,10 @@ class NewtonBackend(PhysicsBackend):
                 system["vel"] = velocities
 
     # Surface reconstruction settings from newton's example_mpm_water_dam_break.py, with the voxel and kernel sized
-    # to _FLUID_VOXEL_SIZE and the 2 cm particle spacing
+    # to _FLUID_VOXEL_SIZE and the ~2.4 cm fluid particle spacing
     _FLUID_SURFACE_VOXEL_SIZE = 0.3 * _FLUID_VOXEL_SIZE
     _FLUID_SURFACE_KWARGS = dict(
-        kernel_radius=max(6.0 * _FLUID_DEFAULT_PARTICLE_RADIUS, 1.5 * _FLUID_SURFACE_VOXEL_SIZE),
+        kernel_radius=max(6.0 * _FLUID_TYPICAL_PARTICLE_RADIUS, 1.5 * _FLUID_SURFACE_VOXEL_SIZE),
         threshold=0.25,
         smooth_lambda=0.0,
         anisotropic=True,
