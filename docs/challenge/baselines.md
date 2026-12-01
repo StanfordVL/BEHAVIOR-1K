@@ -113,25 +113,24 @@ Pick a unique experiment name `$EXP_NAME` for each run and start training from `
 
 === "Single GPU"
 
-```bash
-XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/b1k/train_b1k.py pi05_b1k \
-    --exp_name=$EXP_NAME \
-    --overwrite \
-    --batch_size=64 \
-    --data.repo_id=$REPO_ID \
-    --data.base_config.dataset_root=$DATASET_PATH
-```
+    ```bash
+    XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/b1k/train_b1k.py pi05_b1k \
+        --exp_name=$EXP_NAME \
+        --overwrite \
+        --batch_size=64 \
+        --data.repo_id=$REPO_ID \
+        --data.base_config.dataset_root=$DATASET_PATH
+    ```
 
 === "Multi-GPU (single node)"
 
-Pass the GPU count and device list as positional arguments (e.g. `... pi05_b1k 8 0,1,2,3,4,5,6,7`):
+    Pass the GPU count and device list as positional arguments (e.g. `... pi05_b1k 8 0,1,2,3,4,5,6,7`):
 
-```bash
-./scripts/b1k/train_b1k.sh pi05_b1k $NUM_GPUS $CUDA_VISIBLE_DEVICES \
-    --data.repo_id=$REPO_ID \
-    --data.base_config.dataset_root=$DATASET_PATH
-
-```
+    ```bash
+    ./scripts/b1k/train_b1k.sh pi05_b1k $NUM_GPUS $CUDA_VISIBLE_DEVICES \
+        --data.repo_id=$REPO_ID \
+        --data.base_config.dataset_root=$DATASET_PATH
+    ```
 
 === "SLURM"
 
@@ -139,20 +138,20 @@ Pass the GPU count and device list as positional arguments (e.g. `... pi05_b1k 8
 
     Submit a new run:
 
-```bash
-EXP_NAME=my_run sbatch scripts/b1k/train_b1k.sbatch.sh pi05_b1k \
-    --overwrite \
-    --data.repo_id=$REPO_ID \
-    --data.base_config.dataset_root=$DATASET_PATH
-```
+    ```bash
+    EXP_NAME=my_run sbatch scripts/b1k/train_b1k.sbatch.sh pi05_b1k \
+        --overwrite \
+        --data.repo_id=$REPO_ID \
+        --data.base_config.dataset_root=$DATASET_PATH
+    ```
 
     Resume an existing run by omitting `--overwrite` (by default the script resumes from `outputs/checkpoints/pi05_b1k/$EXP_NAME/`):
 
-```bash
-EXP_NAME=my_run sbatch scripts/b1k/train_b1k.sbatch.sh pi05_b1k \
-    --data.repo_id=$REPO_ID \
-    --data.base_config.dataset_root=$DATASET_PATH
-```
+    ```bash
+    EXP_NAME=my_run sbatch scripts/b1k/train_b1k.sbatch.sh pi05_b1k \
+        --data.repo_id=$REPO_ID \
+        --data.base_config.dataset_root=$DATASET_PATH
+    ```
 
     Any extra arguments after the config name are passed through to `train_b1k.py`. Job logs are written to the path set by `#SBATCH --output`.
 
