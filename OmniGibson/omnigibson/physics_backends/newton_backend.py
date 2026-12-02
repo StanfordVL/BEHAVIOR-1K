@@ -2631,17 +2631,15 @@ class NewtonBackend(PhysicsBackend):
         if n_particles > 0:
             self._fluid_particles_dirty = True
 
-    def _live_fluid_solver(self):
+    def _get_live_fluid_solver(self):
         """The live SolverImplicitMPM and the models and states holding its particles, or None if unavailable."""
-        from newton.solvers.experimental.coupled import SolverCoupledProxy
+        from newton.solvers import SolverImplicitMPM
 
         if not self._mpm_in_place or self._solver is None or self._rebuilding or self.is_stopped():
             return None
-        if not isinstance(self._solver, SolverCoupledProxy):
+        if isinstance(self._solver, SolverImplicitMPM):
             return self._solver, [self._model], [self._state_0, self._state_1]
-        # SolverCoupledProxy's "mpm" entry holds every particle in order, so indices match the model's
-        if self._solver.view("mpm").particle_count != self._model.particle_count:
-            return None
+        # Otherwise SolverCoupledProxy, whose "mpm" entry holds all particles in order, so indices match the model's
         mpm = self._solver.solver("mpm")
         return mpm, [self._model, mpm.model], [self._state_0, self._state_1, self._solver.entry_state("mpm", "input")]
 
@@ -2670,7 +2668,7 @@ class NewtonBackend(PhysicsBackend):
 
     def _keep_fluid_grid_around_particles(self):
         """Reallocates the fixed MPM grid around the fluid particles once they near its edge (leaving it blows up)."""
-        live = self._live_fluid_solver()
+        live = self._get_live_fluid_solver()
         spans = [(start, end) for start, end in self._path_fluid_particle_map.values() if end > start]
         if live is None or not spans:
             return
@@ -2707,7 +2705,7 @@ class NewtonBackend(PhysicsBackend):
             if velocities is None
             else th.as_tensor(velocities, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
         )
-        live = self._live_fluid_solver()
+        live = self._get_live_fluid_solver()
         span = self._path_fluid_particle_map.get(instancer_path)
         if (
             live is not None
@@ -2736,7 +2734,7 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_particles_dirty = True
 
     def _remove_fluid_particles(self, instancer_path, idxs):
-        live = self._live_fluid_solver()
+        live = self._get_live_fluid_solver()
         span = self._path_fluid_particle_map.get(instancer_path)
         if live is not None and span is not None:
             # Shift the remaining particles forward and deactivate the freed slots instead of rebuilding the model
