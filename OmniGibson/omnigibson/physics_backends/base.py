@@ -24,7 +24,7 @@ class PhysicsBackend(ABC):
     supports_contact_reporting = False
     # How far (m) above a collider a physical particle may come to rest, which particle contact checks allow for
     particle_contact_slack = 0.0
-    # Whether cloth particles live in the mesh's USD points while simulating, see ClothPrim
+    # Whether cloth particles live in the mesh's USD points while simulating
     cloth_particles_in_usd = True
 
     def __init__(self, sim=None):
@@ -351,10 +351,10 @@ class PhysicsBackend(ABC):
         """Return the live (position, xyzw orientation) world pose of a tracked rigid body, or None if untracked."""
         return None
 
-    def set_kinematic_world_pose(self, prim_path, position, orientation):
+    def set_kinematic_world_pose(self, prim):
         """
-        Moves the kinematic-only rigid body at @prim_path to @position and xyzw @orientation while playing. Called
-        after its USD xform is written, so backends that pick that up on their own (e.g. PhysX) do nothing here.
+        Moves the kinematic-only rigid body @prim to the world pose just written to its USD xform, while playing.
+        Backends that pick up USD xform changes on their own (e.g. PhysX) do nothing here.
         """
         pass
 

@@ -91,9 +91,6 @@ class _NewtonCameraResource:
         self._viewer.begin_frame(0.0)
         self._viewer.log_state(backend._state_0)
         _log_fluid_surfaces(self._viewer, backend)
-        if backend._path_cloth_particle_map:
-            # Cloth is drawn as its mesh: its particles would show as beads all over it
-            self._viewer.show_particles = False
         self._viewer.end_frame()
 
         # (H, W, 3) uint8, host copy regardless of the viewer's own rendering device.
@@ -118,9 +115,25 @@ def _log_fluid_surfaces(viewer, backend):
 
     MPM particles are ~2 cm beads at the default radius, so log_state()'s particle spheres read as a pile of marbles.
     """
+    import warp as wp
+
     meshes = backend.get_fluid_surface_meshes()
     # A system with no reconstructable surface (e.g. a few isolated droplets) still needs drawing as particles
-    viewer.show_particles = not meshes or any(mesh is None for mesh in meshes.values())
+    bare = {instancer_path for instancer_path, mesh in meshes.items() if mesh is None}
+    if backend._path_cloth_particle_map:
+        # Cloth is drawn as its mesh (its particles would show as beads all over it), so draw only these particles
+        viewer.show_particles = False
+        for instancer_path in getattr(viewer, "_og_fluid_points", set()) - bare:
+            viewer.log_points(f"/fluid_points{instancer_path}", None, hidden=True)
+        for instancer_path in bare:
+            system = backend.get_fluid_system(instancer_path)
+            positions = wp.from_torch(backend._get_fluid_positions(instancer_path).contiguous(), dtype=wp.vec3)
+            # A color array: the GL viewer can't take a single color here
+            colors = wp.full(len(positions), wp.vec3(*_fluid_look(system)[0]), device=positions.device)
+            viewer.log_points(f"/fluid_points{instancer_path}", positions, radii=system.particle_radius, colors=colors)
+        viewer._og_fluid_points = bare
+    else:
+        viewer.show_particles = not meshes or bool(bare)
     # Last mesh logged per system, re-logged hidden when its surface goes away: the GL viewer can't take an empty mesh
     logged = getattr(viewer, "_og_fluid_surfaces", {})
     for instancer_path, last_mesh in logged.items():

@@ -1293,18 +1293,18 @@ class NewtonBackend(PhysicsBackend):
         self._mpm_in_place = False
         # Fluid solver stepped after the cloth substeps when a scene has both
         self._fluid_solver = None
-        # SolverCoupledProxy stepping it against the rigid bodies, see _make_coupled_fluid_solver()
+        # SolverCoupledProxy stepping it against the rigid bodies
         self._fluid_coupled = None
         # Rigid body poses and velocities at the end of each fluid substep, which it replays
         self._fluid_rigid_end = None
-        # Fluid substep CUDA graph, its key, and the key of the next capture, see _step_fluid()
+        # Fluid substep CUDA graph, its key, and the key of the next capture
         self._fluid_graph = None
         self._fluid_graph_key = None
         self._fluid_graph_pending_key = None
         self._fluid_graph_disabled = False
-        # The fluid's collider for the cloth, see _make_fluid_cloth_collider()
+        # The fluid's collider for the cloth
         self._fluid_cloth_collider = None
-        # The fluid's push on each body over the last step, see _coupled_fluid_body_wrenches()
+        # The fluid's push on each body over the last step
         self._fluid_body_wrench = None
         self._pre_step_cb = None
         self._post_step_cb = None
@@ -1322,9 +1322,9 @@ class NewtonBackend(PhysicsBackend):
         self._cloth_stiffness_scale = {}  # cloth prim_path -> k its stiffness defaults were scaled by
         # Cloth particles placed by set_cloth_particle_positions(), held there through the next step
         self._held_cloth_particles = None
-        # body index -> its FIXED world joint, see set_kinematic_world_pose()
+        # body index -> its FIXED world joint
         self._kinematic_world_joints = None
-        # Kinematic moves pending for the next step, see set_kinematic_world_pose()
+        # Kinematic moves pending for the next step
         self._kinematic_moves = {}
         # Whether the model was stepped since its last rebuild
         self._stepped_since_rebuild = False
@@ -1911,11 +1911,11 @@ class NewtonBackend(PhysicsBackend):
         body_q = _wp_to_torch(self._state_0.body_q)
         return body_q[body_idx, :3].clone(), body_q[body_idx, 3:7].clone()
 
-    def set_kinematic_world_pose(self, prim_path, position, orientation):
+    def set_kinematic_world_pose(self, prim):
         # Rewrite the body's FIXED world joint, spreading the move over the cloth substeps like a PhysX kinematic target
         if self._rebuilding or self.is_stopped() or self._state_0 is None or self._solver is None:
             return
-        body_idx = self._path_body_map.get(prim_path)
+        body_idx = self._path_body_map.get(prim.GetPath().pathString)
         if body_idx is None:
             return
         import newton
@@ -1930,8 +1930,12 @@ class NewtonBackend(PhysicsBackend):
         joint_idx = self._kinematic_world_joints.get(body_idx)
         if joint_idx is None:
             return
+        # The USD world pose, not the live one, which hasn't moved yet
+        world = lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
+        world = world.RemoveScaleShear()
+        quat = world.ExtractRotationQuat()
         body_q = _wp_to_torch(self._state_0.body_q)
-        target = th.cat([th.as_tensor(position, dtype=th.float32), th.as_tensor(orientation, dtype=th.float32)])
+        target = th.tensor([*world.ExtractTranslation(), *quat.GetImaginary(), quat.GetReal()], dtype=th.float32)
         target = target.to(body_q.device)
         # Keep the pose this step started from
         start = self._kinematic_moves[body_idx][1] if body_idx in self._kinematic_moves else body_q[body_idx].clone()
@@ -2801,9 +2805,9 @@ class NewtonBackend(PhysicsBackend):
     _CLOTH_DEFAULT_DENSITY = 200.0
     # Minimum cloth particle mass as a fraction of the median
     _CLOTH_MIN_PARTICLE_MASS_RATIO = 0.01
-    # Number of cloth sub-steps per OmniGibson physics step (see step_physics_once())
+    # Number of cloth sub-steps per OmniGibson physics step
     _PARTICLE_SUBSTEPS = 10
-    # Most acceleration (m/s^2) the cloth's push may give a rigid body, see _clamp_cloth_proxy_forces()
+    # Most acceleration (m/s^2) the cloth's push may give a rigid body
     _CLOTH_PROXY_MAX_ACCEL = 100.0
 
     # Fluid (SolverImplicitMPM) defaults.
@@ -2870,7 +2874,7 @@ class NewtonBackend(PhysicsBackend):
     def _make_mpm_solver(self, model, config, cloth_particles=None):
         """
         SolverImplicitMPM for @model, with its colliders at least _FLUID_COLLIDER_THICKNESS thick (it reads the shape
-        margins, which are 0 here). With @cloth_particles, the cloth is a collider (see _make_fluid_cloth_collider()).
+        margins, which are 0 here). With @cloth_particles, the cloth is a collider too.
         """
         import newton
         import warp as wp
@@ -3010,7 +3014,7 @@ class NewtonBackend(PhysicsBackend):
                 self.body_local_to_global = None
 
             def step(self, state_in, state_out, control, contacts, dt):
-                # A warp kernel on fixed buffers, so a CUDA graph can replay it (see _step_fluid())
+                # A warp kernel on fixed buffers, so a CUDA graph can replay it
                 body_q, body_qd = backend._fluid_rigid_end
                 ids = self.body_local_to_global
                 wp.launch(
