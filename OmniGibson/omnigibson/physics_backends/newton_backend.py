@@ -170,7 +170,7 @@ def _raise_vbd_contact_threads_per_body():
 
     import warp as wp
 
-    # Newton 1.8+ also has a per-solver count, see _raise_vbd_solver_contact_threads()
+    # Newton 1.8+ also has a per-solver count
     names = ("rigid_vbd_kernels", "solver_vbd", "vbd_coupling_kernels")
     modules = [importlib.import_module(f"newton._src.solvers.vbd.{name}") for name in names]
     current = [m for m in modules if hasattr(m, "_NUM_CONTACT_THREADS_PER_BODY")]
@@ -258,7 +258,7 @@ def _reset_mpm_grid(mpm, particle_q):
 
 
 def _mpm_grid_allocated(mpm):
-    """Whether @mpm has a fixed grid allocated, see _reset_mpm_grid()."""
+    """Whether @mpm has a fixed grid allocated."""
     scratch = mpm._scratchpad
     return scratch is not None and scratch.grid is not None
 
