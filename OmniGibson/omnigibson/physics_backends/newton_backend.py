@@ -1197,9 +1197,9 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_systems = {}  # instancer_path -> {"pos": (N, 3) tensor, "vel": (N, 3) tensor}
         self._fluid_instancers = {}  # instancer_path -> NewtonParticleInstancer
         self._path_fluid_particle_map = {}  # instancer_path -> (particle_start, particle_end) in the CURRENT model
-        # instancer_path -> end of its preallocated particle slots, see _add_fluid_particles()
+        # instancer_path -> end of its preallocated particle slots
         self._fluid_particle_capacity = {}
-        # MPM state of a fresh particle, see _add_fluid_particles()
+        # MPM state of a fresh particle
         self._fluid_mpm_state_defaults = {}
         # Fluid particle bounds the fixed MPM grid was last allocated around
         self._fluid_grid_bounds = None
@@ -2401,7 +2401,7 @@ class NewtonBackend(PhysicsBackend):
             "mpm:viscosity": cls._VISCOUS_FLUID_VISCOSITY if system.is_viscous else cls._FLUID_VISCOSITY,
         }
 
-    # Minimum inactive particle slots per particle instancer, see _add_fluid_particles()
+    # Minimum inactive particle slots per particle instancer
     _FLUID_MIN_FREE_PARTICLES = 1024
     _FLUID_VOXEL_SIZE = 0.05
     # MPM can't resolve colliders thinner than a voxel: particles may rest up to a voxel above them
@@ -2695,7 +2695,7 @@ class NewtonBackend(PhysicsBackend):
             # A "fixed" grid is allocated once around the active particles, so new particles may fall outside it
             mpm._scratchpad = None
             self._fluid_grid_bounds = None
-        # The surfaces' particle masks (see get_fluid_surface_meshes()) follow the particle flags
+        # The surfaces' particle masks follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
 
     def _add_fluid_particles(self, instancer_path, positions, velocities=None):
