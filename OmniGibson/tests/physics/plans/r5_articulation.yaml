@@ -1,0 +1,13 @@
+# R5 articulation (review fix round): link-follows-joint check, limit actually hit, bounce back vs half the Open
+# threshold. Negative control: open-end limit extended 2 cm / 5 deg in-process, overshoot still measured against the
+# asset limit.
+# FINAL plan, Generated from physics_suite/plans/r5_articulation.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: ceee244a309fa6e0
+name: r5_articulation
+requirement: 'A drawer / door driven into its limits 20 times: no limit overshoot (<=1 cm / 1 deg), Open right at both ends, no explosion.'
+timeout_s: 1500
+runs:
+  - {case: r5_articulation, checkouts: [main], backends: [newton, physx], grid: {joint_type: [prismatic, revolute]}, repeat: 3}
+  - {case: r5_articulation, checkouts: [main], backends: [newton, physx], grid: {joint_type: [prismatic], control: [limit_extend]}, params: {n_cycles: 5}, expect: fail, fail_rules: [G1, G1C], why: 'negative control: limit moved out'}
+  - {case: r5_articulation, checkouts: [main], backends: [newton, physx], grid: {joint_type: [revolute], control: [limit_extend]}, params: {n_cycles: 5}, expect: fail, fail_rules: [G2], why: 'negative control: limit moved out'}
+  - {case: r5_articulation, checkouts: [main], backends: [newton], grid: {joint_type: [prismatic, revolute], render: [kit]}, params: {n_cycles: 2, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

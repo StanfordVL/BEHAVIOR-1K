@@ -1,0 +1,14 @@
+# C3 cloth dropped over a table edge / a box: Draped and Overlaid vs geometric truth, PR #2400. PhysX: not run (#2042).
+# x_offset 0.2 (not 0.3): at 0.3 the carpet hangs 0.44 m over one edge with only 0.34 m on the top, so it may slide off
+# (friction ~0.5) and G1/G2 would test the slide, not the predicates.
+# FINAL plan, Generated from physics_suite/plans/c3_drape.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 38e7f453b23a6872
+name: c3_drape
+requirement: Cloth dropped over a table edge or an object settles stably; Draped (18 tasks) and Overlaid (21 tasks) hold without flicker.
+timeout_s: 3600
+runs:
+  - {case: c3_drape, checkouts: [pr2400], backends: [newton], grid: {support: [table], x_offset: [0.0], render: [none]}, params: {}, repeat: 2}
+  - {case: c3_drape, checkouts: [pr2400], backends: [newton], grid: {support: [table], x_offset: [0.0], render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD for Kit, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: c3_drape, checkouts: [pr2400], backends: [newton], grid: {support: [table], x_offset: [0.2], render: [none]}, params: {}, repeat: 3}
+  - {case: c3_drape, checkouts: [pr2400], backends: [newton], grid: {support: [box], x_offset: [0.0], render: [none]}, params: {}, repeat: 3}
+  - {case: c3_drape, checkouts: [pr2400], backends: [newton], grid: {support: [table], x_offset: [0.7], render: [none]}, params: {}, expect: fail, fail_rules: [G1, G2], why: 'negative control: the carpet lands beside the table'}

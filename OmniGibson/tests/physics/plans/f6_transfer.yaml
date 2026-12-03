@@ -1,0 +1,11 @@
+# F6: pour from a stockpot into a large bowl along a scripted kinematic tilt.
+# Review round (2026-12-02): transferred = poured over the lip AND in the target, PhysX reference, repeat 3,
+# negative control (target moved away). Fix round 2: gating tilt_s 3 -> 4 s (PhysX 0.907 / 0.923 / 0.965 at 2 / 3 / 4 s).
+# FINAL plan, Generated from physics_suite/plans/f6_transfer.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 521e5f35852f62d8
+name: f6_transfer
+requirement: 'Pouring from one container into another moves the water (filled / contains as goal conditions): >= 90% transferred.'
+timeout_s: 1200
+runs:
+  - {case: f6_transfer, checkouts: [main], backends: [newton, physx], grid: {tilt_s: [4.0]}, repeat: 3}
+  - {case: f6_transfer, checkouts: [main], backends: [newton, physx], grid: {tilt_s: [4.0], target_offset_m: [0.5]}, expect: fail, fail_rules: [G1], why: 'negative control: target moved away'}

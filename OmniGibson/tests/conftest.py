@@ -564,4 +564,9 @@ def pytest_addoption(parser):
 
 
 def pytest_unconfigure(config):
-    og.shutdown()
+    # og.shutdown() without a launched app calls exit(0), which would replace pytest's exit code (tests/physics runs
+    # every case in a subprocess, so its pytest process never launches the app).
+    if og.app is not None:
+        og.shutdown()
+    else:
+        og.cleanup()

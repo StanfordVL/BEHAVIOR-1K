@@ -1,0 +1,15 @@
+# I1 full room at rest (step 5): Rs_int with every object, no robot, OmniGibson's evaluator settle, then 30 s.
+# Negative control: one resting object lifted 5 cm straight up at t=0; it lands back on its spot in ~0.1 s, and the
+# per-step displacement (fix round 2) must see the hop: G1 FAIL. One gl video (Newton). PhysX (Kit, ~8.5 GB RSS)
+# carries memory_mb: 9500.
+# FINAL plan, Generated from physics_suite/plans/i1_scene_rest.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: dd9d36c30d306766
+name: i1_scene_rest
+requirement: 'A full room left alone for 30 s stays as loaded: nothing moves > 1 cm, falls out, or loses its OnTop/Inside relation.'
+timeout_s: 2400
+runs:
+  - {case: i1_scene_rest, checkouts: [main], backends: [newton], grid: {control: [none]}, repeat: 3}
+  - {case: i1_scene_rest, checkouts: [main], backends: [physx], grid: {control: [none]}, repeat: 3, memory_mb: 9500}
+  - {case: i1_scene_rest, checkouts: [main], backends: [newton], grid: {control: [lift]}, expect: fail, fail_rules: [G1], why: 'negative control: one object lifted 5 cm straight up (hop that lands back in place)'}
+  - {case: i1_scene_rest, checkouts: [main], backends: [physx], grid: {control: [lift]}, expect: fail, fail_rules: [G1], why: 'negative control: one object lifted 5 cm straight up (hop that lands back in place)', memory_mb: 9500}
+  - {case: i1_scene_rest, checkouts: [main], backends: [newton], grid: {control: [none], render: [gl]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=gl: Newton''s OpenGL viewer, ~2 GB less memory than Kit): not a gate'}

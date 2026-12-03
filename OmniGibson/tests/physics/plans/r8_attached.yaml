@@ -1,0 +1,25 @@
+# R8 AttachedTo (step 5; fix round 2, 2026-12-02 night): lens attached to a digital camera, camera carried, then the
+# lens pulled. Gating configs = OmniGibson's default (lens collisions ON: the two collision meshes overlap at the
+# snapped pose and OmniGibson leaves the pair colliding), judged with strict xfails holding the measured failures
+# (review2 B-3). Collisions off (isolates the joint itself) is an info config and the configuration of the negative
+# controls. Break force: 2x must break near the break force (G2 / G5), 0.5x must not break (G3). Negative controls:
+# (1) lens only placed (gross: it falls); (2) weak_break (2026-12-03, review2 M-6): the attachment joint is made with a
+# fraction of OmniGibson's break force / torque (the only joint parameters AttachedTo applies that both backends read)
+# while the requirement stays the nominal 5000 N; a 1% pull (50 N) that the unweakened twin survives on both backends
+# must break it (G3L fails). Factor per backend because PhysX breaks at breakForce / 31.6 (TEST_PLAN 11 R8), Newton at
+# breakForce: both put the real threshold near 20 N (lens weight 3.6 N). The spherical-joint control cannot run:
+# OmniGibson's JOINT_SPHERICAL attach raises (attached_to.py:449 passes Python lists to relative_pose_transform).
+# Diagnostic params (diag_*, filter_pair) are not in any config (apparatus rule fails them).
+# FINAL plan, Generated from physics_suite/plans/r8_attached.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 71f85fd1cac3a15f
+name: r8_attached
+requirement: An attached object stays rigidly on its carried parent (<= 2 mm), the attachment breaks only above the break force, and AttachedTo agrees with the joint and the geometry.
+timeout_s: 1800
+runs:
+  - {case: r8_attached, checkouts: [main], backends: [newton, physx], grid: {force_factor: [2.0, 0.5]}, params: {lens_collisions: true, ramp_s: 2.0}, repeat: 3}
+  - {case: r8_attached, checkouts: [main], backends: [newton, physx], grid: {force_factor: [2.0, 0.5]}, params: {lens_collisions: false, ramp_s: 2.0}, expect: info, why: 'information: lens collisions off isolates the joint (no contact push-out); no G rule'}
+  - {case: r8_attached, checkouts: [main], backends: [newton, physx], grid: {control: [unattached]}, params: {lens_collisions: false, ramp_s: 2.0}, expect: fail, fail_rules: [G1C, G1bC], why: 'negative control: lens placed, not attached (falls)'}
+  - {case: r8_attached, checkouts: [main], backends: [newton, physx], grid: {force_factor: [0.01]}, params: {lens_collisions: false, ramp_s: 2.0}, expect: info, why: 'reference twin of the weak_break control (unweakened joint, same pull): must PASS G3L on both backends (PhysX breaks at ~158 N, Newton never broke), else the control below is not informative'}
+  - {case: r8_attached, checkouts: [main], backends: [physx], grid: {control: [weak_break]}, params: {lens_collisions: false, ramp_s: 2.0, force_factor: 0.01, weak_break_factor: 0.125}, expect: fail, fail_rules: [G3L], why: 'negative control: attachment joint made with 0.125 x OmniGibson''s break force / torque (real PhysX threshold 625 N / 31.6 = 20 N), judged against the nominal 5000 N: the 50 N pull must break it'}
+  - {case: r8_attached, checkouts: [main], backends: [newton], grid: {control: [weak_break]}, params: {lens_collisions: false, ramp_s: 2.0, force_factor: 0.01, weak_break_factor: 0.004}, expect: fail, fail_rules: [G3L], why: 'negative control: attachment joint made with 0.004 x OmniGibson''s break force / torque (Newton threshold 20 N), judged against the nominal 5000 N: the 50 N pull must break it'}
+  - {case: r8_attached, checkouts: [main], backends: [newton], grid: {force_factor: [2.0], render: [kit]}, params: {lens_collisions: true, ramp_s: 2.0, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

@@ -1,0 +1,15 @@
+# R3 friction on an incline (review fix round): 10 s hold, "slid" = accelerating (fitted acceleration >= 0.01 m/s^2,
+# independent of the hold time), creep rate below the onset gated separately. Negative control (fix round 2): mu 0.3
+# bound (the physics changes) judged against a stored reference of 0.6; grid centred at 24 deg so the real onset
+# (16.7 deg) is inside it.
+# FINAL plan, Generated from physics_suite/plans/r3_friction.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 0f96c25988b95e06
+name: r3_friction
+requirement: A box on an incline stays put below atan(mu) and slides above it (sliding onset within +-2 deg, no creep > 1 mm/s below the onset).
+timeout_s: 1200
+runs:
+  - {case: r3_friction, checkouts: [main], backends: [newton, physx], grid: {mu: [0.3, 1.0]}, repeat: 3, repeat_policy: always}
+  - {case: r3_friction, checkouts: [main], backends: [newton], grid: {mu: [native]}, repeat_policy: always}
+  - {case: r3_friction, checkouts: [main], backends: [newton], grid: {mu: [1.0], hold_s: [4.0]}, repeat_policy: always}
+  - {case: r3_friction, checkouts: [main], backends: [newton, physx], grid: {mu: [0.3], ref_mu_stored: [0.6]}, params: {center_deg: 24.0, span_deg: 9.0, step_deg: 1.5}, repeat_policy: always, expect: fail, fail_rules: [G1], why: 'negative control: mu 0.3 bound, judged against a stored reference of 0.6 (the onset really moves)'}
+  - {case: r3_friction, checkouts: [main], backends: [newton], grid: {mu: [0.6], render: [kit]}, params: {angles_rel: [-4, -2, -1, 1, 2, 4], spacing: 0.3, kit_fluid_patch: false}, repeat_policy: always, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

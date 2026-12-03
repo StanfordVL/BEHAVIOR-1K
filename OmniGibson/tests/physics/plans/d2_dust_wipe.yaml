@@ -1,0 +1,13 @@
+# D2 wipe dust with a rigid ParticleRemover wiper (step 5, 2026-12-02). Both backends, repeat 3; negative control: wiper
+# held 3 cm above the table (must FAIL the removal rule); information run: held 1.5 cm above (removal without contact);
+# one Kit video per backend.
+# FINAL plan, Generated from physics_suite/plans/d2_dust_wipe.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: a05286e84308fee8
+name: d2_dust_wipe
+requirement: Wiping a dusty table with a ParticleRemover tool removes the dust it passes over, only that dust, and Covered(table, dust) ends False.
+timeout_s: 900
+runs:
+  - {case: d2_dust_wipe, checkouts: [main], backends: [newton, physx], grid: {hover: [0.0]}, repeat: 3}
+  - {case: d2_dust_wipe, checkouts: [main], backends: [newton, physx], grid: {hover: [0.03]}, expect: fail, fail_rules: [G1, G4], why: 'negative control: wiper held 3 cm above the table'}
+  - {case: d2_dust_wipe, checkouts: [main], backends: [newton, physx], grid: {hover: [0.015]}, expect: info, why: 'information: wiper held 1.5 cm above the table, fails G5 by design'}
+  - {case: d2_dust_wipe, checkouts: [main], backends: [newton, physx], grid: {hover: [0.0], render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

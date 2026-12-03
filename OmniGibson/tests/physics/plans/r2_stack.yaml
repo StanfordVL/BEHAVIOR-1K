@@ -1,0 +1,15 @@
+# R2 stacks (review-fix round 2026-12-02): a column of N boxes and three nested bowls on the table, 30 s at rest.
+# Newton target, PhysX reference (sleeping disabled, same bound material). repeat: 3 for gating configs. Negative
+# control: a staircase of 5 boxes (each 4 cm further out), must collapse -> FAIL. Two Kit videos.
+# Fix round 2: n=8 is judged on collapse (G1) and settling (G3) only; its drift is I8 (the PhysX reference drifts 5.6 mm).
+# FINAL plan, Generated from physics_suite/plans/r2_stack.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: c760e908d9559a78
+name: r2_stack
+requirement: 'Stacks (boxes on boxes, bowls nested in bowls) stay stacked at rest: no toppling, sliding or creep.'
+timeout_s: 1800
+runs:
+  - {case: r2_stack, checkouts: [main], backends: [newton, physx], grid: {kind: [boxes], n: [5, 8]}, params: {duration: 30}, repeat: 3}
+  - {case: r2_stack, checkouts: [main], backends: [newton, physx], grid: {kind: [bowls], bowl_model: [ajzltc]}, params: {duration: 30, n: 3}, repeat: 3}
+  - {case: r2_stack, checkouts: [main], backends: [newton, physx], grid: {kind: [boxes], n: [5], offset_step: [0.04]}, params: {duration: 30}, expect: fail, fail_rules: [G1], why: 'negative control: staircase stack'}
+  - {case: r2_stack, checkouts: [main], backends: [newton], grid: {kind: [boxes], n: [5], render: [kit]}, params: {duration: 30, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}
+  - {case: r2_stack, checkouts: [main], backends: [newton], grid: {kind: [bowls], bowl_model: [ajzltc], render: [kit]}, params: {duration: 30, n: 3, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

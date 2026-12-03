@@ -1,0 +1,16 @@
+# S1 Filled calibration (fix round 2): Filled vs an INDEPENDENT geometric truth (water in the container's cavity measured
+# from its COLLISION meshes with rays, over the cavity volume; not the fillable meta link), at 2 steps / 1 s / 5 s, on
+# Newton and PhysX (reference), 3 repeats. Water in the walls / base is its own physics rule (G5).
+# Block 1: fills just outside the +-3% band. Block 2: part of the water under the raised pot (outside control).
+# Block 3: negative controls (Filled's threshold patched to 0.3; Filled's volume x1.5 = a fillable authored too big):
+# must FAIL. Block 4: one Kit video.
+# FINAL plan, Generated from physics_suite/plans/s1_filled.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 8b24467ef90ba6de
+name: s1_filled_calibration
+requirement: Filled (406 tasks) is true exactly when the container holds more than 20% of its interior volume of water; water outside the container must not count.
+timeout_s: 1800
+runs:
+  - {case: s1_filled_calibration, checkouts: [main], backends: [newton, physx], grid: {container: [stockpot, bowl], true_fill: [0.15, 0.3]}, repeat: 3}
+  - {case: s1_filled_calibration, checkouts: [main], backends: [newton, physx], grid: {container: [stockpot], true_fill: [0.5], outside_fraction: [0.4, 0.8], outside_where: [under]}, repeat: 3}
+  - {case: s1_filled_calibration, checkouts: [main], backends: [newton, physx], grid: {container: [stockpot], true_fill: [0.25], neg_control: [threshold_0.3, volume_x1.5]}, expect: fail, fail_rules: [G1], why: 'negative control: Filled''s threshold changed to 0.3 / Filled''s denominator scaled by 1.5 (mis-authored fillable)'}
+  - {case: s1_filled_calibration, checkouts: [main], backends: [newton], grid: {container: [stockpot], true_fill: [0.3], render: [kit]}, params: {rgb_tint: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

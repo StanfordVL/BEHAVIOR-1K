@@ -1,0 +1,20 @@
+# F0 (review-fix round 2026-12-02): thin-collider leak isolation. Gate G1 = through the face + inside the slab.
+# Newton: thickness x slab position relative to the MPM grid (voxel 5 cm), plus a 2.5 cm-voxel set; PhysX reference.
+# Water depth (3 vs 10 cm) made no difference in the 2026-12-01 batches, so only 3 cm here.
+# Negative control: slab without collision (water falls through) must FAIL G1 on both backends (gating geometry, t 10 mm).
+# G1 applies only to the gating configuration (thresholds.yaml `when`); the sweep entries are expect: info.
+# One Kit-rendered run of a configuration whose water used to end up inside the slab.
+# FINAL plan, Generated from physics_suite/plans/f0_slab_penetration.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 6157474f21786336
+name: f0_slab_penetration
+requirement: 'Water resting on a fixed solid slab stays on top of it whatever the slab''s thickness: BEHAVIOR containers have bases and walls a few mm thick, so MPM water must not pass through thin colliders.'
+timeout_s: 900
+runs:
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton, physx], params: {duration: 10, h: 0.03, t: 0.01, slab_bottom_z: 0.3}, repeat: 3}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton], grid: {t: [0.01], slab_bottom_z: [0.3125, 0.325, 0.3375]}, params: {duration: 10, h: 0.03, voxel: 0.05}, expect: info, why: 'threshold sweep (characterisation, not a gate)'}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton], grid: {t: [0.02], slab_bottom_z: [0.3, 0.3125, 0.325, 0.3375]}, params: {duration: 10, h: 0.03, voxel: 0.05}, expect: info, why: 'threshold sweep (characterisation, not a gate)'}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton], grid: {t: [0.03, 0.05], slab_bottom_z: [0.325]}, params: {duration: 10, h: 0.03, voxel: 0.05}, expect: info, why: 'threshold sweep (characterisation, not a gate)'}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton], grid: {t: [0.005, 0.01]}, params: {duration: 10, h: 0.03, voxel: 0.025}, expect: info, why: 'threshold sweep (characterisation, not a gate)'}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [physx], params: {duration: 10, h: 0.03, t: 0.005}, expect: info, why: 'threshold sweep (characterisation, not a gate)'}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton, physx], params: {duration: 6, h: 0.03, t: 0.01, control: no_collision}, expect: fail, fail_rules: [G1], why: 'negative control: slab without collision'}
+  - {case: f0_slab_penetration, checkouts: [main], backends: [newton], params: {duration: 6, h: 0.03, t: 0.02, slab_bottom_z: 0.3375, slab_size: 0.8, voxel: 0.05, render: kit, rgb_tint: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

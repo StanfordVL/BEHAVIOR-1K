@@ -1,0 +1,11 @@
+# R7 grasp and hold (review fix round): constant known squeeze force, friction material bound (mu 0.5), slip from the
+# start of the lift. Negative control: mu 0.05 with the bottle (predicted margin 0.3 < 1).
+# FINAL plan, Generated from physics_suite/plans/r7_grasp_hold.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 2f72fac81dcbfe45
+name: r7_grasp_hold
+requirement: An object squeezed between two fingers, lifted and held for 10 s slips <= 1 cm.
+timeout_s: 900
+runs:
+  - {case: r7_grasp_hold, checkouts: [main], backends: [newton, physx], grid: {object: [cube, bottle]}, repeat: 3}
+  - {case: r7_grasp_hold, checkouts: [main], backends: [newton, physx], grid: {object: [bottle], mu: [0.05]}, expect: fail, fail_rules: [G1, G2, G1C, G2C], why: 'negative control: mu 0.05, predicted margin 0.3'}
+  - {case: r7_grasp_hold, checkouts: [main], backends: [newton], grid: {object: [cube], render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

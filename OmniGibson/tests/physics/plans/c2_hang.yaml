@@ -1,0 +1,12 @@
+# C2 cloth hanging from two pinned corners, PR #2400. PhysX: not run (#2042).
+# FINAL plan, Generated from physics_suite/plans/c2_hang.yaml, c2_hang_kit.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: aabb0169c96a9618
+name: c2_hang
+requirement: 'Hanging cloth stretches plausibly (<= 3%); #2377: 28% at stiffness 1 vs 1% at 100 on PhysX.'
+timeout_s: 3600
+runs:
+  - {case: c2_hang, checkouts: [pr2400], backends: [newton], grid: {render: [none]}, params: {cloth: dishtowel, duration: 15}, repeat: 2}
+  - {case: c2_hang, checkouts: [pr2400], backends: [newton], grid: {render: [none], cloth_tri_ke: [10]}, params: {cloth: dishtowel, duration: 15}, expect: fail, fail_rules: [G1], why: 'negative control: stretch stiffness 1000 -> 10'}
+  - {case: c2_hang, checkouts: [pr2400], backends: [newton], grid: {render: [none], pin_mode: [hold]}, params: {cloth: dishtowel, duration: 15}, expect: info, why: 'information: PR #2400''s own set_particle_positions hold as the pin'}
+  - {case: c2_hang, checkouts: [pr2400], backends: [newton], grid: {render: [kit], kit_cloth_sync: [false]}, params: {cloth: dishtowel, duration: 15, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}
+  - {case: c2_hang, checkouts: [pr2400], backends: [newton], grid: {render: [kit], kit_cloth_sync: [true]}, params: {cloth: dishtowel, duration: 15, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

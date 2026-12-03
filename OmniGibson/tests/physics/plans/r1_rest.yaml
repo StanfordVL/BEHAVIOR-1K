@@ -1,0 +1,12 @@
+# R1 resting objects (review-fix round 2026-12-02): six real BEHAVIOR objects on the table, 30 s at rest.
+# Newton is the target, PhysX the reference (sleeping disabled, same bound material; the sleep-on comparison is in
+# results/_superseded_r1_rest_1202_0348); settle 2 s, drift speed over 1 s windows, in-place jitter gated separately; negative control (mug kicked at 0.3 m/s, must FAIL); one Kit video. repeat: 3 for gating configs.
+# FINAL plan, Generated from physics_suite/plans/r1_rest.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: add9214fcfd2c413
+name: r1_rest
+requirement: 'Objects resting on a table (every task''s :init) stay put: no drift, spin, jitter or sinking.'
+timeout_s: 1800
+runs:
+  - {case: r1_rest, checkouts: [main], backends: [newton, physx], grid: {support: [table]}, params: {duration: 30}, repeat: 3}
+  - {case: r1_rest, checkouts: [main], backends: [newton, physx], grid: {support: [table], control: [kick]}, params: {duration: 30}, expect: fail, fail_rules: [G1, G2], why: 'negative control: mug kicked at 0.3 m/s'}
+  - {case: r1_rest, checkouts: [main], backends: [newton], grid: {support: [table], render: [kit]}, params: {duration: 30, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

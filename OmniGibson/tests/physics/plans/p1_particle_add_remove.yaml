@@ -1,0 +1,10 @@
+# P1: adding / removing particles must not change the velocity of the other particles (velocity reset on PhysX,
+# 2026-12-03 decision: a FAILURE, strict xfail on PhysX with numbers; Newton must pass). Short (18 steps, < 1 s sim).
+# FINAL plan, Generated from physics_suite/plans/p1_particle_add_remove.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: dce62478212998b2
+name: p1_particle_add_remove
+requirement: 'Adding or removing particles (faucets, emitters, drains, removers) does not change the velocity of the other particles of the system: untouched water keeps falling / moving as before.'
+timeout_s: 900
+runs:
+  - {case: p1_particle_add_remove, checkouts: [main], backends: [newton, physx]}
+  - {case: p1_particle_add_remove, checkouts: [main], backends: [newton], params: {control: zero_velocity}, expect: fail, fail_rules: [G1, G2], why: 'negative control: the case zeroes every particle velocity right after each event (an artificial reset)'}
