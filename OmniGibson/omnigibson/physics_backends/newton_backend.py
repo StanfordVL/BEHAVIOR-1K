@@ -2403,13 +2403,21 @@ class NewtonBackend(PhysicsBackend):
 
     # Minimum inactive particle slots per particle instancer
     _FLUID_MIN_FREE_PARTICLES = 1024
-    _FLUID_VOXEL_SIZE = 0.05
+    # At 5 cm thin walls leaked and the surface was bumpy. At 2.5 cm the default "S2" collider basis let water through
+    # pot bottoms, so it uses "pic"
+    _FLUID_VOXEL_SIZE = 0.025
     # MPM can't resolve colliders thinner than a voxel: particles may rest up to a voxel above them
     particle_contact_slack = _FLUID_VOXEL_SIZE
     # How close (m) fluid particles may come to the fixed MPM grid's edge before it is reallocated
     _FLUID_GRID_EDGE_MARGIN = 0.5
-    # Minimum MPM collider thickness (m): thinner leaked, thicker kept pushing the water near walls
-    _FLUID_COLLIDER_THICKNESS = 0.005
+    # Minimum MPM collider thickness (m): the "pic" collider basis rests particles a few mm inside colliders, which
+    # sank them through thinner ones
+    _FLUID_COLLIDER_THICKNESS = 0.011
+    # How far (m) short of a collider surface vertices pulled back through it stop: collision shapes are a bit bigger
+    # than what's drawn
+    _FLUID_SURFACE_CLIP_INSET = 0.01
+    # Taubin smoothing iterations over the clipped surface, to iron out the creases clipping leaves
+    _FLUID_SURFACE_CLIP_SMOOTH_ITERATIONS = 3
 
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
     _RIGID_CONTACT_MAX = 250_000
@@ -2463,6 +2471,7 @@ class NewtonBackend(PhysicsBackend):
         config.strain_basis = "P0"
         config.max_iterations = 50
         config.critical_fraction = 0.0
+        config.collider_basis = "pic"
         return config
 
     def _capture_state(self):
@@ -2892,8 +2901,71 @@ class NewtonBackend(PhysicsBackend):
                 particle_flags=cache["flags"][instancer_path],
             )
             vertices, indices, normals = mesh.to_arrays()
+            if vertices is not None:
+                indices = self._clip_fluid_surface(vertices, indices, normals, start, end)
             meshes[instancer_path] = None if vertices is None else (vertices, indices, normals)
         return meshes
+
+    def _clip_fluid_surface(self, vertices, indices, normals, start, end):
+        """
+        Pulls the surface @vertices that a collider separates from their nearest particle in [@start, @end) back
+        through it, since the surface kernel reaches through thin walls. Returns the indices of the triangles left.
+        """
+        import newton
+        import warp as wp
+
+        verts = wp.to_torch(vertices)
+        n = len(verts)
+        particles = _wp_to_torch(self._state_0.particle_q)[start:end, :3]
+        nearest = th.cat([th.cdist(chunk, particles).argmin(dim=1) for chunk in verts.split(4096)])
+        origins = particles[nearest]
+        segments = verts - origins
+        lengths = segments.norm(dim=1).clamp_min(1e-9)
+        directions = segments / lengths[:, None]
+
+        self._ensure_bvh_fresh()
+        device = self._model.device
+        hit_dist = wp.zeros(n, dtype=wp.float32, device=device)
+        hit_shape = wp.full(n, -1, dtype=wp.int32, device=device)
+        newton.intersect_ray(
+            self._model,
+            ray_origins=wp.from_torch(origins.contiguous(), dtype=wp.vec3),
+            ray_directions=wp.from_torch(directions.contiguous(), dtype=wp.vec3),
+            ray_worlds=wp.full(n, -1, dtype=wp.int32, device=device),
+            out_dist=hit_dist,
+            out_shape_id=hit_shape,
+            out_normal=wp.zeros(n, dtype=wp.vec3, device=device),
+        )
+        hit_dist = wp.to_torch(hit_dist)
+        blocked = (wp.to_torch(hit_shape) >= 0) & (hit_dist < lengths)
+        if not blocked.any():
+            return indices
+
+        heights = verts[:, 2].clone()
+        steps = (hit_dist - self._FLUID_SURFACE_CLIP_INSET).clamp_min(0.0)
+        verts[blocked] = origins[blocked] + directions[blocked] * steps[blocked, None]
+        # On the top surface, only pull back sideways, so the water meets walls level instead of drooping
+        top = blocked & (wp.to_torch(normals)[:, 2] > 0.5)
+        verts[top, 2] = heights[top]
+
+        # Drop the triangles pressed entirely against colliders: they're hidden behind them, and their crumpled
+        # shading showed through translucent water as dark streaks
+        triangles = wp.to_torch(indices).reshape(-1, 3)
+        triangles = triangles[~blocked[triangles.long()].all(dim=1)]
+
+        # Taubin smoothing (Laplacian without shrinking)
+        edges = triangles.long()
+        edges = th.cat([edges[:, [0, 1]], edges[:, [1, 2]], edges[:, [2, 0]]])
+        edges = th.cat([edges, edges.flip(1)])
+        degree = th.zeros(n, device=verts.device).index_add_(0, edges[:, 0], th.ones(len(edges), device=verts.device))
+        degree = degree.clamp_min(1.0)[:, None]
+        smoothed = verts.clone()
+        for _ in range(self._FLUID_SURFACE_CLIP_SMOOTH_ITERATIONS):
+            for weight in (0.5, -0.53):
+                mean = th.zeros_like(smoothed).index_add_(0, edges[:, 0], smoothed[edges[:, 1]]) / degree
+                smoothed = smoothed + weight * (mean - smoothed)
+        verts.copy_(smoothed)
+        return wp.from_torch(triangles.reshape(-1).contiguous())
 
     def _sync_fk(self):
         import newton
