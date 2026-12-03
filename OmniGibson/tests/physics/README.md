@@ -81,7 +81,7 @@ Runs never overlap on the GPU: every run takes a file lock (`~/.cache/omnigibson
 `$OMNIGIBSON_PHYSICS_GPU_LOCK`), so a test may wait for another physics run to finish. Each run is capped at the
 memory available minus 20% of the total, no swap, 90% of the CPU cores, `nice 10` (through `systemd-run --user
 --scope`; set `OMNIGIBSON_PHYSICS_LIMITS=0` where that is not available). A run never starts below a memory floor
-(9.5 GB when Kit renders, 6 GB otherwise; the plan entry's `memory_mb` or `PHYSICS_SUITE_MEMORY_FLOOR_MB` override it): it waits for memory
+(7 GB when Kit renders, 6 GB otherwise; the heavy plan entries (B2 PhysX, I1 / I2 PhysX) set `memory_mb: 9500`; the entry's `memory_mb` or `PHYSICS_SUITE_MEMORY_FLOOR_MB` override it): it waits for memory
 (`PHYSICS_SUITE_MEMORY_WAIT_S`, default 1800 s) and then reports INSUFFICIENT_MEMORY. A run that times out is killed
 with everything it started before the GPU lock is released. The cap and the peak memory are in `result.json`
 (`resources`).

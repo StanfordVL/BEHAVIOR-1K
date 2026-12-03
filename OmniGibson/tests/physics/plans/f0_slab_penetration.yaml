@@ -5,7 +5,7 @@
 # G1 applies only to the gating configuration (thresholds.yaml `when`); the sweep entries are expect: info.
 # One Kit-rendered run of a configuration whose water used to end up inside the slab.
 # FINAL plan, Generated from physics_suite/plans/f0_slab_penetration.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 6157474f21786336
+# source sha256: ebad95d878d27357
 name: f0_slab_penetration
 requirement: 'Water resting on a fixed solid slab stays on top of it whatever the slab''s thickness: BEHAVIOR containers have bases and walls a few mm thick, so MPM water must not pass through thin colliders.'
 timeout_s: 900

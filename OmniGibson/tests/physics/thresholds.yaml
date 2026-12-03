@@ -1,5 +1,5 @@
 # Generated from physics_suite/thresholds.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: e8b70507606201ac
+# source sha256: 55b06cef686bf4b4
 # Pass/fail thresholds for the physics suite. Levels: H hard invariant, G gated, I informational (no op).
 # Every change: bump `version` and add a line to `changelog` with the reason.
 version: "1.0"
@@ -24,7 +24,7 @@ cases:
       - {id: G1p, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: stockpot, fill: 0.3},
          why: "same as G1 on PhysX (the reference), stockpot 30% (separate ids per configuration so the one PhysX configuration that cannot reach 0, stockpot full, is a strict xfail without making the others XPASS)"}
       - {id: G1p6, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: stockpot, fill: 0.6},
-         why: "same as G1 on PhysX, stockpot 60%"}
+         why: "same as G1 on PhysX, stockpot 60% (strict xfail, see xfail)"}
       - {id: G1pb, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: bowl},
          why: "same as G1 on PhysX, bowl (every fill)"}
       - {id: G1pf, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: stockpot, fill: full},
@@ -49,6 +49,7 @@ cases:
       - {id: I7, level: I, metric: metrics.above_interior_top_fraction_end, why: "water above the interior's top within the footprint (heaped), not lost"}
     xfail:
       G3: "Newton MPM: water column 1.8-3.6x the flat height in the F3 prototype (TEST_PLAN.md section 7)"
+      G1p6: "[PhysX] stockpot 60% (geometric clearance spawn): 1 particle leaves, the same one in all 3 repeats of the baseline (f1_static_container_1203_1531 main_physx fill0.6 r0-r2: idx 813, spawned at the surface 1.9 cm from the collision mesh, thrown over the rim at t = 0.23 s, ends ~2.3 m away on the floor; leak_count_max 1 = 0.059%). Same start-up throw as G1pf (stockpot full); f1_spec_1202_1956 (old lattice) lost 0.23% here. Kept at 0 (decision 2026-12-03), not loosened"
       G1pf: "[PhysX] stockpot filled 'full' (2077 particles, geometric clearance 1.2 cm from the USD collision meshes): 4 particles leave within 0.37 s, all spawned 1.3-2.3 cm from the wall mesh, 7-12 cm below the surface, near the wall (r 0.107-0.117 of inner R 0.136): 1 through the wall, 3 thrown 19-44 cm up and over the rim; two of them end at IDENTICAL positions (coincident PBD particles; f1_spec_1202_1956: 2 walls + 3 over the rim, same pattern; smoke 2026-12-03 fp/sm/f1full_physx: 4). Not a lattice-in-the-wall spawn (all clear of the mesh by more than the contact radius); suspected: PhysX's convex collision approximation of the wall pieces reaches further in than the USD mesh. Kept at 0 (decision 2026-12-03: never loosen)"
 
   f0_slab_penetration:
@@ -56,9 +57,9 @@ cases:
       - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
       - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
       - {id: H3, level: H, metric: invariants.slab_displacement_m, op: "<=", value: 0.001, why: "the fixed slab does not move (was a validity check computed after scoring; 4.6b)"}
-      - {id: G1, level: G, metric: metrics.lost_into_or_through_slab_fraction, op: "<=", value: 0.005,
+      - {id: G1, level: G, metric: metrics.lost_into_or_through_slab_fraction, op: "==", value: 0,
          when: {t: 0.01, slab_bottom_z: 0.3, voxel: 0.05, slab_size: 2.0, h: 0.03},
-         why: "gating configuration only (TEST_PLAN F0 / section 11: 10 mm slab, bottom 0.30 m, voxel 5 cm; sweep points are I via I11). A fixed solid slab is impermeable: water that went through its face (more than one voxel from every edge) plus water whose centre is inside the solid, worst over the last 2 s, <=0.5% (same budget as F1 leaks); container bases are such slabs, a few mm to cm thick"}
+         why: "gating configuration only (TEST_PLAN F0 / section 11: 10 mm slab, bottom 0.30 m, voxel 5 cm; sweep points are I via I11). A fixed solid slab is impermeable: water that went through its face (more than one voxel from every edge) plus water whose centre is inside the solid, worst over the last 2 s, must be 0 (decision 2026-12-03: leak = 0 particles; was <= 0.5%, the old F1 budget; PhysX reference 0.0 in f0_slab_penetration_1203_0213, Newton 1.0); container bases are such slabs, a few mm to cm thick"}
       - {id: I7, level: I, metric: metrics.penetrated_fraction, why: "all water below the slab inside its footprint, including water smeared around the edge while running off"}
       - {id: I8, level: I, metric: metrics.penetrated_near_edge_fraction, why: "penetrations within one voxel of a slab edge (edge artefact of water running off, not a leak through the face)"}
       - {id: I1, level: I, metric: metrics.first_penetration_s, why: "when the first particle went through (null = never)"}
