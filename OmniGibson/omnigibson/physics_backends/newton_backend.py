@@ -2667,7 +2667,10 @@ class NewtonBackend(PhysicsBackend):
             flags.copy_(flags | active_flag if active else flags & ~active_flag)
 
     def _keep_fluid_grid_around_particles(self):
-        """Reallocates the fixed MPM grid around the fluid particles once they near its edge (leaving it blows up)."""
+        """
+        Reallocates the fixed MPM grid around the fluid particles once they near its edge. MPM ignores particles outside
+        the grid, so they would stop colliding with anything and fall through the floor.
+        """
         live = self._get_live_fluid_solver()
         spans = [(start, end) for start, end in self._path_fluid_particle_map.values() if end > start]
         if live is None or not spans:
