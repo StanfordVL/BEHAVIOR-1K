@@ -1,9 +1,10 @@
-"""Extract renderable geometry, materials, and lights from the composed BEHAVIOR stage.
+"""Translate the composed BEHAVIOR USD stage into scene data for the ray tracer.
 
-The output is renderer-agnostic: triangle soup (3 corners per triangle) with per-corner normals/UVs,
-a material table, a de-duplicated texture table, and the authored UsdLux lights. Triangles that belong
-to a Newton rigid body are stored in that body's frame so a renderer can pose them from ``state.body_q``;
-everything else is baked into world space.
+Triangulate visible meshes and collect per-corner normals and texture coordinates,
+resolved material bindings, deduplicated textures, and authored UsdLux lights.
+Store static triangles in world space and rigid-body triangles in their Newton
+body frames. The backend extracts this data when it builds the renderer and then
+updates rigid-body poses from ``state.body_q`` as the simulation runs.
 """
 
 from dataclasses import dataclass, field

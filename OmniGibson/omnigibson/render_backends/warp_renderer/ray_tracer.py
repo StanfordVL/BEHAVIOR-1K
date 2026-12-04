@@ -1,7 +1,9 @@
-"""A compute-only ray tracer in NVIDIA Warp (no RT cores, no OpenGL/Vulkan, no Kit).
+"""Trace camera rays with CUDA compute kernels and Warp's software BVH.
 
-Everything here is a plain CUDA kernel over Warp's software BVH (``wp.Mesh``), so it runs on any CUDA GPU,
-including ones without RT cores or graphics TPCs (A100/H100).
+The renderer uploads extracted scene data into GPU buffers and uses ``wp.Mesh``
+for ray intersections. This supports compute GPUs such as the A100 and H100.
+Each render can produce HDR radiance and shading guides such as albedo, normals,
+and depth for the denoising pipeline.
 
 Geometry: three BVHs -- static triangles (built once), dynamic rigid-body triangles (re-posed from
 ``body_q`` and refit every frame), and the water surface (rebuilt per frame). Lights: UsdLux rect area

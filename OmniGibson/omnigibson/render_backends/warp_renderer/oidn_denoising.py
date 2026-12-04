@@ -1,7 +1,9 @@
-"""Intel Open Image Denoise on the GPU, on Warp arrays in place (ctypes over the OIDN 2.x C API).
+"""Denoise Warp-rendered HDR radiance and produce 8-bit camera images.
 
-Uses the CUDA build of OIDN installed under the active environment's opt directory. OIDN's CUDA device
-runs ordinary CUDA kernels (tensor cores where available), not RT cores.
+Bind the Intel Open Image Denoise (OIDN) 2.x C API through ctypes and pass it CUDA
+buffers for radiance, albedo, and normals. The frame pipeline can preserve material
+detail and apply temporal accumulation before tone mapping to RGB or RGBA.
+The CUDA library is loaded from the active environment or the ``OIDN_LIBRARY`` override.
 """
 
 import ctypes

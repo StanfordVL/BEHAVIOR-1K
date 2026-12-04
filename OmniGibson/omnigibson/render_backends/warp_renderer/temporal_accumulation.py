@@ -1,4 +1,11 @@
-"""Accumulate radiance over time using reprojection, stationary sampling, and water luminance history."""
+"""Reduce frame-to-frame noise by reusing radiance from earlier camera captures.
+
+Reprojection checks depth, normals, and surface identity before blending earlier
+samples into the current view. When the scene and camera hold still, the backend
+can average independently sampled frames directly. A separate luminance history
+helps preserve water brightness through denoising. History belongs to one camera
+and is reset when the renderer is rebuilt.
+"""
 
 import math
 

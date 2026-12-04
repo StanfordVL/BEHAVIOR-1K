@@ -1,4 +1,10 @@
-"""Mouse navigation and sidebar for the standalone Warp render backend."""
+"""Display Warp frames and provide desktop camera navigation through Pyglet.
+
+The window presents completed RGB frames and a sidebar with FPS and scene counts.
+Mouse input updates the camera position and target for orbiting, panning, and
+zooming. Resizing scales the displayed image while preserving the camera's capture
+resolution. The backend loads this module when it opens the interactive window.
+"""
 
 import numpy as np
 
