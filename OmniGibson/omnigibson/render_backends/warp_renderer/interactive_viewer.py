@@ -1,12 +1,16 @@
 """Display Warp frames and provide desktop camera navigation through Pyglet.
 
-The window presents completed RGB frames and a sidebar with FPS and scene counts.
+The window presents the scene camera beside a left sidebar for robot camera
+feeds, FPS, and scene counts.
 Mouse input updates the camera position and target for orbiting, panning, and
 zooming. Resizing scales the displayed image while preserving the camera's capture
 resolution. The backend loads this module when it opens the interactive window.
 """
 
 import numpy as np
+
+SIDEBAR_WIDTH = 280
+SIDEBAR_MARGIN = 16
 
 
 class _WarpViewer:
@@ -16,37 +20,37 @@ class _WarpViewer:
         import pyglet
 
         self.camera = camera
+        self.camera_frames = ()
         self.aspect = width / height
         screen = pyglet.display.get_display().get_default_screen()
-        scale = min(1, (screen.width * 0.9 - 280) / width, screen.height * 0.9 / height)
+        scale = min(1, (screen.width * 0.9 - SIDEBAR_WIDTH) / width, screen.height * 0.9 / height)
         width, height = int(width * scale), int(height * scale)
         self.width, self.height = width, height
         self.dragging_view = False
-        self.window = pyglet.window.Window(width + 280, height, caption="OmniGibson — Warp pt1_oidn", resizable=True)
+        self.window = pyglet.window.Window(
+            width + SIDEBAR_WIDTH, height, caption="OmniGibson — Warp pt1_oidn", resizable=True
+        )
         self.window.set_minimum_size(640, 540)
         self.window.push_handlers(self.on_mouse_press, self.on_mouse_release, self.on_mouse_drag, self.on_mouse_scroll)
-        self.background = pyglet.shapes.Rectangle(width, 0, 280, height, color=(28, 31, 38))
+        self.background = pyglet.shapes.Rectangle(0, 0, SIDEBAR_WIDTH, height, color=(28, 31, 38))
         self.label = pyglet.text.Label(
             "",
-            x=width + 16,
-            y=height - 16,
-            width=248,
+            x=SIDEBAR_MARGIN,
+            y=SIDEBAR_MARGIN,
+            width=SIDEBAR_WIDTH - 2 * SIDEBAR_MARGIN,
             multiline=True,
-            anchor_y="top",
+            anchor_y="bottom",
             font_size=11,
             color=(225, 230, 240, 255),
         )
         self.window.push_handlers(on_resize=self.on_resize)
 
     def on_resize(self, width, height):
-        self.width, self.height = max(1, width - 280), max(1, height)
-        self.background.x = self.width
+        self.width, self.height = max(1, width - SIDEBAR_WIDTH), max(1, height)
         self.background.height = self.height
-        self.label.x = self.width + 16
-        self.label.y = self.height - 16
 
     def on_mouse_press(self, x, y, button, modifiers):
-        self.dragging_view = 0 <= x < self.width and 0 <= y < self.height
+        self.dragging_view = SIDEBAR_WIDTH <= x < SIDEBAR_WIDTH + self.width and 0 <= y < self.height
 
     def on_mouse_release(self, x, y, button, modifiers):
         self.dragging_view = False
@@ -87,7 +91,7 @@ class _WarpViewer:
         self.camera.update(pos=pos, look_at=target)
 
     def on_mouse_scroll(self, x, y, scroll_x, scroll_y):
-        if not (0 <= x < self.width and 0 <= y < self.height):
+        if not (SIDEBAR_WIDTH <= x < SIDEBAR_WIDTH + self.width and 0 <= y < self.height):
             return
         target = np.asarray(self.camera["look_at"], dtype=float)
         offset = np.asarray(self.camera["pos"], dtype=float) - target
@@ -95,19 +99,28 @@ class _WarpViewer:
         new_distance = np.clip(distance * np.exp(np.clip(-scroll_y * 0.12, -10, 10)), 0.1, 100)
         self.camera["pos"] = target + offset * (new_distance / distance)
 
-    def draw(self, frame, fps, model):
+    @staticmethod
+    def _draw_frame(frame, x, y, width, height):
         import pyglet
 
-        self.window.clear()
-        frame_height, frame_width = frame.shape[:2]
-        scale = min(self.width / frame_width, self.height / frame_height)
+        frame_height, frame_width, channels = frame.shape
+        scale = min(width / frame_width, height / frame_height)
         display_width, display_height = frame_width * scale, frame_height * scale
-        pyglet.image.ImageData(frame_width, frame_height, "RGB", frame.tobytes(), pitch=-frame_width * 3).blit(
-            (self.width - display_width) / 2,
-            (self.height - display_height) / 2,
+        pixel_format = "RGBA" if channels == 4 else "RGB"
+        image = pyglet.image.ImageData(
+            frame_width, frame_height, pixel_format, frame.tobytes(), pitch=-frame_width * channels
+        )
+        image.blit(
+            x + (width - display_width) / 2,
+            y + (height - display_height) / 2,
             width=display_width,
             height=display_height,
         )
+
+    def draw(self, frame, fps, model):
+        self.window.switch_to()
+        self.window.clear()
+        self._draw_frame(frame, SIDEBAR_WIDTH, 0, self.width, self.height)
         self.background.draw()
         self.label.text = (
             f"FPS: {fps:.1f}\n\n"
@@ -116,5 +129,16 @@ class _WarpViewer:
             f"Shapes: {model.shape_count}\n"
             f"Joints: {model.joint_count}"
         )
+        if self.camera_frames:
+            available_height = max(1, self.height - self.label.content_height - 3 * SIDEBAR_MARGIN)
+            cell_height = available_height / len(self.camera_frames)
+            for index, camera_frame in enumerate(self.camera_frames, start=1):
+                self._draw_frame(
+                    camera_frame,
+                    SIDEBAR_MARGIN,
+                    self.height - SIDEBAR_MARGIN - index * cell_height,
+                    SIDEBAR_WIDTH - 2 * SIDEBAR_MARGIN,
+                    cell_height,
+                )
         self.label.draw()
         self.window.flip()

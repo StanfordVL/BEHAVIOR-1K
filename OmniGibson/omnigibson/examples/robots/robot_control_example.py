@@ -51,7 +51,7 @@ class RobotCameraWindow:
         Args:
             obs (dict or list): Observation returned by env.step()
         """
-        rgbs = [rgb.cpu().numpy() if isinstance(rgb, th.Tensor) else np.asarray(rgb) for rgb in self._find_rgbs(obs)]
+        rgbs = _rgb_frames(obs)
         self.window.switch_to()
         if len(rgbs) > 0:
             # Pad every image to the tallest one's height, then tile them left to right
@@ -72,22 +72,17 @@ class RobotCameraWindow:
         self.window.flip()
         self.window.dispatch_events()
 
-    @classmethod
-    def _find_rgbs(cls, obs):
-        """
-        Args:
-            obs (dict or list): (Nested) observation
 
-        Returns:
-            list: Every rgb image in @obs, in traversal order
-        """
-        if isinstance(obs, dict):
-            if "rgb" in obs:
-                return [obs["rgb"]]
-            obs = list(obs.values())
-        if isinstance(obs, (list, tuple)):
-            return [rgb for value in obs for rgb in cls._find_rgbs(value)]
-        return []
+def _rgb_frames(obs):
+    """Collect CPU camera images from the nested observations."""
+    if isinstance(obs, dict):
+        if "rgb" in obs:
+            rgb = obs["rgb"]
+            return [rgb.cpu().numpy() if isinstance(rgb, th.Tensor) else np.asarray(rgb)]
+        obs = list(obs.values())
+    if isinstance(obs, (list, tuple)):
+        return [frame for value in obs for frame in _rgb_frames(value)]
+    return []
 
 
 def choose_controllers(robot, random_selection=False):
@@ -132,8 +127,7 @@ def main(
 ):
     """Choose a robot, controllers, and scene for keyboard control or random actions.
 
-    Set OMNIGIBSON_PHYSICS_BACKEND and OMNIGIBSON_RENDER_BACKEND before launch to
-    select the backends. Headless runs use random actions.
+    Headless runs use random actions.
     """
     og.log.info(f"Demo {__file__}\n    " + "*" * 80 + "\n    Description:\n" + main.__doc__ + "*" * 80)
 
@@ -221,13 +215,13 @@ def main(
     env.reset()
     robot.reset()
 
-    # Create teleop controller. Without Kit, it reads the keyboard from the robot camera window
-    camera_window = RobotCameraWindow() if renderer != "kit" and has_window else None
+    # Use the Warp viewer for both teleop and camera feeds when it is open.
+    warp_window = og.sim.render_backend.viewer_window if renderer == "warp" and has_window else None
+    camera_window = RobotCameraWindow() if renderer != "kit" and has_window and warp_window is None else None
     action_generator = None
     if has_window:
-        action_generator = KeyboardRobotController(
-            robot=robot, window=None if camera_window is None else camera_window.window
-        )
+        window = camera_window.window if camera_window is not None else warp_window
+        action_generator = KeyboardRobotController(robot=robot, window=window)
 
         # Register custom binding to reset the environment
         action_generator.register_custom_keymapping(
@@ -259,7 +253,9 @@ def main(
             action = action_generator.get_teleop_action()
 
         obs, *_ = env.step(action=action)
-        if camera_window is not None:
+        if warp_window is not None:
+            og.sim.render_backend.set_viewer_camera_frames(_rgb_frames(obs))
+        elif camera_window is not None:
             camera_window.show(obs)
         step += 1
 
@@ -270,10 +266,7 @@ def main(
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(
-        description="Teleoperate a robot in a BEHAVIOR scene.",
-        epilog="Select backends with OMNIGIBSON_PHYSICS_BACKEND and OMNIGIBSON_RENDER_BACKEND.",
-    )
+    parser = argparse.ArgumentParser(description="Teleoperate a robot in a BEHAVIOR scene.")
 
     parser.add_argument(
         "--quickstart",

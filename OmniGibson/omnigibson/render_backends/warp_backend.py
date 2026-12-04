@@ -275,6 +275,16 @@ class WarpRenderBackend(NullRenderBackend):
             **options,
         )
 
+    @property
+    def viewer_window(self):
+        """Return the open Pyglet window for keyboard input."""
+        return None if self._viewer is None else self._viewer.window
+
+    def set_viewer_camera_frames(self, frames):
+        """Show already captured RGB or RGBA frames in the viewer sidebar."""
+        if self._viewer is not None:
+            self._viewer.camera_frames = tuple(frames)
+
     def render(self):
         if self._closed or gm.HEADLESS or self.sim.viewer_camera is None:
             return
