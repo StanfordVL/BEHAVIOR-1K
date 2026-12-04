@@ -1378,6 +1378,8 @@ class NewtonBackend(PhysicsBackend):
         self._cloth_stiffness_scale = {}  # cloth prim_path -> k its stiffness defaults were scaled by
         # Cloth particles placed by set_cloth_particle_positions(), held there through the next step
         self._held_cloth_particles = None
+        # Cloth prim paths whose particle velocities were set since the last step
+        self._cloth_velocities_set = set()
         # body index -> its FIXED world joint
         self._kinematic_world_joints = None
         # Kinematic moves pending for the next step
@@ -1735,8 +1737,9 @@ class NewtonBackend(PhysicsBackend):
                     self._state_0, self._state_1 = self._state_1, self._state_0
                 self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
-                    self._hold_cloth_particles()
+                    self._hold_cloth_particles(release=True)
                     self._held_cloth_particles = None
+                self._cloth_velocities_set = set()
                 self._stepped_since_rebuild = True
                 if self._fluid_solver is not None:
                     # Then the fluid, against the cloth's new pose
@@ -3438,15 +3441,22 @@ class NewtonBackend(PhysicsBackend):
             )
             positions = th.as_tensor(positions, dtype=particle_q.dtype, device=particle_q.device).reshape(-1, 3)
             particle_q[idx, :3] = positions
+            # Only velocities set since the last step come back after the hold: carried over, the ones VBD built up
+            # pulling repeatedly placed particles back grew until they blew up
+            velocities = th.zeros_like(positions)
+            if prim_path in self._cloth_velocities_set:
+                velocities = _wp_to_torch(self._state_0.particle_qd)[idx, :3].clone()
             if self._fluid_cloth_collider is not None:
                 # A jump, not motion the fluid's cloth collider should take as velocity
                 self._fluid_cloth_collider[3] = None
-            # Hold them there through the next step, or repeatedly placed particles blow up
+            # Hold them there at rest through the next step, or repeatedly placed particles blow up. Their velocities
+            # come back after it
             if self._held_cloth_particles is not None:
-                held_idx, held_pos = self._held_cloth_particles
+                held_idx, held_pos, held_vel = self._held_cloth_particles
                 keep = ~th.isin(held_idx, idx)
-                idx, positions = th.cat([held_idx[keep], idx]), th.cat([held_pos[keep], positions])
-            self._held_cloth_particles = (idx, positions)
+                idx = th.cat([held_idx[keep], idx])
+                positions, velocities = th.cat([held_pos[keep], positions]), th.cat([held_vel[keep], velocities])
+            self._held_cloth_particles = (idx, positions, velocities)
             self._hold_cloth_particles()
             return
         prim = self.sim.stage.GetPrimAtPath(prim_path)
@@ -3460,11 +3470,14 @@ class NewtonBackend(PhysicsBackend):
             p_local = p_local_full
         prim.GetAttribute("points").Set(lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
 
-    def _hold_cloth_particles(self):
-        """Puts the cloth particles placed by set_cloth_particle_positions() back where they were placed, at rest."""
-        idx, positions = self._held_cloth_particles
+    def _hold_cloth_particles(self, release=False):
+        """
+        Puts the cloth particles placed by set_cloth_particle_positions() back where they were placed, at rest, or with
+        @release, with the velocities they had when placed.
+        """
+        idx, positions, velocities = self._held_cloth_particles
         _wp_to_torch(self._state_0.particle_q)[idx, :3] = positions
-        _wp_to_torch(self._state_0.particle_qd)[idx, :3] = 0.0
+        _wp_to_torch(self._state_0.particle_qd)[idx, :3] = velocities if release else 0.0
 
     def get_cloth_particle_velocities(self, prim_path):
         if prim_path in self._path_cloth_particle_map:
@@ -3479,6 +3492,12 @@ class NewtonBackend(PhysicsBackend):
             particle_qd[start:end, :3] = th.as_tensor(
                 velocities, dtype=particle_qd.dtype, device=particle_qd.device
             ).reshape(-1, 3)
+            self._cloth_velocities_set.add(prim_path)
+            if self._held_cloth_particles is not None:
+                # Held particles get these back after the step
+                held_idx, held_pos, held_vel = self._held_cloth_particles
+                mine = (held_idx >= start) & (held_idx < end)
+                held_vel[mine] = particle_qd[held_idx[mine], :3]
 
     def get_cloth_stiffness(self, prim_path):
         k = self._cloth_stiffness_scale.get(prim_path, 1.0)
