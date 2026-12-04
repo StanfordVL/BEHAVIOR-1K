@@ -258,7 +258,7 @@ class WarpRenderBackend(NullRenderBackend):
         # Initialization also ticks rendering before a scene/model is ready.
         if not any(scene.initialized for scene in self.sim.scenes):
             return
-        from omnigibson.utils.warp_viewer import _WarpViewer
+        from omnigibson.render_backends.warp_renderer.warp_viewer import _WarpViewer
         from omnigibson.utils.transform_utils import mat2quat
         from omnigibson.render_backends.warp_renderer.renderer import look_at_rotation
         from pyglet.window import key
