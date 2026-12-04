@@ -157,32 +157,6 @@ def _clamp_proxy_forces_kernel():
     return clamp_proxy_forces
 
 
-# Threads per body for SolverVBD's cloth contact sums (newton's default is 4)
-_VBD_CONTACT_THREADS_PER_BODY = 64
-
-
-def _raise_vbd_contact_threads_per_body():
-    """
-    Raises newton's _NUM_CONTACT_THREADS_PER_BODY (4, no setting for it) before its VBD kernels compile: a towel on a
-    table puts ~1000 contacts on one body. The sums are atomic, so the result doesn't change.
-    """
-    import importlib
-
-    import warp as wp
-
-    names = ("rigid_vbd_kernels", "solver_vbd", "vbd_coupling_kernels")
-    modules = [importlib.import_module(f"newton._src.solvers.vbd.{name}") for name in names]
-    current = [m for m in modules if hasattr(m, "_NUM_CONTACT_THREADS_PER_BODY")]
-    if all(int(m._NUM_CONTACT_THREADS_PER_BODY) == _VBD_CONTACT_THREADS_PER_BODY for m in current):
-        return
-    if any(getattr(wp.get_module(m.__name__), "execs", None) for m in current):
-        log.warning("Newton's VBD kernels are already loaded: keeping their contact threads per body")
-        return
-    threads = wp.constant(_VBD_CONTACT_THREADS_PER_BODY)
-    for m in current:
-        m._NUM_CONTACT_THREADS_PER_BODY = threads
-
-
 def _gather_body_states_kernel():
     """Warp kernel copying body poses and velocities @ids of @src_q/@src_qd to @out_q/@out_qd, built lazily."""
     global _GATHER_BODY_STATES_KERNEL
@@ -3177,7 +3151,6 @@ class NewtonBackend(PhysicsBackend):
         """SolverVBD for the cloth, with room for 4 contacts per particle (the default 256 per body overflowed)."""
         import newton
 
-        _raise_vbd_contact_threads_per_body()
         return newton.solvers.SolverVBD(
             model=model,
             iterations=self._CLOTH_VBD_ITERATIONS,
