@@ -319,10 +319,18 @@ class WarpRenderBackend(NullRenderBackend):
             self.close()
         if self._closed:
             raise SystemExit(0)
-        camera = self._viewer.camera
+        viewer = self._viewer
+        camera = viewer.camera
+        reset_view = viewer.reset_requested
+        if reset_view:
+            camera.update(viewer.starting_view)
+            viewer.reset_requested = False
         self._view_distance = float(np.linalg.norm(np.asarray(camera["pos"]) - camera["look_at"]))
-        if not (np.array_equal(before_pos, camera["pos"]) and np.array_equal(before_target, camera["look_at"])):
-            rotation = look_at_rotation(camera["pos"], camera["look_at"])
+        if reset_view or not (
+            np.array_equal(before_pos, camera["pos"]) and np.array_equal(before_target, camera["look_at"])
+        ):
+            up = camera["up"] if reset_view else (0, 0, 1)
+            rotation = look_at_rotation(camera["pos"], camera["look_at"], up)
             sensor.set_position_orientation(
                 position=th.as_tensor(camera["pos"], dtype=th.float32, device=self.sim.device),
                 orientation=mat2quat(th.as_tensor(rotation, dtype=th.float32, device=self.sim.device)),
