@@ -142,7 +142,7 @@ def warp_with_oidn(
     color = aovs["radiance"]
     normal = aovs.get("filter_normal", aovs["normal"])
     if preserve_albedo_detail and "gloss" in aovs:
-        from omnigibson.render_backends.warp_renderer.albedo_detail import remove_albedo_detail, restore_albedo_detail
+        from omnigibson.render_backends.warp_renderer.material_detail import remove_albedo_detail, restore_albedo_detail
 
         demodulated = renderer._buffer("demodulated", shape, wp.vec3)
         scale = renderer._buffer("demodulated_scale", shape, wp.vec3)
@@ -173,7 +173,7 @@ def warp_with_oidn(
         else renderer._buffer("ldr", (*shape, 3), wp.uint8)
     )
     if "gloss" in aovs:
-        from omnigibson.render_backends.warp_renderer.gloss_detail import tonemap_gloss_detail
+        from omnigibson.render_backends.warp_renderer.material_detail import tonemap_gloss_detail
 
         tonemap_gloss_detail(renderer, out, aovs, exposure, ldr)
     elif "marker_glint" in aovs:
