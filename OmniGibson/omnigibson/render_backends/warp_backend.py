@@ -11,8 +11,27 @@ from types import SimpleNamespace
 import numpy as np
 import torch as th
 
-from omnigibson.macros import gm
+from omnigibson.macros import create_module_macros, gm
 from omnigibson.render_backends.null_backend import NullRenderBackend
+
+m = create_module_macros(module_path=__file__)
+
+# Camera sampling and denoising.
+m.SAMPLES_PER_PIXEL = 1
+m.OIDN_QUALITY = "fast"
+m.REFLECTION_HISTORY = True
+m.SETTLED_ACCUMULATION = False
+m.KIT_REFLECTION_BUDGET = True
+m.GLOSSY_DIRECT_RESAMPLING = True
+m.MAX_OPAQUE_BOUNCES = 3
+m.WATER_MAX_PATH_DEPTH = 16
+
+# Lighting calibration and material defaults.
+m.EXPOSURE = 0.0007717915155850135
+m.AMBIENT_FILL = 252.41887257095584
+m.AMBIENT_FALLBACK = 160.0
+m.WATER_ROUGHNESS = 0.12
+m.APPROXIMATE_PANE_SHADOWS = True
 
 
 class WarpRenderBackend(NullRenderBackend):
@@ -28,10 +47,10 @@ class WarpRenderBackend(NullRenderBackend):
         self._viewer_resource = SimpleNamespace(history=None)
         self._closed = False
         self._view_distance = 3.0
-        self.reflection_history = True
-        self.settled_accumulation = False
-        self.kit_reflection_budget = True
-        self.glossy_direct_resampling = True
+        self.reflection_history = m.REFLECTION_HISTORY
+        self.settled_accumulation = m.SETTLED_ACCUMULATION
+        self.kit_reflection_budget = m.KIT_REFLECTION_BUDGET
+        self.glossy_direct_resampling = m.GLOSSY_DIRECT_RESAMPLING
         self._history_epoch = 0
         self._body_q = None
         self._water_surface_revision = None
@@ -86,7 +105,11 @@ class WarpRenderBackend(NullRenderBackend):
             device = physics._state_0.body_q.device
             device = device if device.is_cuda else "cuda:0"
             self._renderer = WarpRenderer(
-                scene, device=device, ambient=160.0, water_roughness=0.12, approximate_pane_shadows=True
+                scene,
+                device=device,
+                ambient=m.AMBIENT_FALLBACK,
+                water_roughness=m.WATER_ROUGHNESS,
+                approximate_pane_shadows=m.APPROXIMATE_PANE_SHADOWS,
             )
             self._marker_colors = {
                 index: (
@@ -95,7 +118,7 @@ class WarpRenderBackend(NullRenderBackend):
                 )
                 for path, index in scene.marker_materials.items()
             }
-            self._denoiser = Denoiser(device=device, quality="fast")
+            self._denoiser = Denoiser(device=device, quality=m.OIDN_QUALITY)
             self._model = model
             self._water_surface_revision = None
             self._water_body_q = None
@@ -182,7 +205,7 @@ class WarpRenderBackend(NullRenderBackend):
         self._sync_water_surface(water_mesh)
         # Match Kit's measured default diffuse ambient in Warp's light units.
         options = {
-            "ambient_fill": 252.41887257095584,
+            "ambient_fill": m.AMBIENT_FILL,
             "kit_reflection_budget": self.kit_reflection_budget,
             "glossy_direct_resampling": self.glossy_direct_resampling,
             "third_bounce_survival": 0.14,
@@ -192,7 +215,7 @@ class WarpRenderBackend(NullRenderBackend):
         has_water = self._renderer.w_mesh is not None
         if has_water:
             # Fluid geometry can require more interfaces before a ray reaches an opaque surface.
-            options["max_depth"] = 16
+            options["max_depth"] = m.WATER_MAX_PATH_DEPTH
             options["clear_surface_guides"] = True
             options["water_receiver_guides"] = True
             options["split_primary_water"] = True
@@ -241,10 +264,10 @@ class WarpRenderBackend(NullRenderBackend):
             width,
             height,
             preset="pt4",
-            exposure=0.0007717915155850135,
+            exposure=m.EXPOSURE,
             seed=seed,
-            spp=1,
-            max_opaque_bounces=3,
+            spp=m.SAMPLES_PER_PIXEL,
+            max_opaque_bounces=m.MAX_OPAQUE_BOUNCES,
             preserve_albedo_detail=True,
             early_roulette=True,
             polished_light_hits=True,

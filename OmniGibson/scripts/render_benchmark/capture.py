@@ -472,7 +472,7 @@ def capture_warp(folder, scene):
     from pxr import Usd
 
     from omnigibson.macros import gm
-    from omnigibson.render_backends.warp_backend import WarpRenderBackend
+    from omnigibson.render_backends.warp_backend import WarpRenderBackend, m as warp_macros
     from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
     from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser
     from omnigibson.render_backends.warp_renderer.ray_tracer import WarpRenderer
@@ -486,7 +486,11 @@ def capture_warp(folder, scene):
         stage.RemovePrim(MESH)
     extracted = extract_scene(stage, glass_paths, marker_paths=info["marker_paths"])
     renderer = WarpRenderer(
-        extracted, device="cuda:0", ambient=160, water_roughness=0.12, approximate_pane_shadows=True
+        extracted,
+        device="cuda:0",
+        ambient=warp_macros.AMBIENT_FALLBACK,
+        water_roughness=warp_macros.WATER_ROUGHNESS,
+        approximate_pane_shadows=warp_macros.APPROXIMATE_PANE_SHADOWS,
     )
     update_cloth = cloth_updater(renderer, MESH, stage) if scene["motion"] == "cloth" else None
     backend = WarpRenderBackend()
@@ -512,7 +516,7 @@ def capture_warp(folder, scene):
         return backend._render_pixels(camera, width, height, resource=resource).numpy()[0]
 
     try:
-        backend._denoiser = Denoiser(device=renderer.device, quality="fast")
+        backend._denoiser = Denoiser(device=renderer.device, quality=warp_macros.OIDN_QUALITY)
         result = record(folder, scene, "warp", prepare, render)
         return {"warp": result, "triangles": extracted.triangle_count}
     finally:
