@@ -48,7 +48,7 @@ class WarpRenderBackend(NullRenderBackend):
 
     def focus_viewer_camera(self, target):
         """Aim the navigation camera at a world-space target and use it as the orbit pivot."""
-        from omnigibson.render_backends.warp_renderer.renderer import look_at_rotation
+        from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
         from omnigibson.utils.transform_utils import mat2quat
 
         sensor = self.sim.viewer_camera
@@ -63,9 +63,9 @@ class WarpRenderBackend(NullRenderBackend):
 
     def _ensure_renderer(self):
         from omnigibson.object_states.toggle import ToggledOn
-        from omnigibson.render_backends.warp_renderer.extract import extract_scene
-        from omnigibson.render_backends.warp_renderer.oidn import Denoiser
-        from omnigibson.render_backends.warp_renderer.renderer import WarpRenderer
+        from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
+        from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser
+        from omnigibson.render_backends.warp_renderer.ray_tracer import WarpRenderer
 
         physics = self.sim.physics_backend
         model = physics._model
@@ -175,7 +175,7 @@ class WarpRenderBackend(NullRenderBackend):
         return np.zeros((height, width, 3), dtype=np.uint8) if pixels is None else pixels.numpy()[0]
 
     def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
-        from omnigibson.render_backends.warp_renderer.oidn import warp_with_oidn
+        from omnigibson.render_backends.warp_renderer.oidn_denoising import warp_with_oidn
 
         if not self._ensure_renderer():
             return None
@@ -198,7 +198,7 @@ class WarpRenderBackend(NullRenderBackend):
             options["split_primary_water"] = True
             options["filter_water_fireflies"] = True
         if resource is not None and self.reflection_history:
-            from omnigibson.render_backends.warp_renderer.reflection_history import ReflectionHistory
+            from omnigibson.render_backends.warp_renderer.temporal_accumulation import ReflectionHistory
 
             shape = (1, height, width)
             if (
@@ -218,7 +218,7 @@ class WarpRenderBackend(NullRenderBackend):
         seed = 0
         if resource is not None:
             if self.settled_accumulation and not has_water:
-                from omnigibson.render_backends.warp_renderer.reflection_history import SettledHistory
+                from omnigibson.render_backends.warp_renderer.temporal_accumulation import SettledHistory
 
                 shape = (1, height, width)
                 settled = getattr(resource, "settled_history", None)
@@ -258,9 +258,9 @@ class WarpRenderBackend(NullRenderBackend):
         # Initialization also ticks rendering before a scene/model is ready.
         if not any(scene.initialized for scene in self.sim.scenes):
             return
-        from omnigibson.render_backends.warp_renderer.warp_viewer import _WarpViewer
+        from omnigibson.render_backends.warp_renderer.interactive_viewer import _WarpViewer
         from omnigibson.utils.transform_utils import mat2quat
-        from omnigibson.render_backends.warp_renderer.renderer import look_at_rotation
+        from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
         from pyglet.window import key
 
         sensor = self.sim.viewer_camera

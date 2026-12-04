@@ -1,11 +1,11 @@
-"""Reproject surfaces and mirror reflections between Warp RGB sensor captures."""
+"""Accumulate radiance over time using reprojection, stationary sampling, and water luminance history."""
 
 import math
 
 import numpy as np
 import warp as wp
 
-from omnigibson.render_backends.warp_renderer.renderer import WATER_HISTORY_ID, look_at_rotation, luminance
+from omnigibson.render_backends.warp_renderer.ray_tracer import WATER_HISTORY_ID, look_at_rotation, luminance
 
 _TILE_WIDTH = 16
 

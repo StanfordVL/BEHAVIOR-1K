@@ -1,4 +1,4 @@
-"""Extract renderable geometry, materials, lights and cameras from the composed BEHAVIOR stage.
+"""Extract renderable geometry, materials, and lights from the composed BEHAVIOR stage.
 
 The output is renderer-agnostic: triangle soup (3 corners per triangle) with per-corner normals/UVs,
 a material table, a de-duplicated texture table, and the authored UsdLux lights. Triangles that belong

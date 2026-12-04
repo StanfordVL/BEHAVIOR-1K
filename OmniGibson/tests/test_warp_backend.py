@@ -105,7 +105,7 @@ def test_warp_captures_and_clears_live_water(warp_env):
 def test_warp_preserves_linear_omnipbr_diffuse_constant():
     from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
 
-    from omnigibson.render_backends.warp_renderer.extract import extract_scene
+    from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
 
     stage = Usd.Stage.CreateInMemory()
     mesh = UsdGeom.Mesh.Define(stage, "/Panel")

@@ -2517,7 +2517,7 @@ class WarpRenderer:
     # -- setup --
     def _build_materials(self, scene, water_ior, water_roughness, approximate_pane_shadows):
         mats = list(scene.materials)
-        from omnigibson.render_backends.warp_renderer.extract import Material
+        from omnigibson.render_backends.warp_renderer.usd_scene_extraction import Material
 
         mats.append(
             Material(

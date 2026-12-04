@@ -11,7 +11,7 @@ from pathlib import Path
 
 import warp as wp
 
-from omnigibson.render_backends.warp_renderer.renderer import tonemap_kernel
+from omnigibson.render_backends.warp_renderer.ray_tracer import tonemap_kernel
 
 DEVICE_TYPE_CUDA = 3
 FORMAT_FLOAT3 = 3
@@ -177,7 +177,7 @@ def warp_with_oidn(
 
         tonemap_gloss_detail(renderer, out, aovs, exposure, ldr)
     elif "marker_glint" in aovs:
-        from omnigibson.render_backends.warp_renderer.renderer import tonemap_with_marker_glint
+        from omnigibson.render_backends.warp_renderer.ray_tracer import tonemap_with_marker_glint
 
         wp.launch(
             tonemap_with_marker_glint,

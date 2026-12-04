@@ -159,7 +159,7 @@ def cloth_updater(renderer, mesh_path, stage):
     import warp as wp
     from pxr import Usd, UsdGeom
 
-    from omnigibson.render_backends.warp_renderer.extract import _matrix, _triangulate
+    from omnigibson.render_backends.warp_renderer.usd_scene_extraction import _matrix, _triangulate
 
     mesh = UsdGeom.Mesh(stage.GetPrimAtPath(mesh_path))
     corners, _ = _triangulate(mesh.GetFaceVertexCountsAttr().Get())
@@ -473,9 +473,9 @@ def capture_warp(folder, scene):
 
     from omnigibson.macros import gm
     from omnigibson.render_backends.warp_backend import WarpRenderBackend
-    from omnigibson.render_backends.warp_renderer.extract import extract_scene
-    from omnigibson.render_backends.warp_renderer.oidn import Denoiser
-    from omnigibson.render_backends.warp_renderer.renderer import WarpRenderer
+    from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
+    from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser
+    from omnigibson.render_backends.warp_renderer.ray_tracer import WarpRenderer
 
     gm.PHYSICS_BACKEND = "newton"
     stage = Usd.Stage.Open(str(folder / "scene.usdc"))

@@ -2,7 +2,7 @@
 
 import warp as wp
 
-from omnigibson.render_backends.warp_renderer.renderer import write_tonemapped_rgb
+from omnigibson.render_backends.warp_renderer.ray_tracer import write_tonemapped_rgb
 
 
 @wp.kernel(enable_backward=False)
