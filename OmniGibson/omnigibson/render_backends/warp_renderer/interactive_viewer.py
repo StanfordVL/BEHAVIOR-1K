@@ -9,6 +9,8 @@ resolution. The backend loads this module when it opens the interactive window.
 
 import numpy as np
 
+from omnigibson import __version__
+
 STATS_WIDTH = 192
 TOOLBAR_HEIGHT = 52
 BUTTON_WIDTH = 130
@@ -36,7 +38,7 @@ class _WarpViewer:
         self.window = pyglet.window.Window(
             max(640, width + STATS_WIDTH),
             max(540, height + TOOLBAR_HEIGHT),
-            caption="OmniGibson — Warp pt1_oidn",
+            caption=f"OmniGibson v{__version__}",
             resizable=True,
         )
         self.window.set_minimum_size(640, 540)
