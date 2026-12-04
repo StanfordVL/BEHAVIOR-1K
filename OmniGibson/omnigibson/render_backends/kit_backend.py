@@ -417,6 +417,13 @@ class KitRenderBackend(RenderBackend):
         for path, matrix in zip(fabric_paths, matrices.tolist()):
             hierarchy.set_world_xform(path, Matrix4d(*matrix[0], *matrix[1], *matrix[2], *matrix[3]))
 
+    def enable_viewer_camera_teleoperation(self):
+        from omnigibson.utils.ui_utils import CameraMover
+
+        controller = CameraMover(cam=self.sim.viewer_camera)
+        controller.print_info()
+        return controller
+
     def before_play(self, sim):
         # Kit's RTX renderer only actually draws new frames for a render product while its own
         # timeline is playing (a separate, Kit-global concept from any physics backend's own play/pause

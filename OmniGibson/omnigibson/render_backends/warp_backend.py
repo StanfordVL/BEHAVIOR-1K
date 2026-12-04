@@ -1,0 +1,400 @@
+"""CUDA Warp path tracing with OIDN, RGB sensors, and an optional standalone viewer.
+
+Supports Newton rigid geometry and reconstructed water surfaces. Materials and lights are extracted when the model is
+rebuilt. Registered toggle markers also track their authored display colors during capture.
+"""
+
+import math
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import torch as th
+
+from omnigibson.macros import create_module_macros, gm
+from omnigibson.render_backends.null_backend import NullRenderBackend
+
+m = create_module_macros(module_path=__file__)
+
+# Camera sampling and denoising.
+m.SAMPLES_PER_PIXEL = 1
+m.OIDN_QUALITY = "fast"
+m.REFLECTION_HISTORY = True
+m.SETTLED_ACCUMULATION = False
+m.KIT_REFLECTION_BUDGET = True
+m.GLOSSY_DIRECT_RESAMPLING = True
+m.MAX_OPAQUE_BOUNCES = 3
+m.WATER_MAX_PATH_DEPTH = 16
+
+# Lighting calibration and material defaults.
+m.EXPOSURE = 0.0007717915155850135
+m.AMBIENT_FILL = 252.41887257095584
+m.AMBIENT_FALLBACK = 160.0
+m.WATER_ROUGHNESS = 0.12
+m.APPROXIMATE_PANE_SHADOWS = True
+
+
+class WarpRenderBackend(NullRenderBackend):
+    supports_camera_capture = True
+    requires_physics_visual_shapes = False
+
+    def __init__(self, sim=None):
+        super().__init__(sim)
+        if gm.PHYSICS_BACKEND != "newton":
+            raise ValueError("Warp rendering currently requires the Newton physics backend.")
+        self._model = self._renderer = self._denoiser = self._viewer = None
+        self._last_frame_time = None
+        self._viewer_resource = SimpleNamespace(history=None)
+        self._closed = False
+        self._view_distance = 3.0
+        self.reflection_history = m.REFLECTION_HISTORY
+        self.settled_accumulation = m.SETTLED_ACCUMULATION
+        self.kit_reflection_budget = m.KIT_REFLECTION_BUDGET
+        self.glossy_direct_resampling = m.GLOSSY_DIRECT_RESAMPLING
+        self._history_epoch = 0
+        self._body_q = None
+        self._water_surface_revision = None
+        self._water_body_q = None
+        self._marker_colors = {}
+
+    def setup_viewer_camera(self, viewer_width, viewer_height):
+        # A real VisionSensor keeps existing examples' viewer-camera pose API working.
+        super().setup_viewer_camera(viewer_width, viewer_height)
+        # Widen only the navigation camera to a 60-degree vertical field of view.
+        self.sim.viewer_camera.focal_length = (
+            self.sim.viewer_camera.horizontal_aperture * viewer_height / viewer_width / (2 * math.tan(math.radians(30)))
+        )
+
+    def focus_viewer_camera(self, target):
+        """Aim the navigation camera at a world-space target and use it as the orbit pivot."""
+        from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
+        from omnigibson.utils.transform_utils import mat2quat
+
+        sensor = self.sim.viewer_camera
+        position, _ = sensor.get_position_orientation()
+        target = th.as_tensor(target, dtype=position.dtype, device=position.device)
+        self._view_distance = float(th.linalg.vector_norm(position - target))
+        rotation = look_at_rotation(position.cpu().numpy(), target.cpu().numpy())
+        sensor.set_position_orientation(
+            position=position,
+            orientation=mat2quat(th.as_tensor(rotation, dtype=position.dtype, device=position.device)),
+        )
+
+    def _ensure_renderer(self):
+        from omnigibson.object_states.toggle import ToggledOn
+        from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
+        from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser
+        from omnigibson.render_backends.warp_renderer.ray_tracer import WarpRenderer
+
+        physics = self.sim.physics_backend
+        model = physics._model
+        if model is None or model.body_count == 0:
+            return False
+        if model is not self._model:
+            if self._denoiser is not None:
+                self._denoiser.close()
+            self._renderer = self._denoiser = None
+            labels = [""] * model.body_count
+            for path, index in physics._path_body_map.items():
+                labels[index] = path
+            marker_paths = {
+                marker.prim_path for row in (ToggledOn.visual_markers or ()) for marker in row if marker is not None
+            }
+            scene = extract_scene(self.sim.stage, labels, marker_paths=marker_paths)
+            # Rendering stays on CUDA even if an example runs its physics on the CPU.
+            device = physics._state_0.body_q.device
+            device = device if device.is_cuda else "cuda:0"
+            self._renderer = WarpRenderer(
+                scene,
+                device=device,
+                ambient=m.AMBIENT_FALLBACK,
+                water_roughness=m.WATER_ROUGHNESS,
+                approximate_pane_shadows=m.APPROXIMATE_PANE_SHADOWS,
+            )
+            self._marker_colors = {
+                index: (
+                    self.sim.stage.GetPrimAtPath(path).GetAttribute("primvars:displayColor"),
+                    scene.materials[index].base_color,
+                )
+                for path, index in scene.marker_materials.items()
+            }
+            self._denoiser = Denoiser(device=device, quality=m.OIDN_QUALITY)
+            self._model = model
+            self._water_surface_revision = None
+            self._water_body_q = None
+            self._history_epoch += 1
+        self._body_q = physics._state_0.body_q.numpy()
+        self._renderer.set_body_q(self._body_q)
+        self._sync_marker_colors()
+        return True
+
+    def _sync_water_surface(self, water_mesh):
+        if self.sim is None:
+            return
+        physics = self.sim.physics_backend
+        if not physics._mpm_in_place and self._renderer.w_mesh is None:
+            return
+        revision = physics._fluid_surface_revision
+        if water_mesh is None:
+            # Newton also clips the isosurface against moving rigid colliders.
+            if revision == self._water_surface_revision and np.array_equal(self._body_q, self._water_body_q):
+                return
+            surfaces = [mesh for mesh in physics.get_fluid_surface_meshes(system="water").values() if mesh is not None]
+            if len(surfaces) == 1:
+                water_mesh = surfaces[0]
+            elif surfaces:
+                points, indices, normals = [], [], []
+                offset = 0
+                for vertices, triangles, vertex_normals in surfaces:
+                    points.append(vertices.numpy())
+                    indices.append(triangles.numpy().ravel() + offset)
+                    normals.append(vertex_normals.numpy())
+                    offset += len(vertices)
+                water_mesh = tuple(np.concatenate(arrays) for arrays in (points, indices, normals))
+        had_water = self._renderer.w_mesh is not None
+        if water_mesh is not None:
+            self._renderer.set_water(*water_mesh)
+        elif had_water:
+            self._renderer.set_water(None, None)
+        if had_water != (self._renderer.w_mesh is not None):
+            self._history_epoch += 1
+        self._water_surface_revision = revision
+        self._water_body_q = self._body_q.copy()
+
+    def _sync_marker_colors(self):
+        updates = {}
+        for index, (attribute, previous) in self._marker_colors.items():
+            display = attribute.Get()
+            if display:
+                color = tuple(display[0])
+                if color != previous:
+                    self._marker_colors[index] = (attribute, color)
+                    updates[index] = color
+        if updates:
+            self._renderer.set_material_colors(updates)
+            self._history_epoch += 1
+
+    def _camera_parameters(self, path, width, height):
+        from omnigibson.utils.usd_utils import get_world_pose
+        from omnigibson.utils.transform_utils import quat2mat
+
+        position, orientation = get_world_pose(path)
+        rotation = quat2mat(orientation).cpu().numpy()
+        position = position.cpu().numpy()
+        prim = self.sim.stage.GetPrimAtPath(path)
+        focal = prim.GetAttribute("focalLength").Get()
+        aperture = prim.GetAttribute("horizontalAperture").Get()
+        return dict(
+            pos=position,
+            look_at=position - rotation[:, 2],
+            up=rotation[:, 1],
+            fov=math.degrees(2 * math.atan(aperture / (2 * focal) * height / width)),
+        )
+
+    def _capture(self, camera, width, height, *, water_mesh=None):
+        if not self.reflection_history:
+            self._viewer_resource.history = None
+        pixels = self._render_pixels(camera, width, height, resource=self._viewer_resource, water_mesh=water_mesh)
+        return np.zeros((height, width, 3), dtype=np.uint8) if pixels is None else pixels.numpy()[0]
+
+    def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
+        from omnigibson.render_backends.warp_renderer.oidn_denoising import warp_with_oidn
+
+        if not self._ensure_renderer():
+            return None
+        self._sync_water_surface(water_mesh)
+        # Match Kit's measured default diffuse ambient in Warp's light units.
+        options = {
+            "ambient_fill": m.AMBIENT_FILL,
+            "kit_reflection_budget": self.kit_reflection_budget,
+            "glossy_direct_resampling": self.glossy_direct_resampling,
+            "third_bounce_survival": 0.14,
+            "optical_bounce_survival": 0.66,
+            "marker_reflections": True,
+        }
+        has_water = self._renderer.w_mesh is not None
+        if has_water:
+            # Fluid geometry can require more interfaces before a ray reaches an opaque surface.
+            options["max_depth"] = m.WATER_MAX_PATH_DEPTH
+            options["clear_surface_guides"] = True
+            options["water_receiver_guides"] = True
+            options["split_primary_water"] = True
+            options["filter_water_fireflies"] = True
+        if resource is not None and self.reflection_history:
+            from omnigibson.render_backends.warp_renderer.temporal_accumulation import ReflectionHistory
+
+            shape = (1, height, width)
+            if (
+                resource.history is None
+                or resource.history.shape != shape
+                or resource.history.epoch != self._history_epoch
+            ):
+                material_count = self._renderer.mats.base.shape[0]
+                resource.history = ReflectionHistory(
+                    self._renderer.device, shape, self._history_epoch, first_opaque_id=material_count**2
+                )
+            history = resource.history
+            options["reflection_history_bodies"] = history.moved_bodies(self._body_q)
+            options["postprocess"] = lambda color, aovs: history.update(
+                color, aovs, camera, self._body_q, preserve_water_radiance=has_water
+            )
+        seed = 0
+        if resource is not None:
+            if self.settled_accumulation and not has_water:
+                from omnigibson.render_backends.warp_renderer.temporal_accumulation import SettledHistory
+
+                shape = (1, height, width)
+                settled = getattr(resource, "settled_history", None)
+                if settled is None or settled.shape != shape or settled.epoch != self._history_epoch:
+                    settled = resource.settled_history = SettledHistory(
+                        self._renderer.device, shape, self._history_epoch
+                    )
+                seed = settled.seed(camera, self._body_q)
+                if seed:
+                    if self.reflection_history:
+                        # A moving frame always starts a fresh reprojection history after accumulation.
+                        resource.history.pose = resource.history.body_q = None
+                    options["postprocess"] = settled.update
+            else:
+                resource.settled_history = None
+        return warp_with_oidn(
+            self._renderer,
+            self._denoiser,
+            [camera],
+            width,
+            height,
+            preset="pt4",
+            exposure=m.EXPOSURE,
+            seed=seed,
+            spp=m.SAMPLES_PER_PIXEL,
+            max_opaque_bounces=m.MAX_OPAQUE_BOUNCES,
+            preserve_albedo_detail=True,
+            early_roulette=True,
+            polished_light_hits=True,
+            rgba=rgba,
+            **options,
+        )
+
+    @property
+    def viewer_window(self):
+        """Return the open Pyglet window for keyboard input."""
+        return None if self._viewer is None else self._viewer.window
+
+    def set_viewer_camera_frames(self, frames):
+        """Show already captured RGB or RGBA frames in the viewer sidebar."""
+        if self._viewer is not None:
+            self._viewer.camera_frames = tuple(frames)
+
+    def render(self):
+        if self._closed or gm.HEADLESS or self.sim.viewer_camera is None:
+            return
+        # Initialization also ticks rendering before a scene/model is ready.
+        if not any(scene.initialized for scene in self.sim.scenes):
+            return
+        from omnigibson.render_backends.warp_renderer.interactive_viewer import _WarpViewer
+        from omnigibson.utils.transform_utils import mat2quat
+        from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
+        from pyglet.window import key
+
+        sensor = self.sim.viewer_camera
+        width, height = sensor.image_width, sensor.image_height
+        camera = self._camera_parameters(sensor.prim_path, width, height)
+        camera["look_at"] = camera["pos"] + (camera["look_at"] - camera["pos"]) * self._view_distance
+        if self._viewer is None:
+            self._viewer = _WarpViewer(camera, width, height)
+
+            def on_key_press(symbol, modifiers):
+                if symbol == key.ESCAPE:
+                    self._viewer.window.has_exit = True
+
+            self._viewer.window.push_handlers(on_key_press=on_key_press)
+        else:
+            # Respect camera changes made through the public VisionSensor API.
+            self._viewer.camera.update(camera)
+        window = self._viewer.window
+        before_pos = np.array(camera["pos"])
+        before_target = np.array(camera["look_at"])
+        window.dispatch_events()
+        if window.has_exit:
+            self.close()
+        if self._closed:
+            raise SystemExit(0)
+        viewer = self._viewer
+        camera = viewer.camera
+        reset_view = viewer.reset_requested
+        if reset_view:
+            camera.update(viewer.starting_view)
+            viewer.reset_requested = False
+        self._view_distance = float(np.linalg.norm(np.asarray(camera["pos"]) - camera["look_at"]))
+        if reset_view or not (
+            np.array_equal(before_pos, camera["pos"]) and np.array_equal(before_target, camera["look_at"])
+        ):
+            up = camera["up"] if reset_view else (0, 0, 1)
+            rotation = look_at_rotation(camera["pos"], camera["look_at"], up)
+            sensor.set_position_orientation(
+                position=th.as_tensor(camera["pos"], dtype=th.float32, device=self.sim.device),
+                orientation=mat2quat(th.as_tensor(rotation, dtype=th.float32, device=self.sim.device)),
+            )
+            camera["up"] = rotation[:, 1]
+        frame = self._capture(camera, width, height)
+        now = time.monotonic()
+        fps = 0 if self._last_frame_time is None else 1 / max(now - self._last_frame_time, 1e-6)
+        self._last_frame_time = now
+        self._viewer.draw(frame, fps, self.sim.physics_backend._model)
+
+    def create_camera_resource(self, prim_path, resolution, force_new=False):
+        return SimpleNamespace(prim_path=prim_path, resolution=resolution, history=None)
+
+    def destroy_camera_resource(self, camera_resource):
+        camera_resource.history = None
+
+    def create_annotator(self, raw_modality_name):
+        if raw_modality_name != "rgb":
+            raise NotImplementedError(f"Warp currently supports only RGB camera capture, not {raw_modality_name!r}.")
+        return SimpleNamespace(camera_resource=None)
+
+    def attach_modality(self, annotator, camera_resource):
+        annotator.camera_resource = camera_resource
+
+    def detach_modality(self, annotator, camera_resource):
+        annotator.camera_resource = None
+
+    def get_modality_data(self, annotator, device=None):
+        resource = annotator.camera_resource
+        if resource is None:
+            raise RuntimeError("Camera annotator is not attached.")
+        width, height = resource.resolution
+        camera = self._camera_parameters(resource.prim_path, width, height)
+        if not self.reflection_history:
+            resource.history = None
+        pixels = self._render_pixels(camera, width, height, rgba=True, resource=resource)
+        if device is None or str(device) == "cpu":
+            if pixels is not None:
+                return pixels.numpy()[0]
+            rgba = np.zeros((height, width, 4), dtype=np.uint8)
+            rgba[..., 3] = 255
+            return rgba
+
+        import warp as wp
+
+        if pixels is None:
+            rgba = np.zeros((height, width, 4), dtype=np.uint8)
+            rgba[..., 3] = 255
+            return wp.array(rgba, dtype=wp.uint8, device=device)
+        # PyTorch may consume the observation on a different CUDA stream.
+        wp.synchronize_stream(pixels.device)
+        if pixels.device != wp.get_device(device):
+            pixels = pixels.to(device)
+            wp.synchronize_stream(device)
+        return pixels[0]
+
+    def close(self):
+        self._closed = True
+        if self._viewer is not None:
+            self._viewer.window.close()
+        self._viewer_resource.history = self._viewer_resource.settled_history = None
+        if self._denoiser is not None:
+            self._denoiser.close()
+        self._viewer = self._denoiser = self._renderer = self._model = self._body_q = None
+        self._water_body_q = self._water_surface_revision = None
+        self._marker_colors.clear()

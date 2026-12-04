@@ -25,6 +25,9 @@ class RenderBackend(ABC):
     # Whether a physics backend must push its body poses through update_rendered_poses() for this backend to draw
     # bodies where they are, because it doesn't read the physics backend's state itself
     needs_pose_updates = False
+    # Controls whether Newton imports USD render meshes into its physics
+    # model as visual-only shapes.
+    requires_physics_visual_shapes = False
 
     def __init__(self, sim=None):
         self.sim = sim
@@ -41,7 +44,16 @@ class RenderBackend(ABC):
         Hook called every time `Simulator.play()` transitions from stopped to playing.
         """
 
+    def close(self):
+        """Release standalone windows and rendering resources on clear or shutdown."""
+
+    def enable_viewer_camera_teleoperation(self):
+        """Enable this backend's camera navigation, returning a controller if applicable."""
+
     # ---- Simulator setup hooks ----
+
+    def setup_viewer_camera(self, viewer_width, viewer_height):
+        self.sim._set_viewer_camera(viewer_width=viewer_width, viewer_height=viewer_height)
 
     def apply_renderer_settings(self):
         """

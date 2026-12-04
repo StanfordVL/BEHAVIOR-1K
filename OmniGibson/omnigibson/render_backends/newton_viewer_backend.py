@@ -162,6 +162,7 @@ class NewtonViewerRenderBackend(RenderBackend):
     """
 
     supports_camera_capture = True
+    requires_physics_visual_shapes = True
     # Whether the viewer's FOV is fixed when it is built, so viewers can only be shared between cameras with one FOV
     fov_fixed_at_build = False
 
