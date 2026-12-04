@@ -331,5 +331,10 @@ if __name__ == "__main__":
     parser.add_argument("--output", help="Output video for a headless Warp recording.")
     parser.add_argument("--num-steps", type=int, default=100, help="Number of steps in a headless Warp recording.")
     args = parser.parse_args()
-    main(quickstart=args.quickstart, physics_backend=args.physics_backend, renderer=args.renderer,
-         output=args.output, num_steps=args.num_steps)
+    main(
+        quickstart=args.quickstart,
+        physics_backend=args.physics_backend,
+        renderer=args.renderer,
+        output=args.output,
+        num_steps=args.num_steps,
+    )

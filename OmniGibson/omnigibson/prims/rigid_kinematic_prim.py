@@ -2,6 +2,7 @@ from typing import Literal
 
 import torch as th
 
+import omnigibson as og
 from omnigibson.utils.usd_utils import RigidBodyViewAPI
 
 from .rigid_prim import RigidPrim
@@ -56,6 +57,7 @@ class RigidKinematicPrim(RigidPrim):
         """
         super().set_position_orientation(position=position, orientation=orientation, frame=frame)
 
+        og.sim.physics_backend.sync_kinematic_pose(self.prim_path)
         RigidBodyViewAPI.invalidate_kinematic([self])
 
     # The following methods implement the same interface as RigidDynamicPrim, but as no-op

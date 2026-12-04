@@ -3,7 +3,7 @@ Utilities for recording an OmniGibson environment through one of Newton's own st
 (``ViewerRTX`` or ``ViewerGL``) instead of Omniverse Kit's renderer.
 
 This path only makes sense when ``gm.PHYSICS_BACKEND == "newton"`` and ``gm.RENDER_BACKEND ==
-"none"`` (Newton physics does not support Kit rendering). Callers must set those two ``gm`` flags --
+"none"``. Callers must set those two ``gm`` flags --
 and, for the GL viewer, ``pyglet.options["headless"] = True`` -- *before* importing ``omnigibson`` at
 all.
 
@@ -141,6 +141,7 @@ def _pick_camera_pose(env, robot):
 # UsdLux light prim types worth copying into the RTX viewer's stage (see build_viewer). Every one of
 # these is a real emitter OVRTX renders; MeshLight/GeometryLight variants don't appear in these assets.
 _USD_LIGHT_TYPES = ("SphereLight", "RectLight", "DiskLight", "DistantLight", "DomeLight", "CylinderLight")
+_RTX_WATER_MATERIAL_PATH = "/root/_OGWaterMaterial"
 
 
 def _copy_scene_lights_into_rtx_viewer(viewer):
@@ -217,6 +218,18 @@ def build_viewer(renderer, model, cam_pos, look_at, width=640, height=480, headl
         # the OVRTX renderer process (see git history) -- staying on the "default" environment
         # avoids ever touching those prims in the first place.
         viewer = newton.viewer.ViewerRTX(width=width, height=height, headless=headless)
+        add_render_product = viewer._add_camera_lights_and_render_product
+
+        def add_render_product_with_water_depth():
+            from pxr import Sdf
+
+            add_render_product()
+            if viewer.stage.GetPrimAtPath(_RTX_WATER_MATERIAL_PATH):
+                render_product = viewer.stage.GetPrimAtPath(viewer._render_product_path)
+                for setting, depth in (("maxBounces", 16), ("maxSpecularAndTransmissionBounces", 12)):
+                    render_product.CreateAttribute(f"omni:rtx:rtpt:{setting}", Sdf.ValueTypeNames.Int).Set(depth)
+
+        viewer._add_camera_lights_and_render_product = add_render_product_with_water_depth
         # ViewerRTX is a real ray tracer: its own default lighting is only a dome (sky) + distant
         # (sun) rig, which an enclosed interior scene (walls + ceilings, e.g. any
         # InteractiveTraversableScene) physically blocks -- confirmed empirically that a full Rs_int
@@ -242,42 +255,55 @@ def build_viewer(renderer, model, cam_pos, look_at, width=640, height=480, headl
     return viewer
 
 
-def log_fluid_surfaces(viewer, backend):
+def _bind_rtx_water(viewer, mesh_name):
+    from pxr import Sdf, UsdShade
+
+    mesh = viewer.stage.GetPrimAtPath(viewer._get_path(viewer._qualify(mesh_name)))
+    material = UsdShade.Material.Define(viewer.stage, _RTX_WATER_MATERIAL_PATH)
+    shader = UsdShade.Shader.Define(viewer.stage, material.GetPath().AppendChild("Shader"))
+    shader.SetSourceAsset(Sdf.AssetPath("OmniGlass.mdl"), "mdl")
+    shader.SetSourceAssetSubIdentifier("OmniGlass", "mdl")
+    shader.CreateInput("glass_ior", Sdf.ValueTypeNames.Float).Set(1.333)
+    material.CreateSurfaceOutput("mdl").ConnectToSource(shader.ConnectableAPI(), "out")
+    UsdShade.MaterialBindingAPI.Apply(mesh).Bind(material)
+
+
+def log_fluid_surfaces(viewer, backend, meshes=None):
     """Draw each fluid system as its reconstructed surface instead of as particles. Call after ``viewer.log_state()``.
 
     MPM particles are ~2 cm beads at the default radius, so log_state()'s particle spheres read as a pile of marbles.
     """
-    meshes = backend.get_fluid_surface_meshes()
-    viewer.show_particles = not meshes
+    from newton.viewer import ViewerRTX
+
+    if meshes is None:
+        meshes = backend.get_fluid_surface_meshes()
+    viewer.show_particles = not meshes or any(mesh is None for mesh in meshes.values())
     # Last mesh logged per system, re-logged hidden when its surface goes away: the GL viewer can't take an empty mesh
     logged = getattr(viewer, "_og_fluid_surfaces", {})
-    for system_name, last_mesh in logged.items():
-        if meshes.get(system_name) is None:
-            viewer.log_mesh(f"/fluid/{system_name}", *last_mesh, hidden=True, dynamic=True)
-    for system_name, mesh in meshes.items():
+    for instancer_path, last_mesh in logged.items():
+        if meshes.get(instancer_path) is None:
+            viewer.log_mesh(f"/fluid{instancer_path}", *last_mesh, hidden=True, dynamic=True)
+    for instancer_path, mesh in meshes.items():
         if mesh is None:
             continue
-        color, opacity = _fluid_look(system_name)
-        viewer.log_mesh(
-            f"/fluid/{system_name}",
-            *mesh,
-            dynamic=True,
-            color=color,
-            roughness=0.15,
-            metallic=0.0,
-            opacity=opacity,
-        )
-        logged[system_name] = mesh
+        mesh_name = f"/fluid{instancer_path}"
+        system = backend.get_fluid_system(instancer_path)
+        if system.name == "water" and isinstance(viewer, ViewerRTX):
+            viewer.log_mesh(mesh_name, *mesh, dynamic=True)
+            # Standalone OVRTX loads materials from its USD stage at the first end_frame().
+            if instancer_path not in logged and viewer._phase == viewer._PHASE_BUILD:
+                _bind_rtx_water(viewer, mesh_name)
+        else:
+            color, opacity = _fluid_look(system)
+            viewer.log_mesh(mesh_name, *mesh, dynamic=True, color=color, roughness=0.15, metallic=0.0, opacity=opacity)
+        logged[instancer_path] = mesh
     viewer._og_fluid_surfaces = logged
 
 
-def _fluid_look(system_name):
+def _fluid_look(system):
     """The fluid system's (color, opacity), or a translucent water blue if its material preset is unknown."""
-    for scene in og.sim.scenes:
-        if scene.is_system_active(system_name):
-            system = scene.get_system(system_name, force_init=False)
-            if getattr(system, "render_opacity", None) is not None:
-                return tuple(float(c) for c in system.color), system.render_opacity
+    if getattr(system, "render_opacity", None) is not None:
+        return tuple(float(c) for c in system.color), system.render_opacity
     return (0.12, 0.42, 0.8), 0.6
 
 

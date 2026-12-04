@@ -5,8 +5,8 @@ including ones without RT cores or graphics TPCs (A100/H100).
 
 Geometry: three BVHs -- static triangles (built once), dynamic rigid-body triangles (re-posed from
 ``body_q`` and refit every frame), and the water surface (rebuilt per frame). Lights: UsdLux rect area
-lights plus a constant dome. Materials: BEHAVIOR's baked VRay maps (diffuse, glossiness, metalness, normal,
-reflection), glass/water dielectrics, UsdPreviewSurface metals.
+lights plus a dome (constant or latitude-longitude texture). Materials: BEHAVIOR's baked VRay maps (diffuse, glossiness,
+metalness, normal, reflection), glass/water dielectrics, UsdPreviewSurface metals.
 
 Quality tiers (``preset``), all sharing one megakernel:
 
@@ -21,6 +21,7 @@ Quality tiers (``preset``), all sharing one megakernel:
 
 import math
 import time
+from functools import cache
 
 import numpy as np
 import warp as wp
@@ -29,16 +30,26 @@ import warp as wp
 wp.set_module_options({"fast_math": True})
 
 PI = wp.constant(math.pi)
+# Keep a finite-width lobe at zero authored roughness without widening polished reflections.
+MIN_GGX_ALPHA = wp.constant(0.00075)
 GEOM_STATIC = wp.constant(0)
 GEOM_DYNAMIC = wp.constant(1)
 GEOM_WATER = wp.constant(2)
+WATER_HISTORY_ID = wp.constant(-2)
 MAX_LIGHTS = 64
 LIGHT_RECT = wp.constant(0)
 LIGHT_DISK = wp.constant(1)
 LIGHT_SPHERE = wp.constant(2)
+PREVIEW_METALLIC = wp.constant(1)
+PREVIEW_SPECULAR = wp.constant(2)
+PREVIEW_SPECULAR_RAW = wp.constant(3)
 # Measured on Rs_int (RTX 5090): the megakernel is register-bound, so small blocks keep more SMs busy (-11% vs
 # 256), and 2-triangle BVH leaves trace ~7% faster than the default 4.
 RENDER_BLOCK_DIM = 64
+# Keep nearby rays in the same 32-thread CUDA warp to improve traversal locality.
+RENDER_TILE_WIDTH = wp.constant(4)
+RENDER_TILE_HEIGHT = wp.constant(8)
+RENDER_TILE_PIXELS = wp.constant(RENDER_TILE_WIDTH * RENDER_TILE_HEIGHT)
 RENDER_MAX_REGISTERS = 80
 BVH_LEAF_SIZE = 2
 
@@ -51,6 +62,7 @@ BVH_LEAF_SIZE = 2
 @wp.struct
 class Geometry:
     mesh: wp.array(dtype=wp.uint64)  # [static, dynamic, water], 0 = absent
+    shadow_roots: wp.array(dtype=wp.int32)  # two roots per grouped mesh: opaque, then transmissive
     # per-corner attributes, one array per BVH (corner index = 3 * face + k)
     s_nrm: wp.array(dtype=wp.vec3)
     s_uv: wp.array(dtype=wp.vec2)
@@ -59,16 +71,26 @@ class Geometry:
     d_nrm: wp.array(dtype=wp.vec3)
     d_uv: wp.array(dtype=wp.vec2)
     d_mat: wp.array(dtype=wp.int32)
+    d_body: wp.array(dtype=wp.int32)
     d_pts: wp.array(dtype=wp.vec3)
     w_pts: wp.array(dtype=wp.vec3)
     w_idx: wp.array(dtype=wp.int32)
     w_nrm: wp.array(dtype=wp.vec3)
     water_mat: wp.int32
+    s_medium: wp.array(dtype=wp.int32)
+    d_medium: wp.array(dtype=wp.int32)
+    medium_ior: wp.array(dtype=wp.float32)
 
 
 @wp.struct
 class Materials:
+    has_emission: wp.bool
+    has_scalar_roughness: wp.bool
+    emission: wp.array(dtype=wp.vec3)
     base: wp.array(dtype=wp.vec3)
+    albedo_add: wp.array(dtype=wp.float32)
+    vray_bitmap: wp.array(dtype=wp.bool)
+    preview_workflow: wp.array(dtype=wp.int32)
     rough: wp.array(dtype=wp.float32)
     metal: wp.array(dtype=wp.float32)
     spec: wp.array(dtype=wp.float32)  # VRay reflection intensity I (luminance of the reflection colour)
@@ -76,14 +98,28 @@ class Materials:
     r0: wp.array(dtype=wp.float32)  # normal-incidence reflectivity of the coat, ((1 - ior) / (1 + ior))^2
     trans: wp.array(dtype=wp.float32)
     ior: wp.array(dtype=wp.float32)
+    parallel_pane: wp.array(dtype=wp.bool)
+    thin_walled: wp.array(dtype=wp.bool)
     tex_diffuse: wp.array(dtype=wp.int32)
     tex_gloss: wp.array(dtype=wp.int32)
     tex_metal: wp.array(dtype=wp.int32)
     tex_normal: wp.array(dtype=wp.int32)
+    tex_transmission: wp.array(dtype=wp.int32)
+    tex_roughness: wp.array(dtype=wp.int32)
+    roughness_texture_influence: wp.array(dtype=wp.float32)
+    metallic_texture_influence: wp.array(dtype=wp.float32)
+    scalar_map_channels: wp.array(dtype=wp.vec2i)
+    scalar_map_srgb: wp.array(dtype=wp.vec2i)
+    height_bump: wp.array(dtype=wp.bool)
+    normal_map_scale: wp.array(dtype=wp.vec2)
+    normal_map_srgb: wp.array(dtype=wp.int32)
+    adapt_mapped_normal: wp.array(dtype=wp.bool)
+    outer_coat_ior: wp.array(dtype=wp.float32)
     tex_refl: wp.array(dtype=wp.int32)
     tex_r0: wp.array(dtype=wp.int32)
-    # texture pool: packed RGBA8 texels
+    # Negative texture offsets address the separate gray/alpha pool.
     texels: wp.array(dtype=wp.uint32)
+    gloss_texels: wp.array(dtype=wp.uint16)
     tex_offset: wp.array(dtype=wp.int32)
     tex_w: wp.array(dtype=wp.int32)
     tex_h: wp.array(dtype=wp.int32)
@@ -100,10 +136,22 @@ class LightSet:
     normal: wp.array(dtype=wp.vec3)  # emission direction (rect, disk; one-sided)
     radius: wp.array(dtype=wp.float32)  # disk, sphere
     radiance: wp.array(dtype=wp.vec3)
+    lobe_scale: wp.array(dtype=wp.vec2)
+    has_lobe_control: wp.bool
+    cone: wp.array(dtype=wp.vec4)
+    has_cones: wp.bool
     area: wp.array(dtype=wp.float32)  # sampled area: rect, disk, and a sphere's facing disk (pi r^2)
     power: wp.array(dtype=wp.float32)  # luminance x area, for light selection
     dome: wp.vec3
+    dome_texture: wp.int32
+    dome_from_world: wp.mat33
     ambient: wp.vec3  # constant ambient radiance for the 'direct' preset
+    proposal_probability: wp.array(dtype=wp.float32)
+    proposal_alias: wp.array(dtype=wp.int32)
+    proposal_pdf: wp.array(dtype=wp.float32)
+    proposal_origin: wp.vec3
+    proposal_cell: wp.float32
+    proposal_shape: wp.vec3i
 
 
 @wp.struct
@@ -120,7 +168,19 @@ class ProbeGrid:
 
 @wp.struct
 class Settings:
+    clear_surface_guides: wp.bool
+    water_receiver_guides: wp.bool
+    split_primary_water: wp.bool
+    max_opaque_bounces: wp.int32
     spp: wp.int32
+    early_roulette: wp.int32
+    polished_light_hits: wp.int32
+    ambient_fill: wp.float32
+    marker_material: wp.array(dtype=wp.bool)
+    third_bounce_survival: wp.float32
+    optical_bounce_survival: wp.float32
+    reflection_history: wp.int32
+    moved_bodies: wp.array(dtype=wp.bool)
     max_depth: wp.int32
     soft_shadows: wp.int32  # 0: light centre, 1: stochastic point on the light, n>=2: n x n fixed grid
     indirect: wp.int32  # 0: constant ambient, 1: probe grid, 2: path traced
@@ -129,6 +189,8 @@ class Settings:
     exposure: wp.float32
     lights_visible: wp.int32
     clamp: wp.float32  # per-sample luminance clamp (fireflies)
+    indirect_water_limit: wp.float32
+    nested_media: wp.bool
     light_samples: wp.int32  # 0: every light at every vertex; k >= 1: k power-weighted light picks
     light_samples_bounce: wp.int32  # the same after the first diffuse/glossy vertex (indirect light)
 
@@ -148,6 +210,7 @@ class Surface:
     ng: wp.vec3  # geometric normal, facing the incoming ray
     n: wp.vec3  # shading normal, facing the incoming ray
     front: wp.int32  # 1 if the ray hit the outward side
+    preview_workflow: wp.int32
     albedo: wp.vec3
     rough: wp.float32
     metal: wp.float32
@@ -156,6 +219,12 @@ class Surface:
     r0: wp.float32
     trans: wp.float32
     ior: wp.float32
+    coat_ior: wp.float32
+    outer_coat: wp.float32
+    delta_direct: wp.int32
+    trace_refraction: wp.bool
+    focus_rectangle_light: wp.bool
+    diffuse_normalization: float
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -175,26 +244,113 @@ def unpack_rgba(c: wp.uint32, mat: Materials, srgb: wp.int32) -> wp.vec4:
 
 
 @wp.func
-def sample_tex(mat: Materials, tex: wp.int32, uv: wp.vec2, srgb: wp.int32) -> wp.vec4:
-    """Bilinear, repeat-wrapped lookup in the packed texture pool (V flipped: USD st origin is bottom-left)."""
+def texture_coordinates(mat: Materials, tex: wp.int32, uv: wp.vec2):
     w = mat.tex_w[tex]
     h = mat.tex_h[tex]
-    off = mat.tex_offset[tex]
     x = (uv[0] - wp.floor(uv[0])) * wp.float32(w) - 0.5
     y = (1.0 - (uv[1] - wp.floor(uv[1]))) * wp.float32(h) - 0.5
     x0f = wp.floor(x)
     y0f = wp.floor(y)
     fx = x - x0f
     fy = y - y0f
-    x0 = (wp.int32(x0f) % w + w) % w
-    y0 = (wp.int32(y0f) % h + h) % h
-    x1 = (x0 + 1) % w
-    y1 = (y0 + 1) % h
-    c00 = unpack_rgba(mat.texels[off + y0 * w + x0], mat, srgb)
-    c10 = unpack_rgba(mat.texels[off + y0 * w + x1], mat, srgb)
-    c01 = unpack_rgba(mat.texels[off + y1 * w + x0], mat, srgb)
-    c11 = unpack_rgba(mat.texels[off + y1 * w + x1], mat, srgb)
+    x0 = wp.int32(x0f)
+    y0 = wp.int32(y0f)
+    x0 = wp.where(x0 < 0, x0 + w, x0)
+    y0 = wp.where(y0 < 0, y0 + h, y0)
+    x1 = wp.where(x0 + 1 == w, 0, x0 + 1)
+    y1 = wp.where(y0 + 1 == h, 0, y0 + 1)
+    return y0 * w + x0, y0 * w + x1, y1 * w + x0, y1 * w + x1, fx, fy
+
+
+@wp.func
+def sample_tex(mat: Materials, tex: wp.int32, uv: wp.vec2, srgb: wp.int32) -> wp.vec4:
+    """Bilinear, repeat-wrapped lookup (V flipped for USD bottom-left coordinates)."""
+    t00, t10, t01, t11, fx, fy = texture_coordinates(mat, tex, uv)
+    off = mat.tex_offset[tex]
+    c00 = unpack_rgba(mat.texels[off + t00], mat, srgb)
+    c10 = unpack_rgba(mat.texels[off + t10], mat, srgb)
+    c01 = unpack_rgba(mat.texels[off + t01], mat, srgb)
+    c11 = unpack_rgba(mat.texels[off + t11], mat, srgb)
     return (c00 * (1.0 - fx) + c10 * fx) * (1.0 - fy) + (c01 * (1.0 - fx) + c11 * fx) * fy
+
+
+@wp.func
+def gloss_texel(mat: Materials, address: wp.int32) -> wp.vec2:
+    texel = wp.uint32(mat.gloss_texels[address])
+    gray = wp.int32(texel & wp.uint32(255))
+    alpha = wp.int32(texel >> wp.uint32(8))
+    return wp.vec2(mat.srgb_lut[gray], wp.float32(alpha) / 255.0)
+
+
+@wp.func
+def sample_gloss(mat: Materials, tex: wp.int32, uv: wp.vec2) -> wp.vec4:
+    off = mat.tex_offset[tex]
+    if off >= 0:
+        return sample_tex(mat, tex, uv, 1)
+    t00, t10, t01, t11, fx, fy = texture_coordinates(mat, tex, uv)
+    off = -off - 1
+    c00 = gloss_texel(mat, off + t00)
+    c10 = gloss_texel(mat, off + t10)
+    c01 = gloss_texel(mat, off + t01)
+    c11 = gloss_texel(mat, off + t11)
+    gray_alpha = (c00 * (1.0 - fx) + c10 * fx) * (1.0 - fy) + (c01 * (1.0 - fx) + c11 * fx) * fy
+    return wp.vec4(gray_alpha[0], gray_alpha[0], gray_alpha[0], gray_alpha[1])
+
+
+@wp.func
+def bump_texel_height(mats: Materials, address: wp.int32) -> wp.float32:
+    rgba = mats.texels[address]
+    r = mats.srgb_lut[wp.int32(rgba & wp.uint32(255))]
+    g = mats.srgb_lut[wp.int32((rgba >> wp.uint32(8)) & wp.uint32(255))]
+    b = mats.srgb_lut[wp.int32((rgba >> wp.uint32(16)) & wp.uint32(255))]
+    return (r + g + b) / 3.0
+
+
+@wp.func
+def bump_height_gradient(mats: Materials, tex: wp.int32, uv: wp.vec2) -> wp.vec2:
+    """Reuse the four central texels shared by the U and V height differences."""
+    w, h = mats.tex_w[tex], mats.tex_h[tex]
+    off = mats.tex_offset[tex]
+    x = (uv[0] - wp.floor(uv[0])) * wp.float32(w)
+    y = (uv[1] - wp.floor(uv[1])) * wp.float32(h)
+    x0, y0 = int(x), int(y)
+    u, v = x - wp.float32(x0), y - wp.float32(y0)
+    x0 = wp.where(x0 == w, 0, x0)
+    y0 = wp.where(y0 == h, 0, y0)
+    u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+    v = v * v * v * (v * (v * 6.0 - 15.0) + 10.0)
+    xm = wp.where(x0 > 0, x0 - 1, w - 1)
+    x1 = wp.where(x0 + 1 == w, 0, x0 + 1)
+    x2 = wp.where(x1 + 1 == w, 0, x1 + 1)
+    ym = wp.where(y0 > 0, y0 - 1, h - 1)
+    y1 = wp.where(y0 + 1 == h, 0, y0 + 1)
+    y2 = wp.where(y1 + 1 == h, 0, y1 + 1)
+    row_m = off + (h - 1 - ym) * w
+    row_0 = off + (h - 1 - y0) * w
+    row_1 = off + (h - 1 - y1) * w
+    row_2 = off + (h - 1 - y2) * w
+    middle_00 = bump_texel_height(mats, row_0 + x0)
+    middle_10 = bump_texel_height(mats, row_0 + x1)
+    middle_01 = bump_texel_height(mats, row_1 + x0)
+    middle_11 = bump_texel_height(mats, row_1 + x1)
+    dx0 = wp.lerp(middle_10 - bump_texel_height(mats, row_0 + xm), bump_texel_height(mats, row_0 + x2) - middle_00, u)
+    dx1 = wp.lerp(middle_11 - bump_texel_height(mats, row_1 + xm), bump_texel_height(mats, row_1 + x2) - middle_01, u)
+    dy0 = wp.lerp(middle_01 - bump_texel_height(mats, row_m + x0), middle_11 - bump_texel_height(mats, row_m + x1), u)
+    dy1 = wp.lerp(bump_texel_height(mats, row_2 + x0) - middle_00, bump_texel_height(mats, row_2 + x1) - middle_10, u)
+    return wp.vec2(wp.lerp(dx0, dx1, v), wp.lerp(dy0, dy1, v))
+
+
+@wp.func
+def sample_dome(lights: LightSet, mats: Materials, direction: wp.vec3) -> wp.vec3:
+    if lights.dome_texture < 0:
+        return lights.dome
+    local = lights.dome_from_world * direction
+    u = 0.5 - wp.atan2(local[0], local[2]) * (0.5 / wp.pi)
+    v = 0.5 + wp.asin(wp.clamp(local[1], -1.0, 1.0)) / wp.pi
+    # Longitude wraps, but the two latitude poles must not blend into each other.
+    half_texel = 0.5 / wp.float32(mats.tex_h[lights.dome_texture])
+    color = sample_tex(mats, lights.dome_texture, wp.vec2(u, wp.clamp(v, half_texel, 1.0 - half_texel)), 1)
+    return wp.cw_mul(lights.dome, wp.vec3(color[0], color[1], color[2]))
 
 
 @wp.func
@@ -233,16 +389,35 @@ def cosine_dir(n: wp.vec3, r1: wp.float32, r2: wp.float32) -> wp.vec3:
 @wp.func
 def ggx_sample_h(n: wp.vec3, alpha: wp.float32, r1: wp.float32, r2: wp.float32) -> wp.vec3:
     phi = 2.0 * PI * r1
-    cos_t = wp.sqrt((1.0 - r2) / (1.0 + (alpha * alpha - 1.0) * r2))
-    sin_t = wp.sqrt(wp.max(0.0, 1.0 - cos_t * cos_t))
+    complement = 1.0 - r2
+    tangent_squared = alpha * alpha * r2
+    denom = complement + tangent_squared
+    cos_t = wp.sqrt(complement / denom)
+    # Computing the sine from the cosine loses precision for narrow lobes.
+    sin_t = wp.sqrt(tangent_squared / denom)
     return wp.normalize(onb_u(n) * (wp.cos(phi) * sin_t) + onb_v(n) * (wp.sin(phi) * sin_t) + n * cos_t)
+
+
+@wp.func
+def visible_ggx_half(n: wp.vec3, wo: wp.vec3, alpha: float, r1: float, r2: float) -> wp.vec3:
+    # Sample the spherical cap of the stretched view vector (Dupuy and Benyoub, 2023).
+    u = onb_u(n)
+    v = onb_v(n)
+    view = wp.normalize(wp.vec3(alpha * wp.dot(wo, u), alpha * wp.dot(wo, v), wp.dot(wo, n)))
+    z = 1.0 - (1.0 + view[2]) * r2
+    radius = wp.sqrt(wp.max(0.0, 1.0 - z * z))
+    phi = 2.0 * PI * r1
+    half = wp.vec3(radius * wp.cos(phi), radius * wp.sin(phi), z) + view
+    return wp.normalize(alpha * half[0] * u + alpha * half[1] * v + wp.max(0.0, half[2]) * n)
 
 
 @wp.func
 def ggx_d(ndh: wp.float32, alpha: wp.float32) -> wp.float32:
     a2 = alpha * alpha
-    d = ndh * ndh * (a2 - 1.0) + 1.0
-    return a2 / (PI * d * d + 1.0e-7)
+    cosine_squared = wp.min(ndh * ndh, 1.0)
+    # Keep the sharp lobe's peak consistent with the half-vector sampler.
+    d = (1.0 - cosine_squared) + a2 * cosine_squared
+    return a2 / (PI * d * d)
 
 
 @wp.func
@@ -279,28 +454,99 @@ def coat_weight(s: Surface, cos_t: wp.float32) -> wp.float32:
 @wp.func
 def glossy_reflectance(s: Surface, cos_t: wp.float32) -> wp.vec3:
     """Albedo of the two GGX lobes: the tinted reflection coat plus the metallic base (tinted by diffuse)."""
+    if s.preview_workflow >= PREVIEW_SPECULAR:
+        return fresnel_schlick(s.tint, cos_t)
     w = coat_weight(s, cos_t)
+    if s.preview_workflow == PREVIEW_METALLIC:
+        # Preview Surface interpolates dielectric Fresnel with the metal's constant albedo reflectance.
+        return s.albedo * s.metal + wp.vec3(w * (1.0 - s.metal))
     return s.tint * w + s.albedo * ((1.0 - w) * s.metal)
 
 
 @wp.func
 def diffuse_reflectance(s: Surface, cos_t: wp.float32) -> wp.vec3:
+    if s.preview_workflow >= PREVIEW_SPECULAR:
+        return wp.cw_mul(s.albedo, wp.vec3(1.0) - fresnel_schlick(s.tint, cos_t)) * (1.0 - s.trans)
     w = coat_weight(s, cos_t)
     return s.albedo * ((1.0 - w) * (1.0 - s.metal) * (1.0 - s.trans))
 
 
 @wp.func
-def eval_brdf_cos(s: Surface, wo: wp.vec3, wi: wp.vec3) -> wp.vec3:
-    """VRayMtl-style BRDF times cos(theta_i): coat(GGX, tint) over mix(diffuse, metallic GGX)."""
+def keep_reflection_above_surface(n: wp.vec3, ng: wp.vec3, wo: wp.vec3) -> wp.vec3:
+    n_view = wp.dot(n, wo)
+    n_geom = wp.dot(n, ng)
+    target = wp.dot(wo, ng) + 0.01
+    c = 2.0 * n_view * n_geom - target
+    if c >= 0.0:
+        return n
+    # Move along the gradient of the reflected direction's height, then solve
+    # the quadratic for the step that puts the reflection above the surface.
+    slope = ng * n_view + wo * n_geom
+    a = 2.0 * wp.dot(slope, wo) * wp.dot(slope, ng) - target * wp.dot(slope, slope)
+    b = 2.0 * (wp.dot(slope, wo) * n_geom + wp.dot(slope, ng) * n_view - target * wp.dot(slope, n))
+    discriminant = b * b - 4.0 * a * c
+    if discriminant >= 0.0:
+        denominator = b + wp.sqrt(discriminant)
+        if denominator > 1.0e-8:
+            return wp.normalize(n + slope * (-2.0 * c / denominator))
+    return wp.normalize(wo + ng)
+
+
+@wp.func
+def clipped_cosine_sample(n: wp.vec3, ng: wp.vec3, r1: float, r2: float) -> wp.vec3:
+    # Cosine-weighted directions project uniformly onto a disk around n.
+    # The geometry horizon cuts one half into an ellipse with minor radius cos(tilt).
+    alignment = wp.clamp(wp.dot(n, ng), 0.0, 1.0)
+    wide_probability = 1.0 / (1.0 + alignment)
+    radius = wp.sqrt(r2)
+    axis = wp.normalize(wp.cross(ng, n))
+    toward_below = wp.cross(axis, n)
+    angle = float(0.0)
+    side_scale = float(-1.0)
+    if r1 < wide_probability:
+        angle = PI * r1 / wide_probability
+    else:
+        angle = PI * (r1 - wide_probability) / (1.0 - wide_probability)
+        side_scale = alignment
+    x = radius * wp.cos(angle)
+    y = radius * wp.sin(angle) * side_scale
+    z = wp.sqrt(wp.max(0.0, 1.0 - x * x - y * y))
+    return axis * x + toward_below * y + n * z
+
+
+@wp.func
+def eval_brdf_cos(
+    s: Surface,
+    wo: wp.vec3,
+    wi: wp.vec3,
+    omit_sharp: wp.int32,
+    diffuse_scale: wp.float32 = 1.0,
+    specular_scale: wp.float32 = 1.0,
+) -> wp.vec3:
+    """Evaluate the tinted base and the optional broad dielectric coat, times cos(theta_i)."""
     ndl = wp.dot(s.n, wi)
     ndv = wp.dot(s.n, wo)
     if ndl <= 0.0 or ndv <= 0.0 or wp.dot(s.ng, wi) <= 0.0:
         return wp.vec3(0.0)
+    sharp = wp.vec3(0.0)
     h = wp.normalize(wi + wo)
-    ndh = wp.max(wp.dot(s.n, h), 0.0)
-    alpha = wp.max(s.rough * s.rough, 0.002)
-    dg = ggx_d(ndh, alpha) * smith_g1(ndl, alpha) * smith_g1(ndv, alpha) / (4.0 * ndl * ndv + 1.0e-6)
-    return (glossy_reflectance(s, ndv) * dg + diffuse_reflectance(s, ndv) / PI) * ndl
+    vdh = wp.clamp(wp.dot(wo, h), 0.0, 1.0)
+    if omit_sharp == 0:
+        ndh = wp.max(wp.dot(s.n, h), 0.0)
+        alpha = wp.max(s.rough * s.rough, MIN_GGX_ALPHA)
+        dg = ggx_d(ndh, alpha) * smith_g1(ndl, alpha) * smith_g1(ndv, alpha) / (4.0 * ndl * ndv + 1.0e-6)
+        sharp = glossy_reflectance(s, ndv) * (dg * specular_scale)
+    diffuse = diffuse_reflectance(s, ndv) * diffuse_scale / PI
+    if s.diffuse_normalization > 1.0:
+        diffuse *= s.diffuse_normalization
+    base = (sharp + diffuse) * ndl
+    if s.outer_coat > 0.0:
+        # MDL weights the glossy coat by the half vector and attenuates the base
+        # using the larger of the incident and outgoing Fresnel reflectances.
+        coat = (ndl / PI) / ((1.0 + ndl) * (1.0 + ndv))
+        base_attenuation = 1.0 - wp.max(s.outer_coat, fresnel_dielectric(ndl, s.coat_ior))
+        return base * base_attenuation + wp.vec3(coat * fresnel_dielectric(vdh, s.coat_ior) * specular_scale)
+    return base
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -327,6 +573,49 @@ def trace(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
 
 
 @wp.func
+def trace_static_mesh(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
+    hit = Hit()
+    hit.t = tmax
+    hit.geom = -1
+    q = wp.mesh_query_ray(geo.mesh[GEOM_STATIC], o, d, tmax)
+    if q.result and q.t < tmax:
+        hit.t = q.t
+        hit.geom = GEOM_STATIC
+        hit.face = q.face
+        hit.u = q.u
+        hit.v = q.v
+    return hit
+
+
+@wp.func
+def trace_dynamic_mesh(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
+    hit = Hit()
+    hit.t = tmax
+    hit.geom = -1
+    q = wp.mesh_query_ray(geo.mesh[GEOM_DYNAMIC], o, d, tmax)
+    if q.result and q.t < tmax:
+        hit.t = q.t
+        hit.geom = GEOM_DYNAMIC
+        hit.face = q.face
+        hit.u = q.u
+        hit.v = q.v
+    return hit
+
+
+@wp.func
+def trace_dynamic_and_water(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
+    hit = trace_dynamic_mesh(geo, o, d, tmax)
+    q = wp.mesh_query_ray(geo.mesh[GEOM_WATER], o, d, hit.t)
+    if q.result and q.t < hit.t:
+        hit.t = q.t
+        hit.geom = GEOM_WATER
+        hit.face = q.face
+        hit.u = q.u
+        hit.v = q.v
+    return hit
+
+
+@wp.func
 def corner_pts(geo: Geometry, geom: wp.int32, face: wp.int32, k: wp.int32) -> wp.vec3:
     if geom == GEOM_STATIC:
         return geo.s_pts[3 * face + k]
@@ -347,6 +636,19 @@ def material_of(geo: Geometry, hit: Hit) -> wp.int32:
 @wp.func
 def transmittance_of(geo: Geometry, mats: Materials, hit: Hit) -> wp.float32:
     return mats.trans[material_of(geo, hit)]
+
+
+@wp.func
+def sample_transmission_texture(mats: Materials, texture: wp.int32, uv: wp.vec2) -> wp.vec3:
+    color = sample_tex(mats, texture, uv, 1)
+    return wp.vec3(color[0], color[1], color[2])
+
+
+@wp.func
+def sample_glass_roughness(mats: Materials, m: wp.int32, texture: wp.int32, uv: wp.vec2) -> wp.float32:
+    color = sample_tex(mats, texture, uv, 1)
+    map_roughness = wp.max(color[0], wp.max(color[1], color[2]))
+    return wp.lerp(mats.rough[m], map_roughness, mats.roughness_texture_influence[m])
 
 
 @wp.func
@@ -395,32 +697,66 @@ def shade_surface(geo: Geometry, mats: Materials, hit: Hit, o: wp.vec3, d: wp.ve
 
     s.front = wp.where(wp.dot(ng, d) < 0.0, 1, 0)
     albedo = mats.base[m]
+    vray_bitmap = mats.vray_bitmap[m]
     rough = mats.rough[m]
     metal = mats.metal[m]
     spec = mats.spec[m]
     td = mats.tex_diffuse[m]
     if td >= 0:
         tc = sample_tex(mats, td, uv, 1)
-        albedo = wp.cw_mul(albedo, wp.vec3(tc[0], tc[1], tc[2]))
+        diffuse = wp.vec3(tc[0], tc[1], tc[2])
+        if vray_bitmap:
+            # VRayBitmap offsets linear RGB before multiplying by the sampled alpha.
+            diffuse = wp.max(diffuse + wp.vec3(mats.albedo_add[m]), wp.vec3(0.0)) * tc[3]
+        albedo = wp.cw_mul(albedo, diffuse)
+    if mats.trans[m] > 0.5:
+        tt = mats.tex_transmission[m]
+        if tt >= 0:
+            albedo = sample_transmission_texture(mats, tt, uv)
+        rough_map = mats.tex_roughness[m]
+        if rough_map >= 0:
+            rough = sample_glass_roughness(mats, m, rough_map, uv)
+    elif mats.has_scalar_roughness:
+        rough_map = mats.tex_roughness[m]
+        if rough_map >= 0:
+            channel = mats.scalar_map_channels[m][0]
+            if channel >= 0:
+                value = sample_tex(mats, rough_map, uv, mats.scalar_map_srgb[m][0])[channel]
+                rough = wp.lerp(rough, value, mats.roughness_texture_influence[m])
     tg = mats.tex_gloss[m]
     if tg >= 0:
-        rough = 1.0 - sample_tex(mats, tg, uv, 1)[0]
+        tc_gloss = sample_gloss(mats, tg, uv)
+        gloss = tc_gloss[0]
+        if vray_bitmap:
+            gloss = (tc_gloss[0] + tc_gloss[1] + tc_gloss[2]) * tc_gloss[3] / 3.0
+        rough = 1.0 - gloss
     tm = mats.tex_metal[m]
     if tm >= 0:
-        metal = sample_tex(mats, tm, uv, 1)[0]
+        if vray_bitmap:
+            tc_metal = sample_tex(mats, tm, uv, 1)
+            metal = (tc_metal[0] + tc_metal[1] + tc_metal[2]) * tc_metal[3] / 3.0
+        else:
+            channel = mats.scalar_map_channels[m][1]
+            if channel >= 0:
+                value = sample_tex(mats, tm, uv, mats.scalar_map_srgb[m][1])[channel]
+                metal = wp.lerp(metal, value, mats.metallic_texture_influence[m])
+            else:
+                metal = sample_tex(mats, tm, uv, 1)[0]
     tint = mats.tint[m]
+    s.preview_workflow = mats.preview_workflow[m]
     tr = mats.tex_refl[m]
     if tr >= 0:
-        rc = sample_tex(mats, tr, uv, 1)
+        rc = sample_tex(mats, tr, uv, wp.int32(s.preview_workflow != PREVIEW_SPECULAR_RAW))
         rcol = wp.vec3(rc[0], rc[1], rc[2])
+        if vray_bitmap:
+            rcol *= rc[3]
+        # VRayMtl uses the luminance for its layer weight and the RGB for the lobe tint.
         spec = luminance(rcol)
-        tint = rcol / wp.max(spec, 1.0e-4)
+        tint = rcol
     r0 = mats.r0[m]
     tr0 = mats.tex_r0[m]
     if tr0 >= 0:
         r0 = sample_tex(mats, tr0, uv, 0)[0]
-    # BEHAVIOR's baked VRay maps are 8-bit PNGs that the MDL loads with texture_2d()'s default gamma, i.e.
-    # sRGB-decoded -- including glossiness/metalness/normal maps (a flat normal is stored as 186,186,255).
     tn = mats.tex_normal[m]
     if tn >= 0 and hit.geom != GEOM_WATER:
         # per-triangle tangent frame from UV derivatives
@@ -450,8 +786,14 @@ def shade_surface(geo: Geometry, mats: Materials, hit: Hit, o: wp.vec3, d: wp.ve
             if tl > 1.0e-8:
                 tangent = tangent / tl
                 bitangent = wp.cross(n, tangent) * wp.where(det < 0.0, -1.0, 1.0)
-                tc = sample_tex(mats, tn, uv, 1)
-                tsn = wp.vec3(tc[0] * 2.0 - 1.0, tc[1] * 2.0 - 1.0, tc[2] * 2.0 - 1.0)
+                if mats.height_bump[m]:
+                    gradient = bump_height_gradient(mats, tn, uv)
+                    # VRayBitmap_bump's default height gradient strength is 10.
+                    tsn = wp.vec3(-10.0 * gradient[0], -10.0 * gradient[1], 1.0)
+                else:
+                    tc = sample_tex(mats, tn, uv, mats.normal_map_srgb[m])
+                    scale = mats.normal_map_scale[m]
+                    tsn = wp.vec3((tc[0] * 2.0 - 1.0) * scale[0], (tc[1] * 2.0 - 1.0) * scale[1], tc[2] * 2.0 - 1.0)
                 pn = wp.normalize(tangent * tsn[0] + bitangent * tsn[1] + n * wp.max(tsn[2], 0.05))
                 if wp.dot(pn, ng) > 0.05:
                     n = pn
@@ -465,29 +807,51 @@ def shade_surface(geo: Geometry, mats: Materials, hit: Hit, o: wp.vec3, d: wp.ve
         # Project along the geometric normal far enough to face the viewer. Without the
         # denominator, smoothed normals can remain back-facing at grazing angles and shade black.
         n = wp.normalize(n + ng * ((0.01 - view_cos) / wp.max(wp.dot(ng, -d), 1.0e-6)))
+    s.diffuse_normalization = 1.0
+    if tn >= 0 and mats.adapt_mapped_normal[m]:
+        n = keep_reflection_above_surface(n, ng, -d)
+        alignment = wp.clamp(wp.dot(n, ng), 0.0, 1.0)
+        if alignment < 0.999:
+            s.diffuse_normalization = 2.0 / (1.0 + alignment)
     s.ng = ng
     s.n = n
     s.albedo = albedo
-    s.rough = wp.clamp(rough, 0.02, 1.0)
+    s.rough = wp.where(mats.trans[m] > 0.5, rough, wp.clamp(rough, 0.02, 1.0))
     s.metal = wp.clamp(metal, 0.0, 1.0)
     s.spec = wp.clamp(spec, 0.0, 1.0)
     s.tint = tint
     s.r0 = wp.clamp(r0, 0.0, 1.0)
     s.trans = mats.trans[m]
     s.ior = mats.ior[m]
+    coat_ior = mats.outer_coat_ior[m]
+    s.coat_ior = coat_ior
+    if coat_ior > 0.0:
+        s.outer_coat = fresnel_dielectric(wp.clamp(wp.dot(n, -d), 0.0, 1.0), coat_ior)
     return s
 
 
+@wp.kernel(enable_backward=False)
+def cache_shadow_roots(mesh: wp.array(dtype=wp.uint64), roots: wp.array(dtype=wp.int32)):
+    index = wp.tid()
+    mid = mesh[index // 2]
+    root = int(-1)
+    if mid != wp.uint64(0):
+        root = wp.mesh_get_group_root(mid, index % 2)
+    roots[index] = root
+
+
 @wp.func
-def shadow_transmittance(geo: Geometry, mats: Materials, o: wp.vec3, d: wp.vec3, dist: wp.float32) -> wp.vec3:
-    """Visibility along a shadow ray; clear dielectrics attenuate (tinted) instead of blocking.
+def shadow_transmittance(
+    geo: Geometry, mats: Materials, o: wp.vec3, d: wp.vec3, dist: wp.float32, trace_refraction: wp.bool
+) -> wp.vec3:
+    """Visibility along a straight shadow ray, including approximate transmission through parallel panes.
 
     The static and dynamic BVHs are grouped (0: opaque, 1: transmissive triangles), so opacity is one any-hit
     query that stops at the first blocker; only transmissive triangles (and water) need closest-hit stepping."""
     for g in range(2):
         mid = geo.mesh[g]
         if mid != wp.uint64(0):
-            root = wp.mesh_get_group_root(mid, 0)
+            root = geo.shadow_roots[g * 2]
             if root >= 0:
                 if wp.mesh_query_ray_anyhit(mid, o, d, dist, root):
                     return wp.vec3(0.0)
@@ -498,7 +862,7 @@ def shadow_transmittance(geo: Geometry, mats: Materials, o: wp.vec3, d: wp.vec3,
             continue
         root = int(-1)  # water: its own mesh, all transmissive
         if g < 2:
-            root = wp.mesh_get_group_root(mid, 1)
+            root = geo.shadow_roots[g * 2 + 1]
             if root < 0:
                 continue
         start = o
@@ -512,12 +876,125 @@ def shadow_transmittance(geo: Geometry, mats: Materials, o: wp.vec3, d: wp.vec3,
                 m = geo.s_mat[q.face]
             elif g == GEOM_DYNAMIC:
                 m = geo.d_mat[q.face]
-            tr = wp.cw_mul(tr, mats.base[m]) * 0.92
+            tint = mats.base[m]
+            tt = mats.tex_transmission[m]
+            rough = mats.rough[m]
+            rough_map = mats.tex_roughness[m]
+            if (tt >= 0 or rough_map >= 0) and g != GEOM_WATER:
+                uv_corner = 3 * q.face
+                w2 = 1.0 - q.u - q.v
+                uv = wp.vec2(0.0)
+                if g == GEOM_STATIC:
+                    uv = geo.s_uv[uv_corner] * q.u + geo.s_uv[uv_corner + 1] * q.v + geo.s_uv[uv_corner + 2] * w2
+                else:
+                    uv = geo.d_uv[uv_corner] * q.u + geo.d_uv[uv_corner + 1] * q.v + geo.d_uv[uv_corner + 2] * w2
+                if tt >= 0:
+                    tint = sample_transmission_texture(mats, tt, uv)
+                if rough_map >= 0:
+                    rough = sample_glass_roughness(mats, m, rough_map, uv)
+            if mats.thin_walled[m]:
+                if trace_refraction and rough > 0.0 and mats.ior[m] != 1.0:
+                    # The rough sheet redirects transmitted light away from a straight shadow ray.
+                    return wp.vec3(0.0)
+                a = corner_pts(geo, g, q.face, 0)
+                b = corner_pts(geo, g, q.face, 1)
+                c = corner_pts(geo, g, q.face, 2)
+                normal = wp.normalize(wp.cross(b - a, c - a))
+                fresnel = fresnel_dielectric(wp.abs(wp.dot(normal, d)), mats.ior[m])
+                tr = wp.cw_mul(tr, tint * (1.0 - fresnel))
+            elif trace_refraction and mats.trans[m] > 0.5 and mats.ior[m] != 1.0:
+                if not mats.parallel_pane[m] or (rough_map >= 0 and rough > 0.0):
+                    return wp.vec3(0.0)
+                a = corner_pts(geo, g, q.face, 0)
+                b = corner_pts(geo, g, q.face, 1)
+                c = corner_pts(geo, g, q.face, 2)
+                normal = wp.normalize(wp.cross(b - a, c - a))
+                fresnel = fresnel_dielectric(wp.abs(wp.dot(normal, d)), mats.ior[m])
+                # The two interfaces together transmit (1 - F) / (1 + F), including internal reflections.
+                pane_transmission = (1.0 - fresnel) / (1.0 + fresnel)
+                if tt >= 0:
+                    tr = wp.cw_mul(tr, tint * wp.sqrt(pane_transmission))
+                else:
+                    color = tint * pane_transmission
+                    tr = wp.cw_mul(tr, wp.vec3(wp.sqrt(color[0]), wp.sqrt(color[1]), wp.sqrt(color[2])))
+            else:
+                tr = wp.cw_mul(tr, tint) * 0.92
             start = start + d * (q.t + 1.0e-3)
             remaining = remaining - q.t - 1.0e-3
             if remaining <= 0.0:
                 break
     return tr
+
+
+@wp.func
+def focus_rectangle(
+    o: wp.vec3,
+    direction: wp.vec3,
+    center: wp.vec3,
+    axis_u: wp.vec3,
+    axis_v: wp.vec3,
+    light_normal: wp.vec3,
+    alpha: float,
+    r1: float,
+    r2: float,
+) -> wp.vec3:
+    # Return rectangle coordinates and the ratio of uniform-area to proposal densities.
+    standard = wp.vec3(2.0 * r1 - 1.0, 2.0 * r2 - 1.0, 1.0)
+    cosine = wp.dot(direction, light_normal)
+    if cosine >= -0.05:
+        return standard
+    distance = wp.dot(center - o, light_normal) / cosine
+    if distance <= 0.0:
+        return standard
+    offset = o + direction * distance - center
+    half_u = wp.length(axis_u)
+    half_v = wp.length(axis_v)
+    if wp.min(half_u, half_v) <= 1.0e-6:
+        return standard
+    mean_u = wp.dot(offset, axis_u) / (half_u * half_u)
+    mean_v = wp.dot(offset, axis_v) / (half_v * half_v)
+    project_u = wp.dot(direction, axis_u) / (cosine * half_u)
+    project_v = wp.dot(direction, axis_v) / (cosine * half_v)
+    radius_u = wp.max(0.002, 2.0 * distance * alpha / half_u * wp.sqrt(1.0 + project_u * project_u))
+    radius_v = wp.max(0.002, 2.0 * distance * alpha / half_v * wp.sqrt(1.0 + project_v * project_v))
+    outside_u = wp.max(0.0, wp.abs(mean_u) - 1.0) / radius_u
+    outside_v = wp.max(0.0, wp.abs(mean_v) - 1.0) / radius_v
+    transition = wp.clamp((wp.max(outside_u, outside_v) - 1.0) / 5.0, 0.0, 1.0)
+    # Gradually return to uniform sampling as the reflection moves away from the light.
+    mixture = 0.82 * (1.0 - transition * transition * (3.0 - 2.0 * transition))
+    if mixture <= 1.0e-4:
+        return standard
+    lo_u = wp.atan((-1.0 - mean_u) / radius_u)
+    lo_v = wp.atan((-1.0 - mean_v) / radius_v)
+    # Compute the angular spans directly to avoid subtracting nearly equal angles.
+    span_u = wp.atan2(2.0 * radius_u, radius_u * radius_u + mean_u * mean_u - 1.0)
+    span_v = wp.atan2(2.0 * radius_v, radius_v * radius_v + mean_v * mean_v - 1.0)
+    if wp.min(span_u, span_v) <= 1.0e-5:
+        return standard
+    x = 2.0 * ((r1 - mixture) / (1.0 - mixture)) - 1.0
+    y = 2.0 * r2 - 1.0
+    if r1 < mixture:
+        x = wp.clamp(mean_u + radius_u * wp.tan(lo_u + span_u * (r1 / mixture)), -1.0, 1.0)
+        y = wp.clamp(mean_v + radius_v * wp.tan(lo_v + span_v * r2), -1.0, 1.0)
+    u = (x - mean_u) / radius_u
+    v = (y - mean_v) / radius_v
+    density = 1.0 / (span_u * radius_u * (1.0 + u * u) * span_v * radius_v * (1.0 + v * v))
+    return wp.vec3(x, y, 0.25 / (0.25 * (1.0 - mixture) + mixture * density))
+
+
+@wp.func
+def light_cone_scale(lights: LightSet, li: wp.int32, outward: wp.vec3) -> wp.float32:
+    cone = lights.cone[li]
+    if cone[0] <= -1.0 and cone[3] == 0.0:
+        return 1.0
+    alignment = wp.dot(lights.normal[li], outward)
+    if alignment < cone[0]:
+        return 0.0
+    if cone[3] == 0.0 or alignment >= cone[1]:
+        return 1.0
+    angle = wp.acos(wp.clamp(alignment, -1.0, 1.0))
+    t = wp.clamp((angle - cone[2]) * cone[3], 0.0, 1.0)
+    return 1.0 - t * t * (3.0 - 2.0 * t)
 
 
 @wp.func
@@ -532,8 +1009,9 @@ def light_contrib(
     soft: wp.int32,
     r1: wp.float32,
     r2: wp.float32,
+    trace_visibility: wp.bool = True,
 ) -> wp.vec3:
-    """Shadowed direct light from light ``li``. soft: 0 = light centre (hard shadow), 1 = one random point
+    """Direct light from light ``li``. soft: 0 = light centre (hard shadow), 1 = one random point
     (noisy, unbiased), n >= 2 = fixed n x n stratified grid of points (n*n shadow rays), each point at offset
     (r1, r2) inside its cell (0.5 = cell centre; shifted per AA sample)."""
     out = wp.vec3(0.0)
@@ -549,13 +1027,21 @@ def light_contrib(
         nrm = wp.normalize(o - c)
         uu = onb_u(nrm) * lights.radius[li]
         vv = onb_v(nrm) * lights.radius[li]
+    lobe_scale = wp.vec2(1.0)
+    if lights.has_lobe_control:
+        lobe_scale = lights.lobe_scale[li]
     for k in range(grid_n * grid_n):
         # sample offset in [-1, 1]^2: light centre, one random point, or a stratified grid cell
         sa = float(0.0)
         sb = float(0.0)
+        area_weight = float(1.0)
         if soft == 1:
             sa = 2.0 * r1 - 1.0
             sb = 2.0 * r2 - 1.0
+            if kind == LIGHT_RECT and s.focus_rectangle_light:
+                alpha = wp.max(MIN_GGX_ALPHA, s.rough * s.rough)
+                focused = focus_rectangle(o, reflect(-wo, s.n), c, uu, vv, nrm, alpha, r1, r2)
+                sa, sb, area_weight = focused[0], focused[1], focused[2]
         elif soft >= 2:
             sa = 2.0 * (wp.float32(k % grid_n) + r1) * inv_n - 1.0
             sb = 2.0 * (wp.float32(k // grid_n) + r2) * inv_n - 1.0
@@ -579,11 +1065,29 @@ def light_contrib(
         cos_l = wp.dot(nrm, -wi)
         if cos_l <= 0.0:
             continue
-        f = eval_brdf_cos(s, wo, wi)
+        cone_scale = float(1.0)
+        if lights.has_cones:
+            cone_scale = light_cone_scale(lights, li, -wi)
+            if cone_scale <= 0.0:
+                continue
+        f = eval_brdf_cos(s, wo, wi, s.delta_direct, lobe_scale[0], lobe_scale[1])
         if f[0] + f[1] + f[2] <= 0.0:
             continue
-        vis = shadow_transmittance(geo, mats, o, wi, dist - 1.0e-3)
-        g = cos_l * lights.area[li] / dist2 * inv_n * inv_n
+        shadow_dist = dist
+        if kind == LIGHT_SPHERE:
+            # Keep the disk sample for direct-light weighting, but stop the visibility ray
+            # at the first sphere intersection. Geometry behind that surface cannot occlude it.
+            radius2 = lights.radius[li] * lights.radius[li]
+            offset2 = radius2 * (sa * sa + sb * sb)
+            center_projection = (dist2 - offset2) / dist
+            lateral2 = offset2 * center_projection / dist
+            near = center_projection - wp.sqrt(wp.max(0.0, radius2 - lateral2))
+            # Keep the disk estimate when the shading point is inside the sphere.
+            shadow_dist = wp.where(near > 0.0, near, dist)
+        vis = wp.vec3(1.0)
+        if trace_visibility:
+            vis = shadow_transmittance(geo, mats, o, wi, wp.max(0.0, shadow_dist - 1.0e-3), s.trace_refraction)
+        g = cos_l * lights.area[li] / dist2 * inv_n * inv_n * area_weight * cone_scale
         out = out + wp.cw_mul(wp.cw_mul(f, lights.radiance[li]), vis) * g
     return out
 
@@ -604,7 +1108,7 @@ def light_weight(lights: LightSet, li: wp.int32, s: Surface, o: wp.vec3) -> wp.f
 
 
 @wp.func
-def direct_light(
+def direct_light_exact(
     geo: Geometry,
     mats: Materials,
     lights: LightSet,
@@ -654,6 +1158,176 @@ def direct_light(
     return out
 
 
+@wp.struct
+class GlossyLightProposal:
+    first: wp.int32
+    second: wp.int32
+    first_probability: wp.float32
+
+
+@wp.func
+def glossy_light_proposal(lights: LightSet, o: wp.vec3, s: Surface, wo: wp.vec3) -> GlossyLightProposal:
+    proposal = GlossyLightProposal()
+    proposal.first = -1
+    proposal.second = -1
+    strongest, runner_up = float(0.0), float(0.0)
+    mirror = reflect(-wo, s.n)
+    alpha = wp.max(MIN_GGX_ALPHA, s.rough * s.rough)
+    for index in range(lights.count):
+        if lights.kind[index] != LIGHT_RECT:
+            continue
+        power = luminance(lights.radiance[index])
+        if power <= runner_up:
+            continue
+        normal = lights.normal[index]
+        angle = wp.dot(mirror, normal)
+        if angle >= -0.03:
+            continue
+        center = lights.center[index]
+        t = wp.dot(center - o, normal) / angle
+        if t <= 0.0:
+            continue
+        # Evaluate a cheap highlight estimate at the nearest point on the rectangle.
+        offset = o + t * mirror - center
+        u, v = lights.u[index], lights.v[index]
+        a = wp.clamp(wp.dot(offset, u) / wp.max(wp.dot(u, u), 1.0e-12), -1.0, 1.0)
+        b = wp.clamp(wp.dot(offset, v) / wp.max(wp.dot(v, v), 1.0e-12), -1.0, 1.0)
+        to_light = center + a * u + b * v - o
+        distance2 = wp.max(wp.dot(to_light, to_light), 1.0e-10)
+        wi = to_light / wp.sqrt(distance2)
+        if wp.dot(s.ng, wi) <= 0.0:
+            continue
+        half_vector = wp.normalize(wi + wo)
+        ndf = ggx_d(wp.max(wp.dot(s.n, half_vector), 0.0), alpha)
+        projected_area = lights.area[index] * wp.max(-wp.dot(wi, normal), 0.0)
+        score = power * wp.min(1.0, projected_area * ndf / distance2)
+        if score > strongest:
+            proposal.second = proposal.first
+            runner_up = strongest
+            proposal.first = index
+            strongest = score
+        elif score > runner_up:
+            proposal.second = index
+            runner_up = score
+    proposal.first_probability = 1.0
+    if proposal.second >= 0:
+        proposal.first_probability = strongest / (strongest + runner_up)
+    return proposal
+
+
+@wp.func
+def sample_direct_light(
+    geo: Geometry,
+    mats: Materials,
+    lights: LightSet,
+    s: Surface,
+    wo: wp.vec3,
+    soft: wp.int32,
+    r1: wp.float32,
+    r2: wp.float32,
+    n_samples: wp.int32,
+    r_sel: wp.float32,
+    extra_seed: wp.int32,
+    pixel_id: wp.int32,
+    replicas: wp.int32,
+) -> wp.vec3:
+    result = wp.vec3(0.0)
+    if lights.proposal_shape[0] == 0 or n_samples <= 0 or lights.count <= n_samples:
+        for replica in range(replicas):
+            draws = wp.vec3(r1, r2, r_sel)
+            if replica > 0:
+                light_rng = wp.rand_init(extra_seed + 1031 * (replica - 1), pixel_id)
+                draws = wp.vec3(wp.randf(light_rng), wp.randf(light_rng), wp.randf(light_rng))
+            result += direct_light_exact(geo, mats, lights, s, wo, soft, draws[0], draws[1], n_samples, draws[2])
+        return result / wp.float32(replicas)
+    o = s.p + s.ng * 2.0e-4
+    loc = (o - lights.proposal_origin) / lights.proposal_cell
+    nx, ny, nz = lights.proposal_shape[0], lights.proposal_shape[1], lights.proposal_shape[2]
+    x = wp.clamp(int(wp.floor(loc[0])), 0, nx - 1)
+    y = wp.clamp(int(wp.floor(loc[1])), 0, ny - 1)
+    z = wp.clamp(int(wp.floor(loc[2])), 0, nz - 1)
+    base = (x + nx * (y + ny * z)) * lights.count
+    select_point = s.focus_rectangle_light and soft == 1
+    # More point proposals help narrow highlights without increasing the shadow-ray budget.
+    candidate_count = wp.where(select_point, wp.max(6, n_samples), n_samples)
+    proposal = GlossyLightProposal()
+    proposal.first = -1
+    proposal.second = -1
+    proposal.first_probability = 1.0
+    if select_point:
+        proposal = glossy_light_proposal(lights, o, s, wo)
+    reserve_each_replica = wp.bool(False)
+    if proposal.first >= 0:
+        # Give the glossy proposal more slots when its lights are rarely drawn by the spatial table.
+        alias_probability = lights.proposal_pdf[base + proposal.first] * proposal.first_probability
+        if proposal.second >= 0:
+            alias_probability += lights.proposal_pdf[base + proposal.second] * (1.0 - proposal.first_probability)
+        reserve_each_replica = alias_probability < 0.07
+    for replica in range(replicas):
+        draws = wp.vec3(r1, r2, r_sel)
+        if replica > 0:
+            light_rng = wp.rand_init(extra_seed + 1031 * (replica - 1), pixel_id)
+            draws = wp.vec3(wp.randf(light_rng), wp.randf(light_rng), wp.randf(light_rng))
+        total = float(0.0)
+        selected = int(0)
+        selected_weight = float(0.0)
+        rng = wp.rand_init(int(draws[2] * 16581375.0), int(draws[0] * 16581375.0))
+        # Resample inexpensive proposals, then trace one shadow ray with the corresponding weight.
+        fixed_preferred = proposal.first >= 0 and (reserve_each_replica or replica % 2 == 0)
+        preferred_fraction = wp.where(fixed_preferred, 1.0 / wp.float32(candidate_count), 0.0)
+        chosen_u, chosen_v = draws[0], draws[1]
+        for candidate in range(candidate_count):
+            draw = wp.randf(rng)
+            picked = wp.where(draw < proposal.first_probability, proposal.first, proposal.second)
+            if not fixed_preferred or candidate != 0:
+                slot = draw * wp.float32(lights.count)
+                i = wp.min(int(slot), lights.count - 1)
+                picked = wp.where(
+                    slot - wp.float32(i) < lights.proposal_probability[base + i], i, lights.proposal_alias[base + i]
+                )
+            weight = float(0.0)
+            u, v = draws[0], draws[1]
+            if select_point:
+                u, v = wp.randf(rng), wp.randf(rng)
+                # The unshadowed estimate includes the point's area sampling weight.
+                incident = light_contrib(geo, mats, lights, picked, s, wo, o, soft, u, v, False)
+                weight = luminance(incident)
+            else:
+                weight = light_weight(lights, picked, s, o)
+            # Balance the reserved proposal against the alias draws so the mean remains unbiased.
+            proposal_pdf = (1.0 - preferred_fraction) * lights.proposal_pdf[base + picked]
+            if picked == proposal.first:
+                proposal_pdf += preferred_fraction * proposal.first_probability
+            elif picked == proposal.second:
+                proposal_pdf += preferred_fraction * (1.0 - proposal.first_probability)
+            resampling = weight / proposal_pdf
+            total += resampling
+            if wp.randf(rng) * total < resampling:
+                selected = picked
+                selected_weight = weight
+                chosen_u, chosen_v = u, v
+        if selected_weight > 0.0:
+            shadowed = light_contrib(geo, mats, lights, selected, s, wo, o, soft, chosen_u, chosen_v)
+            result += shadowed * (total / selected_weight / wp.float32(candidate_count))
+    return result / wp.float32(replicas)
+
+
+@wp.func
+def direct_light(
+    geo: Geometry,
+    mats: Materials,
+    lights: LightSet,
+    s: Surface,
+    wo: wp.vec3,
+    soft: wp.int32,
+    r1: wp.float32,
+    r2: wp.float32,
+    n_samples: wp.int32,
+    r_sel: wp.float32,
+) -> wp.vec3:
+    return sample_direct_light(geo, mats, lights, s, wo, soft, r1, r2, n_samples, r_sel, 0, 0, 1)
+
+
 @wp.func
 def probe_index(grid: ProbeGrid, ix: wp.int32, iy: wp.int32, iz: wp.int32) -> wp.int32:
     return (iz * grid.ny + iy) * grid.nx + ix
@@ -701,11 +1375,16 @@ def probe_irradiance(grid: ProbeGrid, p: wp.vec3, n: wp.vec3) -> wp.vec3:
 
 
 @wp.func
-def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> wp.vec3:
+def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32, reflected: wp.bool = False) -> wp.vec3:
     """Radiance of the nearest light hit before tmax (rect and disk lights: front side only)."""
     best = tmax
     out = wp.vec3(0.0)
     for li in range(lights.count):
+        scale = float(1.0)
+        if reflected and lights.has_lobe_control:
+            scale = wp.max(0.0, lights.lobe_scale[li][1])
+            if scale == 0.0:
+                continue
         c = lights.center[li]
         if lights.kind[li] == LIGHT_SPHERE:
             oc = o - c
@@ -715,8 +1394,11 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> wp.
                 continue
             t = -bq - wp.sqrt(disc)
             if t > 1.0e-4 and t < best:
-                best = t
-                out = lights.radiance[li]
+                if lights.has_cones:
+                    scale *= light_cone_scale(lights, li, -d)
+                if scale > 0.0:
+                    best = t
+                    out = lights.radiance[li] * scale
             continue
         nrm = lights.normal[li]
         denom = wp.dot(nrm, d)
@@ -734,8 +1416,11 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> wp.
         if lights.kind[li] == LIGHT_DISK:
             inside = a * a + b * b <= 1.0
         if inside:
-            best = t
-            out = lights.radiance[li]
+            if lights.has_cones:
+                scale *= light_cone_scale(lights, li, -d)
+            if scale > 0.0:
+                best = t
+                out = lights.radiance[li] * scale
     return out
 
 
@@ -744,219 +1429,741 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> wp.
 # ----------------------------------------------------------------------------------------------------------
 
 
+@wp.kernel(enable_backward=False)
+def camera_media(
+    geo: Geometry,
+    positions: wp.array(dtype=wp.vec3),
+    seen: wp.array2d(dtype=wp.int32),
+    stacks: wp.array(dtype=wp.vec4i),
+    counts: wp.array(dtype=wp.int32),
+):
+    camera = wp.tid()
+    origin = positions[camera]
+    direction = wp.normalize(wp.vec3(0.274, 0.649, 0.710))
+    exiting = wp.vec4i(-1)
+    count = int(0)
+    complete = bool(False)
+    for _ in range(128):
+        best = float(1.0e5)
+        mesh = int(-1)
+        face = int(-1)
+        for group in range(2):
+            root = geo.shadow_roots[group * 2 + 1]
+            if root < 0 or geo.mesh[group] == wp.uint64(0):
+                continue
+            query = wp.mesh_query_ray(geo.mesh[group], origin, direction, best, root)
+            if query.result and query.t < best:
+                best = query.t
+                mesh = group
+                face = query.face
+        if mesh < 0:
+            complete = True
+            break
+        medium = int(-1)
+        if mesh == GEOM_STATIC:
+            medium = geo.s_medium[face]
+        else:
+            medium = geo.d_medium[face]
+        if medium >= 0 and seen[camera, medium] == 0:
+            seen[camera, medium] = 1
+            a = corner_pts(geo, mesh, face, 0)
+            b = corner_pts(geo, mesh, face, 1)
+            c = corner_pts(geo, mesh, face, 2)
+            # For a closed oriented volume, an outward first crossing means the camera is inside.
+            if wp.dot(direction, wp.cross(b - a, c - a)) > 0.0:
+                if count == 4:
+                    break
+                exiting[count] = medium
+                count += 1
+        origin += direction * (best + wp.max(1.0e-6, best * 1.0e-6))
+    stack = wp.vec4i(-1)
+    if complete:
+        for i in range(count):
+            stack[i] = exiting[count - i - 1]
+    stacks[camera] = stack
+    counts[camera] = wp.where(complete, count, -1)
+
+
 # The megakernel otherwise takes all 255 registers (plus stack spills), leaving ~16% occupancy for a latency-bound
 # BVH traversal; capping at 80 trades a few spills for ~3x the resident warps (Rs_int 1080p: 45 -> 28 ms, same image).
-@wp.kernel(enable_backward=False, cuda_max_registers=RENDER_MAX_REGISTERS)
-def render_kernel(
-    geo: Geometry,
-    mats: Materials,
-    lights: LightSet,
-    grid: ProbeGrid,
-    cfg: Settings,
-    cam_pos: wp.array(dtype=wp.vec3),
-    cam_rot: wp.array(dtype=wp.mat33),  # columns: right, up, back (camera looks down -Z)
-    cam_tan: wp.array(dtype=wp.float32),  # tan(vfov / 2)
-    width: wp.int32,
-    height: wp.int32,
-    radiance_out: wp.array(dtype=wp.vec3, ndim=3),
-    albedo_out: wp.array(dtype=wp.vec3, ndim=3),
-    normal_out: wp.array(dtype=wp.vec3, ndim=3),
-    depth_out: wp.array(dtype=wp.float32, ndim=3),
+@cache
+def _make_render_kernel(
+    single_sample_pt,
+    kit_reflection_budget=False,
+    glossy_direct_resampling=False,
+    trace_ray=trace,
+    opaque_limit=4,
+    marker_reflections=False,
 ):
-    cam, py, px = wp.tid()
-    rng = wp.rand_init(cfg.seed, (cam * height + py) * width + px)
-    aspect = wp.float32(width) / wp.float32(height)
-    rot = cam_rot[cam]
-    total = wp.vec3(0.0)
-    aov_albedo = wp.vec3(0.0)
-    aov_normal = wp.vec3(0.0)
-    aov_depth = float(0.0)
-    for sample in range(cfg.spp):
-        jx = float(0.5)
-        jy = float(0.5)
-        if cfg.spp > 1:
-            if cfg.indirect != 2:
-                # deterministic tiers: fixed stratified grid (ceil(sqrt(spp))^2 cells, spp of them used)
-                g = wp.int32(wp.ceil(wp.sqrt(wp.float32(cfg.spp))))
-                jx = (wp.float32(sample % g) + 0.5) / wp.float32(g)
-                jy = (wp.float32(sample // g) + 0.5) / wp.float32(g)
-            else:
-                jx = wp.randf(rng)
-                jy = wp.randf(rng)
-        sx = (2.0 * (wp.float32(px) + jx) / wp.float32(width) - 1.0) * cam_tan[cam] * aspect
-        sy = (1.0 - 2.0 * (wp.float32(py) + jy) / wp.float32(height)) * cam_tan[cam]
-        d = wp.normalize(rot * wp.vec3(sx, sy, -1.0))
-        o = cam_pos[cam]
-        throughput = wp.vec3(1.0)
-        radiance = wp.vec3(0.0)
-        specular_path = int(1)  # camera ray or only specular bounces so far
-        alive = int(1)  # cleared when the path terminates on its own (vs. running out of depth)
-        aov_done = int(0)
-        path_len = float(0.0)
-        for depth in range(cfg.max_depth):
-            hit = trace(geo, o, d, 1.0e4)
-            if specular_path == 1 and (depth > 0 or cfg.lights_visible != 0):
-                le = hit_light(lights, o, d, hit.t)
-                if le[0] + le[1] + le[2] > 0.0:
-                    radiance = radiance + wp.cw_mul(throughput, le)
+    @wp.kernel(enable_backward=False, cuda_max_registers=RENDER_MAX_REGISTERS, module="unique")
+    def render_kernel(
+        geo: Geometry,
+        mats: Materials,
+        lights: LightSet,
+        grid: ProbeGrid,
+        cfg: Settings,
+        cam_pos: wp.array(dtype=wp.vec3),
+        initial_media: wp.array(dtype=wp.vec4i),
+        initial_media_count: wp.array(dtype=wp.int32),
+        cam_rot: wp.array(dtype=wp.mat33),  # columns: right, up, back (camera looks down -Z)
+        cam_tan: wp.array(dtype=wp.float32),  # tan(vfov / 2)
+        width: wp.int32,
+        height: wp.int32,
+        radiance_out: wp.array(dtype=wp.vec3, ndim=3),
+        albedo_out: wp.array(dtype=wp.vec3, ndim=3),
+        normal_out: wp.array(dtype=wp.vec3, ndim=3),
+        depth_out: wp.array(dtype=wp.float32, ndim=3),
+        reflection_id_out: wp.array3d(dtype=wp.int32),
+        filter_normal_out: wp.array3d(dtype=wp.vec3),
+        gloss_out: wp.array3d(dtype=wp.float32),
+        marker_out: wp.array3d(dtype=wp.vec3),
+    ):
+        if wp.static(single_sample_pt):
+            spp = 1
+            indirect = 2
+            soft_shadows = 1
+            glossy_sampling = 1
+            early_roulette = 1
+            polished_light_hits = 1
+            max_opaque_bounces = wp.static(opaque_limit)
+            light_samples_bounce = 1
+            light_samples = 4
+        else:
+            spp = cfg.spp
+            indirect = cfg.indirect
+            soft_shadows = cfg.soft_shadows
+            glossy_sampling = cfg.glossy_sampling
+            early_roulette = cfg.early_roulette
+            polished_light_hits = cfg.polished_light_hits
+            max_opaque_bounces = cfg.max_opaque_bounces
+            light_samples_bounce = cfg.light_samples_bounce
+            light_samples = cfg.light_samples
+        cam, tile_row, thread_x = wp.tid()
+        pixel_in_tile = thread_x % RENDER_TILE_PIXELS
+        px = (thread_x // RENDER_TILE_PIXELS) * RENDER_TILE_WIDTH + pixel_in_tile % RENDER_TILE_WIDTH
+        py = tile_row * RENDER_TILE_HEIGHT + pixel_in_tile // RENDER_TILE_WIDTH
+        if px >= width or py >= height:
+            return
+        rng = wp.rand_init(cfg.seed, (cam * height + py) * width + px)
+        aspect = wp.float32(width) / wp.float32(height)
+        rot = cam_rot[cam]
+        total = wp.vec3(0.0)
+        aov_albedo = wp.vec3(0.0)
+        aov_normal = wp.vec3(0.0)
+        aov_depth = float(0.0)
+        reflection_id = int(-1)
+        gloss = float(0.0)
+        marker_glint = wp.vec3(0.0)
+        filter_normal = wp.vec3(0.0)
+        split_water = bool(False)
+        primary_water_normal = wp.vec3(0.0)
+        for sample in range(spp + wp.int32(cfg.split_primary_water)):
+            if sample >= spp and not split_water:
+                break
+            path_weight = float(1.0)
+            jx = float(0.5)
+            jy = float(0.5)
+            if spp > 1:
+                if indirect != 2:
+                    # deterministic tiers: fixed stratified grid (ceil(sqrt(spp))^2 cells, spp of them used)
+                    g = wp.int32(wp.ceil(wp.sqrt(wp.float32(spp))))
+                    jx = (wp.float32(sample % g) + 0.5) / wp.float32(g)
+                    jy = (wp.float32(sample // g) + 0.5) / wp.float32(g)
+                else:
+                    jx = wp.randf(rng)
+                    jy = wp.randf(rng)
+            sx = (2.0 * (wp.float32(px) + jx) / wp.float32(width) - 1.0) * cam_tan[cam] * aspect
+            sy = (1.0 - 2.0 * (wp.float32(py) + jy) / wp.float32(height)) * cam_tan[cam]
+            d = wp.normalize(rot * wp.vec3(sx, sy, -1.0))
+            o = cam_pos[cam]
+            throughput = wp.vec3(1.0)
+            radiance = wp.vec3(0.0)
+            specular_path = int(1)  # camera ray or only specular bounces so far
+            first_ambient = wp.vec3(0.0)
+            refracted_light_path = bool(False)
+            mirror_glass_connection = bool(False)
+            first_hit_water = bool(False)
+            optical_primary = bool(False)
+            alive = int(1)  # cleared when the path terminates on its own (vs. running out of depth)
+            aov_done = int(0)
+            path_len = float(0.0)
+            media = wp.vec4i(-1)
+            medium_count = int(0)
+            track_media = cfg.nested_media and initial_media_count[cam] >= 0
+            if track_media:
+                media = initial_media[cam]
+                medium_count = initial_media_count[cam]
+            opaque_bounces = int(0)
+            if wp.static(kit_reflection_budget and glossy_direct_resampling):
+                primary_gloss_ray = bool(False)
+            if wp.static(kit_reflection_budget):
+                camera_mirror = bool(False)
+                budget_opaque_reflection = bool(False)
+                sharp_camera_ray = bool(False)
+                layered_reflector = bool(False)
+                sharp_fraction = wp.vec3(0.0)
+                glass_fraction = wp.vec3(0.0)
+                budgeted_fraction = wp.vec3(0.0)
+                before_receiver = wp.vec3(0.0)
+                reflected_ambient = wp.vec3(0.0)
+            for depth in range(cfg.max_depth):
+                hit = trace_ray(geo, o, d, 1.0e4)
+                if depth == 1 and hit.geom >= 0 and hit.t < 0.7:
+                    if transmittance_of(geo, mats, hit) < 0.5:
+                        # Fade the ambient occlusion to zero at the end of the local visibility range.
+                        radiance -= first_ambient * (1.0 - hit.t / 0.7)
+                if depth == 0:
+                    first_hit_water = hit.geom == GEOM_WATER
+                if (specular_path == 1 or refracted_light_path) and (depth > 0 or cfg.lights_visible != 0):
+                    le = hit_light(lights, o, d, hit.t, depth > 0)
+                    if le[0] + le[1] + le[2] > 0.0:
+                        contribution = wp.cw_mul(throughput, le)
+                        if (
+                            cfg.indirect_water_limit > 0.0
+                            and first_hit_water
+                            and opaque_bounces > 0
+                            and refracted_light_path
+                            and specular_path == 0
+                        ):
+                            sample_lum = luminance(contribution)
+                            if sample_lum > cfg.indirect_water_limit:
+                                contribution *= cfg.indirect_water_limit / sample_lum
+                        radiance = radiance + contribution
+                        if aov_done == 0:
+                            aov_albedo = aov_albedo + wp.vec3(1.0)
+                            aov_normal = aov_normal + (-d)
+                            aov_depth = aov_depth + path_len + hit.t
+                            aov_done = 1
+                        alive = int(0)
+                        break
+                if hit.geom < 0:
+                    radiance = radiance + wp.cw_mul(throughput, sample_dome(lights, mats, d))
                     if aov_done == 0:
                         aov_albedo = aov_albedo + wp.vec3(1.0)
-                        aov_normal = aov_normal + (-d)
-                        aov_depth = aov_depth + path_len + hit.t
+                        aov_depth = aov_depth + 1.0e3
                         aov_done = 1
                     alive = int(0)
                     break
-            if hit.geom < 0:
-                radiance = radiance + wp.cw_mul(throughput, lights.dome)
+                path_len = path_len + hit.t
+                s = shade_surface(geo, mats, hit, o, d)
+                if depth == 0:
+                    optical_primary = s.trans > 0.5 or s.rough <= 0.075
+                if mats.has_emission and s.front == 1:
+                    emission = mats.emission[material_of(geo, hit)]
+                    radiance += wp.cw_mul(throughput, emission)
+                wo = -d
+                if wp.static(marker_reflections):
+                    if depth == 0 and cfg.marker_material[material_of(geo, hit)]:
+                        reflected = wp.normalize(reflect(d, s.n))
+                        if wp.dot(reflected, s.ng) > 0.0:
+                            origin = s.p + s.ng * 2.0e-4
+                            u = onb_u(reflected)
+                            v = wp.cross(reflected, u)
+                            emitter = wp.vec3(0.0)
+                            # Sample a narrow lobe around the reflected direction. Each sample
+                            # uses the actual light shape and stops at the nearest blocker.
+                            for tap in range(7):
+                                angle = 1.0471975512 * wp.float32(tap)
+                                spread = wp.where(tap == 0, 0.0, 0.045)
+                                ray = wp.normalize(reflected + spread * (u * wp.cos(angle) + v * wp.sin(angle)))
+                                if wp.dot(ray, s.ng) > 0.0:
+                                    blocker = trace_ray(geo, origin, ray, 1.0e4)
+                                    emitter += hit_light(lights, origin, ray, blocker.t, True)
+                            fresnel = fresnel_dielectric(wp.dot(s.n, wo), s.ior)
+                            marker_glint = emitter * (fresnel * (0.3 / 7.0))
+                r1 = wp.randf(rng)
+                r2 = wp.randf(rng)
+                r3 = wp.randf(rng)
+                r4 = wp.randf(rng)
+
+                if wp.static(kit_reflection_budget):
+                    if depth == 1 and s.trans <= 0.5:
+                        glass_fraction = wp.vec3(0.0)
+                    if depth == 2 and s.trans <= 0.5:
+                        if luminance(glass_fraction) > 0.0:
+                            # A sharp mirror ray reflected at the glass interface.
+                            before_receiver = radiance
+                            budgeted_fraction = glass_fraction
+                        elif layered_reflector and luminance(sharp_fraction) > 0.0:
+                            # Approximate the continuation through a layered reflector's sharp lobe.
+                            # An uncoated mirror keeps its original path to the lit receiver.
+                            receiver_diffuse = diffuse_reflectance(s, wp.max(wp.dot(s.n, wo), 0.0))
+                            if luminance(receiver_diffuse * (1.0 - s.outer_coat)) > 1.0e-4:
+                                before_receiver = radiance
+                                budgeted_fraction = sharp_fraction
+                                dome_luminance = luminance(lights.dome)
+                                ambient_tint = wp.vec3(1.0)
+                                if dome_luminance > 0.0:
+                                    ambient_tint = lights.dome / dome_luminance
+                                reflected_ambient = (
+                                    wp.cw_mul(wp.cw_mul(throughput, sharp_fraction), ambient_tint) * cfg.ambient_fill
+                                )
+
+                # ---- clear dielectric (glass, water): Fresnel split ----
+                if s.trans > 0.5:
+                    if depth == 1 and mirror_glass_connection:
+                        # Search for an emitter after the reflected ray interacts with the dielectric.
+                        refracted_light_path = True
+                    if cfg.clear_surface_guides and depth == 0 and sample < spp:
+                        if cfg.reflection_history != 0 and hit.geom == GEOM_WATER:
+                            reflection_id = WATER_HISTORY_ID
+                        # Give OIDN a consistent guide while Fresnel sampling alternates the light path.
+                        aov_albedo = wp.vec3(1.0)
+                        aov_normal = s.n
+                        aov_depth = path_len
+                        aov_done = 1
+                    material = material_of(geo, hit)
+                    thin = mats.thin_walled[material]
+                    eta = wp.where(s.front == 1 or thin, s.ior, 1.0 / s.ior)
+                    medium = int(-1)
+                    transition = int(-1)
+                    if track_media and thin and medium_count > 0:
+                        eta = s.ior / geo.medium_ior[media[medium_count - 1]]
+                    if track_media and not thin:
+                        if hit.geom == GEOM_STATIC:
+                            medium = geo.s_medium[hit.face]
+                        elif hit.geom == GEOM_DYNAMIC:
+                            medium = geo.d_medium[hit.face]
+                        if medium >= 0:
+                            incident = float(1.0)
+                            if medium_count > 0:
+                                incident = geo.medium_ior[media[medium_count - 1]]
+                            if s.front != 0:
+                                if medium_count < 4:
+                                    transition = medium_count
+                                    eta = s.ior / incident
+                            else:
+                                for layer in range(medium_count - 1, -1, -1):
+                                    if media[layer] == medium:
+                                        transition = layer
+                                        break
+                                if transition >= 0:
+                                    eta = 1.0
+                                    if transition == medium_count - 1:
+                                        target_ior = float(1.0)
+                                        if medium_count > 1:
+                                            target_ior = geo.medium_ior[media[medium_count - 2]]
+                                        eta = target_ior / incident
+                    interface_normal = s.n
+                    macro_normal = s.n
+                    alpha = float(0.0)
+                    if indirect == 2 and s.ior != 1.0:
+                        roughness = s.rough
+                        if roughness > 0.0:
+                            if wp.dot(macro_normal, wo) <= 0.0:
+                                macro_normal = s.ng
+                            alpha = roughness * roughness
+                            if depth == 0 and sample >= spp:
+                                # Both branches use the same microfacet at the first water hit.
+                                interface_normal = primary_water_normal
+                            else:
+                                interface_normal = visible_ggx_half(macro_normal, wo, alpha, r2, r3)
+                                if depth == 0:
+                                    primary_water_normal = interface_normal
+                    cos_i = wp.dot(interface_normal, wo)
+                    fr = fresnel_dielectric(cos_i, eta)
+                    refl = wp.normalize(reflect(d, interface_normal))
+                    # refraction direction (Snell), eta_ratio = n_i / n_t
+                    k = 1.0 / eta
+                    c2 = 1.0 - k * k * (1.0 - cos_i * cos_i)
+                    refracted = d * k + interface_normal * (k * cos_i - wp.sqrt(wp.max(c2, 0.0)))
+                    if thin:
+                        c2 = 1.0
+                        refracted = d
+                        if alpha > 0.0:
+                            # Fold the glossy reflection direction through the sheet to the transmitted side.
+                            refracted = reflect(refl, macro_normal)
+                    if indirect == 2 and (
+                        wp.dot(refl, s.ng) <= 0.0
+                        or (c2 > 0.0 and wp.dot(refracted, s.ng) >= 0.0)
+                        or (
+                            alpha > 0.0
+                            and (
+                                wp.dot(refl, macro_normal) <= 0.0
+                                or (c2 > 0.0 and wp.dot(refracted, macro_normal) >= 0.0)
+                            )
+                        )
+                    ):
+                        # Use the geometric interface if shading would send a branch across the wrong hemisphere.
+                        alpha = 0.0
+                        cos_i = wp.clamp(wp.dot(s.ng, wo), 0.0, 1.0)
+                        fr = fresnel_dielectric(cos_i, eta)
+                        refl = wp.normalize(reflect(d, s.ng))
+                        c2 = 1.0 - k * k * (1.0 - cos_i * cos_i)
+                        refracted = d * k + s.ng * (k * cos_i - wp.sqrt(wp.max(c2, 0.0)))
+                        if thin:
+                            c2 = 1.0
+                            refracted = d
+                    transmitted = bool(False)
+                    if indirect != 2:
+                        # deterministic: follow refraction, add the reflection's environment estimate (a random
+                        # reflect-or-refract choice per sample would leave salt-and-pepper speckle at low spp)
+                        if c2 <= 0.0:
+                            d = refl
+                        else:
+                            env = lights.ambient
+                            if indirect == 1:
+                                env = probe_irradiance(grid, s.p, refl)
+                            radiance = radiance + wp.cw_mul(throughput, wp.cw_mul(env, s.tint)) * fr
+                            d = wp.normalize(refracted)
+                            throughput = throughput * (1.0 - fr)
+                            transmitted = True
+                    else:
+                        reflect_ray = c2 <= 0.0 or r1 < fr
+                        if cfg.split_primary_water and depth == 0 and first_hit_water and c2 > 0.0 and fr > 0.0:
+                            # Evaluate both branches for the camera-visible water interface only.
+                            split_water = True
+                            reflect_ray = sample >= spp
+                            path_weight = wp.where(reflect_ray, fr, 1.0 - fr)
+                            if reflect_ray:
+                                aov_done = 1  # The transmitted pass already wrote the guides.
+                        if reflect_ray:
+                            if wp.static(kit_reflection_budget):
+                                if depth == 1:
+                                    # Preserve more of the strong reflection at grazing incidence.
+                                    passing = 1.0 - fr
+                                    glass_fraction *= wp.where(hit.geom == GEOM_WATER, 0.0, passing * passing)
+                            d = refl
+                        else:
+                            if wp.static(kit_reflection_budget):
+                                if depth == 1:
+                                    glass_fraction = wp.vec3(0.0)
+                            d = wp.normalize(refracted)
+                            transmitted = True
+                    if alpha > 0.0:
+                        # Visible-normal sampling accounts for incident masking. Apply the outgoing term.
+                        throughput *= smith_g1(wp.abs(wp.dot(macro_normal, d)), alpha)
+                    # Apply the transmission color only to rays crossing the interface.
+                    if transmitted:
+                        if transition >= 0:
+                            if s.front != 0:
+                                media[transition] = medium
+                                medium_count += 1
+                            else:
+                                for layer in range(transition, medium_count - 1):
+                                    media[layer] = media[layer + 1]
+                                medium_count -= 1
+                        bends_light = not mats.parallel_pane[material] and not thin
+                        if thin or mats.tex_roughness[material] >= 0:
+                            bends_light = bends_light or s.rough > 0.0
+                        if indirect == 2 and s.ior != 1.0 and bends_light:
+                            # Emitter hits along this path are absent from the direct-light estimate.
+                            refracted_light_path = True
+                        tint = s.albedo
+                        # OmniGlass texture tint is evaluated independently at each interface.
+                        if not thin and mats.tex_transmission[material] < 0:
+                            tint = wp.vec3(wp.sqrt(tint[0]), wp.sqrt(tint[1]), wp.sqrt(tint[2]))
+                        throughput = wp.cw_mul(throughput, tint)
+                    else:
+                        throughput = wp.cw_mul(throughput, s.tint)
+                    o = s.p + d * 5.0e-4
+                    if indirect == 2:
+                        # Move onto the intended side without a large normal offset at grazing angles.
+                        normal_step = wp.clamp(5.0e-4 * wp.abs(wp.dot(d, s.ng)), 2.0e-6, 2.0e-4)
+                        o = s.p + s.ng * wp.where(transmitted, -normal_step, normal_step)
+                    continue
+
+                guide_normal = wp.vec3(s.n)
+                guide_depth = float(path_len)
+
+                if polished_light_hits != 0 and indirect == 2 and depth == 0 and lights.count > 0 and s.rough <= 0.035:
+                    cos_view = wp.max(0.0, wp.dot(s.n, wo))
+                    glossy = glossy_reflectance(s, cos_view) * (1.0 - s.outer_coat)
+                    diffuse = diffuse_reflectance(s, cos_view) * (1.0 - s.outer_coat)
+                    if luminance(glossy) > 0.12 and luminance(diffuse) + s.outer_coat < 0.5 * luminance(glossy):
+                        reflected = wp.normalize(reflect(d, s.n))
+                        if wp.dot(reflected, s.ng) > 0.0:
+                            if wp.static(kit_reflection_budget):
+                                camera_mirror = True
+                            origin = s.p + s.ng * 2.0e-4
+                            blocker = trace_ray(geo, origin, reflected, 1.0e4)
+                            # Estimate the sharp lobe with a reflected ray to the first surface.
+                            s.delta_direct = 1
+                            emitted = hit_light(lights, origin, reflected, blocker.t, True)
+                            radiance += wp.cw_mul(throughput, wp.cw_mul(glossy, emitted))
+                            clear_blocker = blocker.geom >= 0 and transmittance_of(geo, mats, blocker) >= 0.5
+                            if clear_blocker:
+                                mirror_glass_connection = luminance(emitted) <= 0.0
+                            else:
+                                if wp.static(kit_reflection_budget):
+                                    budget_opaque_reflection = True
+                                if cfg.reflection_history != 0 and blocker.geom >= 0 and luminance(emitted) <= 0.0:
+                                    # Use the reflected geometric normal without introducing material texture into OIDN.
+                                    p0 = corner_pts(geo, blocker.geom, blocker.face, 0)
+                                    p1 = corner_pts(geo, blocker.geom, blocker.face, 1)
+                                    p2 = corner_pts(geo, blocker.geom, blocker.face, 2)
+                                    normal = wp.cross(p1 - p0, p2 - p0)
+                                    if wp.length(normal) > 1.0e-9:
+                                        normal = wp.normalize(normal)
+                                        if wp.dot(normal, reflected) > 0.0:
+                                            normal = -normal
+                                        guide_normal = reflect(normal, s.n)
+                                        guide_depth = path_len + blocker.t
+                                        moving = False
+                                        if hit.geom == GEOM_DYNAMIC:
+                                            moving = bool(cfg.moved_bodies[geo.d_body[hit.face]])
+                                        if blocker.geom == GEOM_DYNAMIC:
+                                            moving = moving or cfg.moved_bodies[geo.d_body[blocker.face]]
+                                        if not moving:
+                                            reflection_id = material_of(geo, hit) * mats.base.shape[0] + material_of(
+                                                geo, blocker
+                                            )
+
+                if cfg.reflection_history != 0 and depth == 0 and reflection_id < 0 and s.rough >= 0.05:
+                    stable = True
+                    if hit.geom == GEOM_DYNAMIC:
+                        stable = not cfg.moved_bodies[geo.d_body[hit.face]]
+                    if stable:
+                        # The direct world-space point uses a distinct ID from every virtual mirror surface.
+                        material_count = mats.base.shape[0]
+                        reflection_id = material_count * material_count + material_of(geo, hit)
+
+                # first non-specular vertex: denoiser guides
                 if aov_done == 0:
-                    aov_albedo = aov_albedo + wp.vec3(1.0)
-                    aov_depth = aov_depth + 1.0e3
+                    aov_albedo = aov_albedo + s.albedo
+                    aov_normal = aov_normal + guide_normal
+                    aov_depth = aov_depth + guide_depth
                     aov_done = 1
-                alive = int(0)
-                break
-            path_len = path_len + hit.t
-            s = shade_surface(geo, mats, hit, o, d)
-            wo = -d
-            r1 = wp.randf(rng)
-            r2 = wp.randf(rng)
-            r3 = wp.randf(rng)
-            r4 = wp.randf(rng)
 
-            # ---- clear dielectric (glass, water): Fresnel split ----
-            if s.trans > 0.5:
-                eta = wp.where(s.front == 1, s.ior, 1.0 / s.ior)
-                cos_i = wp.dot(s.n, wo)
-                fr = fresnel_dielectric(cos_i, eta)
-                refl = wp.normalize(reflect(d, s.n))
-                # refraction direction (Snell), eta_ratio = n_i / n_t
-                k = 1.0 / eta
-                c2 = 1.0 - k * k * (1.0 - cos_i * cos_i)
-                if cfg.indirect != 2:
-                    # deterministic: follow refraction, add the reflection's environment estimate (a random
-                    # reflect-or-refract choice per sample would leave salt-and-pepper speckle at low spp)
-                    env = lights.ambient
-                    if cfg.indirect == 1:
-                        env = probe_irradiance(grid, s.p, refl)
-                    radiance = radiance + wp.cw_mul(throughput, env) * fr
-                    if c2 <= 0.0:
-                        d = refl
-                    else:
-                        d = wp.normalize(d * k + s.n * (k * cos_i - wp.sqrt(c2)))
-                        throughput = throughput * (1.0 - fr)
+                if (
+                    cfg.water_receiver_guides
+                    and sample < spp
+                    and first_hit_water
+                    and refracted_light_path
+                    and opaque_bounces == 0
+                ):
+                    # OIDN follows the material seen through the water. The temporal
+                    # filter still reprojects the water's front-surface normal and depth.
+                    aov_albedo = s.albedo
+                    filter_normal = s.n
+
+                # ---- direct lighting ----
+                s.trace_refraction = indirect == 2
+                l1 = r1
+                l2 = r2
+                if soft_shadows >= 2:
+                    l1 = wp.float32(0.5) + wp.float32(sample) * 0.7548777
+                    l2 = wp.float32(0.5) + wp.float32(sample) * 0.5698403
+                    l1 = l1 - wp.floor(l1)
+                    l2 = l2 - wp.floor(l2)
+                n_lights = wp.where(specular_path == 1, light_samples, light_samples_bounce)
+                r_sel = wp.randf(rng)
+                if wp.static(glossy_direct_resampling):
+                    textured_gloss = (
+                        depth == 0
+                        and s.rough >= 0.045
+                        and s.rough <= 0.22
+                        and mats.tex_gloss[material_of(geo, hit)] >= 0
+                    )
+                    s.focus_rectangle_light = textured_gloss
+                    if textured_gloss and cfg.reflection_history:
+                        gloss = wp.log(s.rough)
+                    replicas = wp.where(textured_gloss, 2, 1)
+                    direct = sample_direct_light(
+                        geo,
+                        mats,
+                        lights,
+                        s,
+                        wo,
+                        soft_shadows,
+                        l1,
+                        l2,
+                        n_lights,
+                        r_sel,
+                        cfg.seed + 19477,
+                        (cam * height + py) * width + px,
+                        replicas,
+                    )
                 else:
-                    if c2 <= 0.0 or r1 < fr:
-                        d = refl
+                    direct = direct_light(geo, mats, lights, s, wo, soft_shadows, l1, l2, n_lights, r_sel)
+                radiance = radiance + wp.cw_mul(throughput, direct)
+                if wp.static(kit_reflection_budget and glossy_direct_resampling):
+                    # Keep lighting at the first two opaque surfaces seen in a glossy reflection.
+                    if primary_gloss_ray and depth == 2 and opaque_bounces == 2:
+                        break
+
+                ndv = wp.max(wp.dot(s.n, wo), 1.0e-4)
+                fspec = glossy_reflectance(s, ndv)
+                kd = diffuse_reflectance(s, ndv)
+
+                if indirect == 2:
+                    if depth == 0 and cfg.ambient_fill > 0.0:
+                        ambient_response = kd * (1.0 - s.outer_coat)
+                        m = material_of(geo, hit)
+                        if mats.vray_bitmap[m] and mats.tex_refl[m] >= 0:
+                            # Kit's scene ambient uses normal-incidence reflectivity for authored VRay maps.
+                            # An unauthored VRayBitmap IOR evaluates to zero, which gives R0 = 1 here.
+                            r0 = wp.where(mats.tex_r0[m] >= 0, s.r0, 1.0)
+                            maximum = wp.max(s.tint[0], wp.max(s.tint[1], s.tint[2]))
+                            reflectivity = s.spec * maximum * r0
+                            # Convert the measured VRay diffuse response to the shared ambient-fill scale.
+                            ambient_response = s.albedo * ((1.0 - s.metal) * (1.0 - reflectivity) * 1.091)
+                        first_ambient = wp.cw_mul(throughput, ambient_response) * cfg.ambient_fill
+                        radiance += first_ambient
+                    # Transmission continues above without spending the opaque-surface budget.
+                    opaque_bounces += 1
+                    if max_opaque_bounces > 0 and opaque_bounces >= max_opaque_bounces:
+                        break
+                    # ---- path tracing: sample the diffuse, tinted GGX, or white coat lobe ----
+                    p_spec = wp.clamp(luminance(fspec) / (luminance(fspec) + luminance(kd) + 1.0e-6), 0.1, 0.9)
+                    if luminance(kd) < 1.0e-4:
+                        p_spec = 1.0
+                    p_coat = float(0.0)
+                    if s.outer_coat > 0.0:
+                        base_energy = (1.0 - s.outer_coat) * luminance(fspec + kd)
+                        p_coat = wp.clamp(s.outer_coat / (s.outer_coat + base_energy), 0.03, 0.98)
+                    if wp.static(kit_reflection_budget):
+                        if depth == 0 and camera_mirror:
+                            sharp_camera_ray = r3 >= p_coat and r3 < p_coat + (1.0 - p_coat) * p_spec
+                    if depth == 0:
+                        mirror_glass_connection = (
+                            mirror_glass_connection and r3 >= p_coat and r3 < p_coat + (1.0 - p_coat) * p_spec
+                        )
+                    # Only a diffuse continuation samples the hemisphere for ambient visibility.
+                    if depth == 0 and r3 < p_coat + (1.0 - p_coat) * p_spec:
+                        first_ambient = wp.vec3(0.0)
+                    wi = wp.vec3(0.0)
+                    if r3 < p_coat:
+                        hvec = ggx_sample_h(s.n, 1.0, wp.randf(rng), wp.randf(rng))
+                        wi = reflect(-wo, hvec)
+                    elif r3 < p_coat + (1.0 - p_coat) * p_spec:
+                        if wp.static(kit_reflection_budget and glossy_direct_resampling):
+                            if depth == 0:
+                                primary_gloss_ray = textured_gloss
+                        alpha = wp.max(s.rough * s.rough, MIN_GGX_ALPHA)
+                        hvec = ggx_sample_h(s.n, alpha, wp.randf(rng), wp.randf(rng))
+                        wi = reflect(-wo, hvec)
                     else:
-                        d = wp.normalize(d * k + s.n * (k * cos_i - wp.sqrt(c2)))
-                # tint: half the absorption per interface crossing
-                throughput = wp.cw_mul(
-                    throughput, wp.vec3(wp.sqrt(s.albedo[0]), wp.sqrt(s.albedo[1]), wp.sqrt(s.albedo[2]))
-                )
-                o = s.p + d * 5.0e-4
-                continue
-
-            # first non-specular vertex: denoiser guides
-            if aov_done == 0:
-                aov_albedo = aov_albedo + s.albedo
-                aov_normal = aov_normal + s.n
-                aov_depth = aov_depth + path_len
-                aov_done = 1
-
-            # ---- direct lighting ----
-            l1 = r1
-            l2 = r2
-            if cfg.soft_shadows >= 2:
-                l1 = wp.float32(0.5) + wp.float32(sample) * 0.7548777
-                l2 = wp.float32(0.5) + wp.float32(sample) * 0.5698403
-                l1 = l1 - wp.floor(l1)
-                l2 = l2 - wp.floor(l2)
-            n_lights = wp.where(specular_path == 1, cfg.light_samples, cfg.light_samples_bounce)
-            radiance = radiance + wp.cw_mul(
-                throughput, direct_light(geo, mats, lights, s, wo, cfg.soft_shadows, l1, l2, n_lights, wp.randf(rng))
-            )
-
-            ndv = wp.max(wp.dot(s.n, wo), 1.0e-4)
-            fspec = glossy_reflectance(s, ndv)
-            kd = diffuse_reflectance(s, ndv)
-
-            if cfg.indirect == 2:
-                # ---- path tracing: sample diffuse or GGX lobe ----
-                p_spec = wp.clamp(luminance(fspec) / (luminance(fspec) + luminance(kd) + 1.0e-6), 0.1, 0.9)
-                if luminance(kd) < 1.0e-4:
-                    p_spec = 1.0
-                wi = wp.vec3(0.0)
-                if r3 < p_spec:
-                    alpha = wp.max(s.rough * s.rough, 0.002)
-                    hvec = ggx_sample_h(s.n, alpha, wp.randf(rng), wp.randf(rng))
-                    wi = reflect(-wo, hvec)
-                else:
-                    wi = cosine_dir(s.n, wp.randf(rng), wp.randf(rng))
-                ndl = wp.dot(s.n, wi)
-                if ndl <= 0.0 or wp.dot(s.ng, wi) <= 0.0:
-                    alive = int(0)
-                    break
-                # combined pdf of the two-lobe mixture
-                alpha2 = wp.max(s.rough * s.rough, 0.002)
-                hh = wp.normalize(wi + wo)
-                ndh = wp.max(wp.dot(s.n, hh), 1.0e-4)
-                pdf_spec = ggx_d(ndh, alpha2) * ndh / (4.0 * wp.max(wp.dot(wo, hh), 1.0e-4))
-                pdf_diff = ndl / PI
-                pdf = p_spec * pdf_spec + (1.0 - p_spec) * pdf_diff
-                throughput = wp.cw_mul(throughput, eval_brdf_cos(s, wo, wi)) / wp.max(pdf, 1.0e-6)
-                specular_path = 0
-                if depth >= 2:
-                    q = wp.clamp(wp.max(throughput[0], wp.max(throughput[1], throughput[2])), 0.05, 0.95)
-                    if r4 > q:
+                        r_diff_u = wp.randf(rng)
+                        r_diff_v = wp.randf(rng)
+                        if s.diffuse_normalization > 1.0:
+                            wi = clipped_cosine_sample(s.n, s.ng, r_diff_u, r_diff_v)
+                        else:
+                            wi = cosine_dir(s.n, r_diff_u, r_diff_v)
+                    ndl = wp.dot(s.n, wi)
+                    if ndl <= 0.0 or wp.dot(s.ng, wi) <= 0.0:
                         alive = int(0)
                         break
-                    throughput = throughput / q
-                o = s.p + s.ng * 2.0e-4
-                d = wi
-                continue
+                    # Use the full mixture PDF for all three sampling branches.
+                    alpha2 = wp.max(s.rough * s.rough, MIN_GGX_ALPHA)
+                    hh = wp.normalize(wi + wo)
+                    ndh = wp.max(wp.dot(s.n, hh), 1.0e-4)
+                    half_to_ray = ndh / (4.0 * wp.max(wp.dot(wo, hh), 1.0e-4))
+                    pdf_spec = ggx_d(ndh, alpha2) * half_to_ray
+                    pdf_diff = ndl / PI
+                    if s.diffuse_normalization > 1.0:
+                        pdf_diff *= s.diffuse_normalization
+                    pdf = p_spec * pdf_spec + (1.0 - p_spec) * pdf_diff
+                    if p_coat > 0.0:
+                        pdf = pdf * (1.0 - p_coat) + p_coat * half_to_ray / PI
+                    brdf = eval_brdf_cos(s, wo, wi, 0)
+                    if wp.static(kit_reflection_budget):
+                        if depth == 0 and sharp_camera_ray:
+                            broad = eval_brdf_cos(s, wo, wi, 1)
+                            glass_fraction = wp.cw_div(
+                                wp.max(brdf - broad, wp.vec3(0.0)), wp.max(brdf, wp.vec3(1.0e-10))
+                            )
+                        if depth == 1 and sharp_camera_ray and budget_opaque_reflection and s.rough <= 0.075:
+                            broad = eval_brdf_cos(s, wo, wi, 1)
+                            sharp_fraction = wp.cw_div(
+                                wp.max(brdf - broad, wp.vec3(0.0)), wp.max(brdf, wp.vec3(1.0e-10))
+                            )
+                            layered_reflector = s.outer_coat > 0.0
+                    throughput = wp.cw_mul(throughput, brdf) / wp.max(pdf, 1.0e-6)
+                    specular_path = 0
+                    refracted_light_path = False
+                    energy = wp.max(throughput[0], wp.max(throughput[1], throughput[2]))
+                    normal_roulette = depth >= 2 or (early_roulette != 0 and depth == 1 and energy < 0.65)
+                    budget_thinning = opaque_bounces == 2 and cfg.third_bounce_survival < 1.0
+                    if normal_roulette or budget_thinning:
+                        q = wp.where(normal_roulette, wp.clamp(energy, 0.05, 0.95), 1.0)
+                        if budget_thinning:
+                            # Protect indirect light after mirror and transmission events. Weight the
+                            # surviving paths by the full probability to preserve the expected radiance.
+                            q *= wp.where(optical_primary, cfg.optical_bounce_survival, cfg.third_bounce_survival)
+                        if r4 > q:
+                            alive = int(0)
+                            break
+                        throughput = throughput / q
+                    o = s.p + s.ng * 2.0e-4
+                    d = wi
+                    continue
 
-            # ---- approximate indirect diffuse ----
-            env_d = lights.ambient
-            if cfg.indirect == 1:
-                env_d = probe_irradiance(grid, s.p, s.n)
-            radiance = radiance + wp.cw_mul(throughput, wp.cw_mul(kd, env_d))
+                # ---- approximate indirect diffuse ----
+                env_d = lights.ambient
+                if indirect == 1:
+                    env_d = probe_irradiance(grid, s.p, s.n)
+                # Approximate the broad coat with the same ambient or probe term as diffuse,
+                # weighted by the hemispherical integral of its alpha=1 BRDF.
+                coat_response = s.outer_coat * (2.0 * (1.0 - wp.log(2.0))) / (1.0 + ndv)
+                broad_response = kd * (1.0 - s.outer_coat) + wp.vec3(coat_response)
+                radiance = radiance + wp.cw_mul(throughput, wp.cw_mul(broad_response, env_d))
+                fspec = fspec * (1.0 - s.outer_coat)
 
-            # ---- specular continuation for shiny surfaces, environment estimate for the rest ----
-            if s.rough < 0.3 and luminance(fspec) > 0.05:
-                wi = reflect(d, s.n)
-                if cfg.glossy_sampling != 0:
-                    alpha = wp.max(s.rough * s.rough, 0.002)
-                    hvec = ggx_sample_h(s.n, alpha, r3, r4)
-                    wi = reflect(d, hvec)
-                if wp.dot(wi, s.ng) <= 0.0:
-                    alive = int(0)
-                    break
-                throughput = wp.cw_mul(throughput, fspec)
-                o = s.p + s.ng * 2.0e-4
-                d = wp.normalize(wi)
-                continue
-            env_s = lights.ambient
-            if cfg.indirect == 1:
-                env_s = probe_irradiance(grid, s.p, wp.normalize(reflect(d, s.n)))
-            radiance = radiance + wp.cw_mul(throughput, wp.cw_mul(fspec, env_s))
-            alive = int(0)
-            break
-        if alive == 1 and cfg.indirect != 2:
-            # out of depth inside a specular chain (e.g. glass walls + water): close with the ambient estimate
-            env = lights.ambient
-            if cfg.indirect == 1:
-                env = probe_irradiance(grid, o, d)
-            radiance = radiance + wp.cw_mul(throughput, env)
-        # clamp fireflies
-        lum = luminance(radiance)
-        if lum > cfg.clamp:
-            radiance = radiance * (cfg.clamp / lum)
-        total = total + radiance
-    inv = 1.0 / wp.float32(cfg.spp)
-    radiance_out[cam, py, px] = total * inv
-    albedo_out[cam, py, px] = aov_albedo * inv
-    nl = wp.length(aov_normal)
-    normal_out[cam, py, px] = wp.where(nl > 0.0, aov_normal / nl, wp.vec3(0.0))
-    depth_out[cam, py, px] = aov_depth * inv
+                # ---- specular continuation for shiny surfaces, environment estimate for the rest ----
+                if s.rough < 0.3 and luminance(fspec) > 0.05:
+                    wi = reflect(d, s.n)
+                    if glossy_sampling != 0:
+                        alpha = wp.max(s.rough * s.rough, MIN_GGX_ALPHA)
+                        hvec = ggx_sample_h(s.n, alpha, r3, r4)
+                        wi = reflect(d, hvec)
+                    if wp.dot(wi, s.ng) <= 0.0:
+                        alive = int(0)
+                        break
+                    throughput = wp.cw_mul(throughput, fspec)
+                    o = s.p + s.ng * 2.0e-4
+                    d = wp.normalize(wi)
+                    continue
+                env_s = lights.ambient
+                if indirect == 1:
+                    env_s = probe_irradiance(grid, s.p, wp.normalize(reflect(d, s.n)))
+                radiance = radiance + wp.cw_mul(throughput, wp.cw_mul(fspec, env_s))
+                alive = int(0)
+                break
+            if alive == 1 and indirect != 2:
+                # out of depth inside a specular chain (e.g. glass walls + water): close with the ambient estimate
+                env = lights.ambient
+                if indirect == 1:
+                    env = probe_irradiance(grid, o, d)
+                radiance = radiance + wp.cw_mul(throughput, env)
+            if wp.static(kit_reflection_budget):
+                if luminance(budgeted_fraction) > 0.0:
+                    sharp_tail = wp.cw_mul(wp.max(radiance - before_receiver, wp.vec3(0.0)), budgeted_fraction)
+                    radiance += reflected_ambient - sharp_tail
+            # Apply the same firefly clamp as stochastic Fresnel, before weighting either branch.
+            lum = luminance(radiance)
+            if lum > cfg.clamp:
+                radiance = radiance * (cfg.clamp / lum)
+            total = total + radiance * path_weight
+        inv = 1.0 / wp.float32(spp)
+        radiance_out[cam, py, px] = total * inv
+        albedo_out[cam, py, px] = aov_albedo * inv
+        nl = wp.length(aov_normal)
+        geometric_guide = wp.where(nl > 0.0, aov_normal / nl, wp.vec3(0.0))
+        normal_out[cam, py, px] = geometric_guide
+        if cfg.water_receiver_guides:
+            filter_normal_out[cam, py, px] = wp.where(wp.length(filter_normal) > 0.0, filter_normal, geometric_guide)
+        depth_out[cam, py, px] = aov_depth * inv
+        if wp.static(marker_reflections):
+            marker_out[cam, py, px] = marker_glint
+        if cfg.reflection_history != 0:
+            reflection_id_out[cam, py, px] = reflection_id
+        if wp.static(glossy_direct_resampling):
+            if cfg.reflection_history:
+                gloss_out[cam, py, px] = gloss
+
+    wp.set_module_options({"fast_math": True}, module=render_kernel.module)
+    return render_kernel
+
+
+render_kernel = _make_render_kernel(False)
+_render_single_sample_pt = _make_render_kernel(True)
+_render_with_reflection_budget = _make_render_kernel(False, kit_reflection_budget=True)
+_render_single_sample_with_reflection_budget = _make_render_kernel(True, kit_reflection_budget=True)
+_render_single_sample_with_glossy_resampling = _make_render_kernel(True, glossy_direct_resampling=True)
+_render_single_sample_with_budget_and_resampling = _make_render_kernel(
+    True, kit_reflection_budget=True, glossy_direct_resampling=True
+)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -999,7 +2206,7 @@ def bake_probes_kernel(
         if le[0] + le[1] + le[2] > 0.0:
             continue
         if hit.geom < 0:
-            acc = acc + lights.dome
+            acc = acc + sample_dome(lights, mats, d)
             continue
         s = shade_surface(geo, mats, hit, p, d)
         if s.front == 0 and s.trans < 0.5:
@@ -1010,6 +2217,8 @@ def bake_probes_kernel(
             continue
         wo = -d
         # diffuse-only outgoing radiance at the hit: direct + previous-bounce indirect
+        s.albedo = s.albedo * (1.0 - s.outer_coat)
+        s.outer_coat = 0.0
         s.metal = 0.0
         s.spec = 0.0
         lo = direct_light(geo, mats, lights, s, wo, 1, wp.randf(rng), wp.randf(rng), 0, 0.5)
@@ -1150,13 +2359,31 @@ def to_srgb(x: wp.float32) -> wp.float32:
     return 1.055 * wp.pow(x, 1.0 / 2.4) - 0.055
 
 
-@wp.kernel
-def tonemap_kernel(color: wp.array(dtype=wp.vec3, ndim=3), exposure: wp.float32, out: wp.array(dtype=wp.uint8, ndim=4)):
-    cam, y, x = wp.tid()
-    c = color[cam, y, x] * exposure
+@wp.func
+def write_tonemapped_rgb(c: wp.vec3, cam: int, y: int, x: int, out: wp.array4d(dtype=wp.uint8)):
     out[cam, y, x, 0] = wp.uint8(wp.int32(to_srgb(aces(c[0])) * 255.0 + 0.5))
     out[cam, y, x, 1] = wp.uint8(wp.int32(to_srgb(aces(c[1])) * 255.0 + 0.5))
     out[cam, y, x, 2] = wp.uint8(wp.int32(to_srgb(aces(c[2])) * 255.0 + 0.5))
+    if out.shape[3] == 4:
+        out[cam, y, x, 3] = wp.uint8(255)
+
+
+@wp.kernel
+def tonemap_kernel(color: wp.array(dtype=wp.vec3, ndim=3), exposure: wp.float32, out: wp.array(dtype=wp.uint8, ndim=4)):
+    cam, y, x = wp.tid()
+    write_tonemapped_rgb(color[cam, y, x] * exposure, cam, y, x, out)
+
+
+@wp.kernel
+def tonemap_with_marker_glint(
+    color: wp.array3d(dtype=wp.vec3),
+    marker_glint: wp.array3d(dtype=wp.vec3),
+    exposure: float,
+    out: wp.array4d(dtype=wp.uint8),
+):
+    cam, y, x = wp.tid()
+    rgb = color[cam, y, x] + marker_glint[cam, y, x]
+    write_tonemapped_rgb(rgb * exposure, cam, y, x, out)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -1220,13 +2447,56 @@ def _empty(dtype, device):
     return wp.zeros(1, dtype=dtype, device=device)
 
 
+def _parallel_panes(scene):
+    """Mark materials used exclusively on thin geometry with two broad, opposing faces."""
+    panes = np.zeros(len(scene.materials) + 1, dtype=bool)  # The final slot is the fluid surface.
+    for index, material in enumerate(scene.materials):
+        if material.transmission <= 0.5 or material.ior == 1.0 or material.roughness > 0.0:
+            continue
+        static = scene.s_pos[scene.s_mat == index]
+        dynamic = scene.d_mat == index
+        groups = [static] if len(static) else []
+        groups.extend(scene.d_pos[dynamic & (scene.d_body == body)] for body in np.unique(scene.d_body[dynamic]))
+        if not groups:
+            continue
+        for triangles in groups:
+            tri = triangles.astype(np.float64)
+            points = np.unique(tri.reshape(-1, 3), axis=0)
+            if len(points) < 6:
+                break
+            _, _, axes = np.linalg.svd(points - points.mean(axis=0), full_matrices=False)
+            extent = np.ptp(points @ axes.T, axis=0)
+            thickness_ratio = extent[-1] / max(extent[1], 1.0e-12)
+            if not 1.0e-5 < thickness_ratio <= 0.05:
+                break
+            cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            area = np.linalg.norm(cross, axis=1)
+            projected = cross @ axes[-1]
+            front, back = projected > 0.999 * area, projected < -0.999 * area
+            if min(area[front].sum(), area[back].sum()) < 0.4 * area.sum():
+                break
+        else:
+            panes[index] = True
+    return panes
+
+
 class WarpRenderer:
-    def __init__(self, scene, device="cuda:0", ambient=0.0, water_ior=1.333, lights_visible=True):
+    def __init__(
+        self,
+        scene,
+        device="cuda:0",
+        ambient=0.0,
+        water_ior=1.333,
+        lights_visible=True,
+        *,
+        water_roughness=0.0,
+        approximate_pane_shadows=False,
+    ):
         self.device = device
         self.scene = scene
         wp.init()
         with wp.ScopedDevice(device):
-            self._build_materials(scene, water_ior)
+            self._build_materials(scene, water_ior, water_roughness, approximate_pane_shadows)
             self._build_lights(scene, ambient)
             self._build_geometry(scene)
         self.grid = ProbeGrid()
@@ -1239,22 +2509,50 @@ class WarpRenderer:
         self.lights_visible = lights_visible
         # The water surface changes topology every frame, so its BVH is rebuilt (not refit): LBVH builds fastest.
         self.water_bvh = "lbvh"
-        self.water_smooth = 3  # neighbour-averaging passes over the water's vertex normals
+        self.water_smooth = 3  # neighbour-averaging passes for inferred normals
         self.bake_seconds = 0.0
         self._buffers = {}
+        self._last_body_q = None
 
     # -- setup --
-    def _build_materials(self, scene, water_ior):
+    def _build_materials(self, scene, water_ior, water_roughness, approximate_pane_shadows):
         mats = list(scene.materials)
         from omnigibson.render_backends.warp_renderer.extract import Material
 
         mats.append(
-            Material(name="water", base_color=(0.93, 0.97, 1.0), roughness=0.0, transmission=1.0, ior=water_ior)
+            Material(
+                name="water", base_color=(1.0, 1.0, 1.0), roughness=water_roughness, transmission=1.0, ior=water_ior
+            )
         )
         self.water_mat = len(mats) - 1
+        markers = getattr(scene, "marker_materials", {})
+        self._marker_material = None
+        if markers:
+            marker_flags = np.zeros(len(mats), dtype=bool)
+            marker_flags[list(markers.values())] = True
+            self._marker_material = wp.array(marker_flags, dtype=wp.bool, device=self.device)
         m = Materials()
         dev = self.device
         m.base = wp.array(np.array([x.base_color for x in mats], dtype=np.float32), dtype=wp.vec3, device=dev)
+        emission = np.maximum(np.array([getattr(x, "emission", (0.0, 0.0, 0.0)) for x in mats], dtype=np.float32), 0.0)
+        m.has_emission = bool(np.any(emission))
+        m.emission = wp.array(emission, dtype=wp.vec3, device=dev)
+        self.max_emission_luminance = float(np.max(emission @ np.array([0.2126, 0.7152, 0.0722])))
+        albedo_offsets = np.array([getattr(x, "albedo_add", 0.0) for x in mats], dtype=np.float32)
+        m.albedo_add = wp.array(albedo_offsets, dtype=wp.float32, device=dev)
+        bitmap_flags = [getattr(x, "vray_bitmap", None) for x in mats]
+        m.vray_bitmap = wp.array(
+            np.array([x.height_bump if flag is None else flag for x, flag in zip(mats, bitmap_flags)], dtype=np.bool_),
+            dtype=wp.bool,
+            device=dev,
+        )
+        workflow = []
+        for material in mats:
+            if getattr(material, "preview_specular_workflow", False):
+                workflow.append(PREVIEW_SPECULAR if material.preview_specular_srgb else PREVIEW_SPECULAR_RAW)
+            else:
+                workflow.append(PREVIEW_METALLIC if getattr(material, "preview_metallic_workflow", False) else 0)
+        m.preview_workflow = wp.array(workflow, dtype=wp.int32, device=dev)
         m.rough = wp.array(np.array([x.roughness for x in mats], dtype=np.float32), device=dev)
         m.metal = wp.array(np.array([x.metallic for x in mats], dtype=np.float32), device=dev)
         m.spec = wp.array(np.array([x.specular for x in mats], dtype=np.float32), device=dev)
@@ -1263,20 +2561,78 @@ class WarpRenderer:
         m.tex_r0 = wp.array(np.array([x.tex_r0 for x in mats], dtype=np.int32), device=dev)
         m.trans = wp.array(np.array([x.transmission for x in mats], dtype=np.float32), device=dev)
         m.ior = wp.array(np.array([x.ior for x in mats], dtype=np.float32), device=dev)
+        panes = _parallel_panes(scene) if approximate_pane_shadows else np.zeros(len(mats), dtype=bool)
+        m.parallel_pane = wp.array(panes, dtype=wp.bool, device=dev)
+        m.thin_walled = wp.array(
+            [getattr(material, "thin_walled", False) for material in mats], dtype=wp.bool, device=dev
+        )
+        m.outer_coat_ior = wp.array(np.array([x.outer_coat_ior for x in mats], dtype=np.float32), device=dev)
         for field in ("tex_diffuse", "tex_gloss", "tex_metal", "tex_normal"):
             setattr(m, field, wp.array(np.array([getattr(x, field) for x in mats], dtype=np.int32), device=dev))
+        m.height_bump = wp.array(np.array([x.height_bump for x in mats], dtype=np.bool_), dtype=wp.bool, device=dev)
+        m.normal_map_scale = wp.array(
+            np.asarray([getattr(x, "normal_map_scale", (1.0, 1.0)) for x in mats], np.float32),
+            dtype=wp.vec2,
+            device=dev,
+        )
+        m.normal_map_srgb = wp.array([getattr(x, "normal_map_srgb", 1) for x in mats], dtype=wp.int32, device=dev)
         m.tex_refl = wp.array(np.array([x.tex_reflection for x in mats], dtype=np.int32), device=dev)
+        m.tex_transmission = wp.array([getattr(x, "tex_transmission", -1) for x in mats], dtype=wp.int32, device=dev)
+        m.adapt_mapped_normal = wp.array(
+            [getattr(x, "adapt_mapped_normal", False) for x in mats], dtype=wp.bool, device=dev
+        )
+        rough_influence = [getattr(x, "roughness_texture_influence", 1.0) for x in mats]
+        rough_textures = [
+            getattr(x, "tex_roughness", -1) if influence > 0.0 else -1 for x, influence in zip(mats, rough_influence)
+        ]
+        scalar_map_channels = [getattr(x, "scalar_map_channels", (-1, -1)) for x in mats]
+        m.has_scalar_roughness = any(
+            texture >= 0 and channels[0] >= 0 for texture, channels in zip(rough_textures, scalar_map_channels)
+        )
+        m.tex_roughness = wp.array(rough_textures, dtype=wp.int32, device=dev)
+        m.metallic_texture_influence = wp.array(
+            [getattr(x, "metallic_texture_influence", 1.0) for x in mats], dtype=wp.float32, device=dev
+        )
+        m.scalar_map_channels = wp.array(np.asarray(scalar_map_channels, np.int32), dtype=wp.vec2i, device=dev)
+        m.scalar_map_srgb = wp.array(
+            np.asarray([getattr(x, "scalar_map_srgb", (0, 0)) for x in mats], np.int32), dtype=wp.vec2i, device=dev
+        )
+        m.roughness_texture_influence = wp.array(rough_influence, dtype=wp.float32, device=dev)
         texels, offsets, ws, hs, off = [], [], [], [], 0
+        stored = {}
+        scalar_texels, scalar_off = [], 0
         for img in scene.textures:
             h, w = img.shape[:2]
-            packed = img.astype(np.uint32)
-            packed = packed[..., 0] | (packed[..., 1] << 8) | (packed[..., 2] << 16) | (packed[..., 3] << 24)
-            texels.append(packed.reshape(-1))
-            offsets.append(off)
+            # Use sparse comparisons to find candidates, then check all texels before sharing data.
+            preview = img[:: max(1, h // 8), :: max(1, w // 8)]
+            if np.all(preview == img[0, 0]) and np.all(img == img[0, 0]):
+                img = img[:1, :1]
+                preview = img
+                h = w = 1
+            compact = img.shape[-1] == 2
+            key = (h, w, compact, preview.tobytes())
+            matches = stored.setdefault(key, [])
+            offset = next((pos for match, pos in matches if np.array_equal(img, match)), None)
+            if offset is None:
+                # The sampler reads the first byte from the least significant bits.
+                # Reinterpret the contiguous bytes directly without widening each channel first.
+                pixels = np.ascontiguousarray(img, dtype=np.uint8)
+                if compact:
+                    scalar_texels.append(pixels.view("<u2").reshape(-1))
+                    offset = -scalar_off - 1
+                    scalar_off += w * h
+                else:
+                    texels.append(pixels.view("<u4").reshape(-1))
+                    offset = off
+                    off += w * h
+                matches.append((img, offset))
+            offsets.append(offset)
             ws.append(w)
             hs.append(h)
-            off += w * h
         m.texels = wp.array(np.concatenate(texels) if texels else np.zeros(1, np.uint32), dtype=wp.uint32, device=dev)
+        m.gloss_texels = wp.array(
+            np.concatenate(scalar_texels) if scalar_texels else np.zeros(1, np.uint16), dtype=wp.uint16, device=dev
+        )
         m.tex_offset = wp.array(np.array(offsets or [0], np.int32), device=dev)
         m.tex_w = wp.array(np.array(ws or [1], np.int32), device=dev)
         m.tex_h = wp.array(np.array(hs or [1], np.int32), device=dev)
@@ -1285,7 +2641,7 @@ class WarpRenderer:
             np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4).astype(np.float32), device=dev
         )
         self.mats = m
-        self.texture_bytes = int(off * 4)
+        self.texture_bytes = int(off * 4 + scalar_off * 2)
 
     def _build_lights(self, scene, ambient):
         rects = scene.lights.rects[:MAX_LIGHTS]
@@ -1304,6 +2660,17 @@ class WarpRenderer:
         lights.kind = wp.array(np.array([r.get("kind", 0) for r in rects] or [0], np.int32), device=dev)
         lights.center, lights.u, lights.v = arr("center"), arr("u"), arr("v")
         lights.normal, lights.radiance = arr("normal"), arr("radiance")
+        lobe_scales = [(float(r.get("diffuse", 1.0)), float(r.get("specular", 1.0))) for r in rects]
+        lights.lobe_scale = wp.array(lobe_scales or [(1.0, 1.0)], dtype=wp.vec2, device=dev)
+        lights.has_lobe_control = any(scale != (1.0, 1.0) for scale in lobe_scales)
+        cones = []
+        for emitter in rects:
+            outer = math.radians(emitter.get("cone_angle", 180.0))
+            spread = outer * emitter.get("cone_softness", 0.0)
+            inner = outer - spread
+            cones.append((math.cos(outer), math.cos(inner), inner, 1.0 / spread if spread > 0.0 else 0.0))
+        lights.cone = wp.array(cones or [(-1.0, -1.0, 0.0, 0.0)], dtype=wp.vec4, device=dev)
+        lights.has_cones = any("cone_angle" in emitter for emitter in rects)
         lights.radius = wp.array(np.array([r.get("radius", 0.0) for r in rects] or [0], np.float32), device=dev)
         lights.area = wp.array(np.array([area(r) for r in rects] or [0], np.float32), device=dev)
         power = [
@@ -1311,45 +2678,176 @@ class WarpRenderer:
         ]
         lights.power = wp.array(np.array(power or [0], np.float32), device=dev)
         lights.dome = wp.vec3(*scene.lights.dome)
+        lights.dome_texture = scene.lights.dome_texture
+        lights.dome_from_world = wp.mat33(*scene.lights.dome_from_world.reshape(-1).tolist())
         lights.ambient = wp.vec3(ambient, ambient, ambient)
+        if lights.count > 4:
+            self._build_light_proposals(lights, rects, power, scene.s_pos)
         self.lights = lights
-        # firefly clamp: the brightest emitter (lights, the dome, or the constant ambient)
+        # firefly clamp: the brightest emitter or the constant ambient
         lum = [
             0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] for c in [r["radiance"] for r in rects] + [scene.lights.dome]
         ]
-        self.max_light_luminance = float(max(lum + [ambient, 1.0]))
+        self.max_light_luminance = float(max(lum + [self.max_emission_luminance, ambient, 1.0]))
+
+    def _build_light_proposals(self, lights, emitters, power, static_positions):
+        """Build a spatial alias table once for this static set of lights."""
+        power = np.maximum(np.asarray(power, dtype=np.float64), 0.0)
+        if not np.isfinite(power).all() or power.sum() <= 0.0:
+            return
+        power /= power.sum()
+        centers = np.asarray([r["center"] for r in emitters], dtype=np.float64)
+        if not np.isfinite(centers).all():
+            return
+        # Cover the emitters and the adjacent space. Rays outside the grid can still sample every light.
+        cell = 2.0
+        origin, upper = centers.min(axis=0) - cell, centers.max(axis=0) + cell
+        if lights.has_cones and len(static_positions):
+            origin = np.minimum(origin, static_positions.min(axis=(0, 1)))
+            upper = np.maximum(upper, static_positions.max(axis=(0, 1)))
+        shape = np.maximum(np.ceil((upper - origin) / cell), 1.0)
+        while np.prod(shape) > 16000:
+            cell *= 1.25
+            shape = np.maximum(np.ceil((upper - origin) / cell), 1.0)
+        nx, ny, nz = (int(length) for length in shape)
+        z, y, x = np.indices((nz, ny, nx), dtype=np.float64)
+        positions = origin + (np.stack((x, y, z), axis=-1).reshape(-1, 3) + 0.5) * cell
+        delta = positions[:, None, :] - centers
+        normals = np.asarray([r["normal"] for r in emitters])
+        radii = np.asarray([r.get("radius", 0.0) for r in emitters])
+        sphere = np.asarray([r.get("kind", 0) == 2 for r in emitters])
+        distance_sq = np.maximum(np.sum(delta * delta, axis=2), np.maximum(radii * radii, 0.2))
+        cosine = np.maximum(np.sum(delta * normals, axis=2) / np.sqrt(distance_sq), 0.05)
+        cosine[:, sphere] = 1.0
+        mass = power * cosine / distance_sq
+        if lights.has_cones:
+            axes = np.sum(delta * normals, axis=2) / np.maximum(np.linalg.norm(delta, axis=2), 1e-6)
+            angle = np.arccos(np.clip(axes, -1.0, 1.0))
+            outer = np.deg2rad([r.get("cone_angle", 180.0) for r in emitters])
+            spread = outer * np.array([r.get("cone_softness", 0.0) for r in emitters])
+            transition = np.clip((angle - (outer - spread)) / np.maximum(spread, 1e-9), 0.0, 1.0)
+            # The global power mixture below still gives off-center emitters a chance to be sampled.
+            mass *= 1.0 - transition * transition * (3.0 - 2.0 * transition)
+        mass /= np.maximum(mass.sum(axis=1, keepdims=True), 1.0e-20)
+        # The global power mixture and floor keep every light selectable, including outside the grid.
+        mass = 0.9 * mass + 0.1 * power + 1.0e-7
+        mass /= mass.sum(axis=1, keepdims=True)
+        probabilities = np.ones_like(mass, dtype=np.float32)
+        aliases = np.tile(np.arange(lights.count, dtype=np.int32), (len(mass), 1))
+        for row, weights in enumerate(mass * lights.count):
+            small = np.flatnonzero(weights < 1.0).tolist()
+            large = np.flatnonzero(weights >= 1.0).tolist()
+            while small and large:
+                lo, hi = small.pop(), large.pop()
+                probabilities[row, lo] = weights[lo]
+                aliases[row, lo] = hi
+                weights[hi] -= 1.0 - weights[lo]
+                (small if weights[hi] < 1.0 else large).append(hi)
+
+        lights.proposal_probability = wp.array(probabilities.ravel(), dtype=wp.float32, device=self.device)
+        lights.proposal_alias = wp.array(aliases.ravel(), dtype=wp.int32, device=self.device)
+        lights.proposal_pdf = wp.array(mass.astype(np.float32).ravel(), dtype=wp.float32, device=self.device)
+        lights.proposal_origin = wp.vec3(*origin)
+        lights.proposal_cell = cell
+        lights.proposal_shape = wp.vec3i(nx, ny, nz)
+
+    def _attach_closed_media(self, scene, geo):
+        """Assign an optical medium only to a single outward-facing, watertight shell."""
+        groups = ((scene.s_pos, scene.s_mat), (scene.d_pos, scene.d_mat))
+        offsets = [0, 0]
+        assignments = []
+        indices_of_refraction = []
+        material_ior = np.asarray([m.ior for m in scene.materials])
+        clear = (
+            np.asarray(
+                [m.transmission > 0.5 and not getattr(m, "thin_walled", False) for m in scene.materials], dtype=bool
+            )
+            & np.isfinite(material_ior)
+            & (material_ior > 0.0)
+        )
+        for _, body, count in getattr(scene, "mesh_paths", ()):
+            group = int(body >= 0)
+            start = offsets[group]
+            offsets[group] += count
+            positions, materials = groups[group]
+            if count < 4 or offsets[group] > len(positions):
+                continue
+            span = slice(start, offsets[group])
+            tags = materials[span]
+            if not np.all(clear[tags]) or np.ptp(material_ior[tags]) > 1.0e-6:
+                continue
+            triangles = positions[span]
+            _, vertices = np.unique(triangles.reshape(-1, 3), axis=0, return_inverse=True)
+            vertices = vertices.reshape(-1, 3)
+            directed = np.stack((vertices, np.roll(vertices, -1, axis=1)), axis=-1).reshape(-1, 2)
+            if np.any(directed[:, 0] == directed[:, 1]):
+                continue
+            edges = np.sort(directed, axis=1)
+            order = np.lexsort((edges[:, 1], edges[:, 0]))
+            edges = edges[order]
+            ascending = directed[order, 0] < directed[order, 1]
+            if (
+                len(edges) % 2
+                or not np.array_equal(edges[::2], edges[1::2])
+                or np.any(ascending[::2] == ascending[1::2])
+                or np.any(np.all(edges[:-2] == edges[2:], axis=1))
+            ):
+                continue
+            # Pairing the directed edges gives the neighboring face across each edge.
+            neighbors = np.empty((count, 3), dtype=np.int32)
+            neighbors.reshape(-1)[order] = (order.reshape(-1, 2)[:, ::-1] // 3).ravel()
+            visited = {0}
+            pending = [0]
+            while pending:
+                for neighbor in neighbors[pending.pop()].tolist():
+                    if neighbor not in visited:
+                        visited.add(neighbor)
+                        pending.append(neighbor)
+            if len(visited) != count:
+                continue
+            local = triangles.astype(np.float64) - triangles[0, 0]
+            volume = np.einsum("ij,ij->", local[:, 0], np.cross(local[:, 1], local[:, 2]))
+            if not np.isfinite(volume) or volume <= 0.0:
+                continue
+            assignments.append((group, span))
+            indices_of_refraction.append(float(material_ior[tags[0]]))
+
+        self.closed_dielectrics = 0
+        if len(assignments) >= 2 and offsets == [len(scene.s_pos), len(scene.d_pos)]:
+            identities = [np.full(len(positions), -1, np.int32) for positions, _ in groups]
+            for medium, (group, span) in enumerate(assignments):
+                identities[group][span] = medium
+            geo.s_medium = wp.array(identities[0], dtype=wp.int32, device=self.device)
+            geo.d_medium = wp.array(identities[1], dtype=wp.int32, device=self.device)
+            geo.medium_ior = wp.array(indices_of_refraction, dtype=wp.float32, device=self.device)
+            self.closed_dielectrics = len(assignments)
 
     def _build_geometry(self, scene):
         dev = self.device
         g = Geometry()
         g.water_mat = self.water_mat
+        self._attach_closed_media(scene, g)
         sp = scene.s_pos.reshape(-1, 3)
-        if len(sp) == 0:
-            # e.g. OmniGibson, where every mesh belongs to a body: warp cannot build a BVH over zero triangles, so
-            # keep one degenerate triangle far away
-            sp = np.full((3, 3), 1.0e6, np.float32)
-        self.s_pts = wp.array(sp, dtype=wp.vec3, device=dev)
         # BVH groups: 0 opaque, 1 transmissive (glass), so shadow rays can use any-hit queries on the opaque group
         trans = np.array([m.transmission > 0.0 for m in scene.materials] + [True], np.int32)
-        s_groups = trans[scene.s_mat] if len(scene.s_pos) else np.zeros(len(sp) // 3, np.int32)
-        self.s_mesh = wp.Mesh(
-            points=self.s_pts,
-            indices=wp.array(np.arange(len(sp), dtype=np.int32), device=dev),
-            bvh_constructor="sah",
-            bvh_leaf_size=BVH_LEAF_SIZE,
-            groups=wp.array(s_groups.astype(np.int32), dtype=wp.int32, device=dev),
-        )
-        g.s_pts = self.s_pts
-        n_static = len(sp) // 3
-        g.s_nrm = wp.array(
-            scene.s_nrm.reshape(-1, 3) if len(scene.s_pos) else np.zeros((3, 3), np.float32), dtype=wp.vec3, device=dev
-        )
-        g.s_uv = wp.array(
-            scene.s_uv.reshape(-1, 2) if len(scene.s_pos) else np.zeros((3, 2), np.float32), dtype=wp.vec2, device=dev
-        )
-        g.s_mat = wp.array(
-            scene.s_mat if len(scene.s_pos) else np.zeros(n_static, np.int32), dtype=wp.int32, device=dev
-        )
+        self.s_mesh = None
+        if len(sp):
+            g.s_pts = wp.array(sp, dtype=wp.vec3, device=dev)
+            g.s_nrm = wp.array(scene.s_nrm.reshape(-1, 3), dtype=wp.vec3, device=dev)
+            g.s_uv = wp.array(scene.s_uv.reshape(-1, 2), dtype=wp.vec2, device=dev)
+            g.s_mat = wp.array(scene.s_mat, dtype=wp.int32, device=dev)
+            self.s_mesh = wp.Mesh(
+                points=g.s_pts,
+                indices=wp.array(np.arange(len(sp), dtype=np.int32), device=dev),
+                bvh_constructor="sah",
+                bvh_leaf_size=BVH_LEAF_SIZE,
+                groups=wp.array(trans[scene.s_mat], dtype=wp.int32, device=dev),
+            )
+        else:
+            g.s_pts = _empty(wp.vec3, dev)
+            g.s_nrm = _empty(wp.vec3, dev)
+            g.s_uv = _empty(wp.vec2, dev)
+            g.s_mat = _empty(wp.int32, dev)
         nd = len(scene.d_pos)
         self.d_mesh = None
         if nd:
@@ -1366,16 +2864,24 @@ class WarpRenderer:
             g.d_uv, g.d_mat = _empty(wp.vec2, dev), _empty(wp.int32, dev)
         g.w_pts, g.w_nrm, g.w_idx = _empty(wp.vec3, dev), _empty(wp.vec3, dev), _empty(wp.int32, dev)
         self.w_mesh = None
+        g.d_body = self.d_body if nd else _empty(wp.int32, dev)
         self.geo = g
         self._mesh_ids = np.zeros(3, dtype=np.uint64)
-        self._mesh_ids[0] = self.s_mesh.id
+        if self.s_mesh is not None:
+            self._mesh_ids[0] = self.s_mesh.id
         self.geo.mesh = wp.array(self._mesh_ids, dtype=wp.uint64, device=dev)
+        self.geo.shadow_roots = wp.empty(4, dtype=wp.int32, device=dev)
+        wp.launch(cache_shadow_roots, 4, inputs=[self.geo.mesh], outputs=[self.geo.shadow_roots], device=dev)
 
     # -- per frame --
     def set_body_q(self, body_q):
         if self.d_mesh is None and len(self.scene.d_pos) == 0:
             return
-        bq = wp.array(np.asarray(body_q, np.float32), dtype=wp.transform, device=self.device)
+        poses = np.asarray(body_q, np.float32)
+        # Camera captures can share a physics state even when their viewpoints differ.
+        if self.d_mesh is not None and np.array_equal(poses, self._last_body_q):
+            return
+        bq = wp.array(poses, dtype=wp.transform, device=self.device)
         n = len(self.scene.d_pos) * 3
         wp.launch(
             pose_dynamic_kernel,
@@ -1395,8 +2901,12 @@ class WarpRenderer:
             )
             self._mesh_ids[1] = self.d_mesh.id
             self.geo.mesh = wp.array(self._mesh_ids, dtype=wp.uint64, device=self.device)
+            wp.launch(
+                cache_shadow_roots, 4, inputs=[self.geo.mesh], outputs=[self.geo.shadow_roots], device=self.device
+            )
         else:
             self.d_mesh.refit()
+        self._last_body_q = poses.copy()
 
     def set_water(self, points, indices, normals=None):
         dev = self.device
@@ -1405,31 +2915,50 @@ class WarpRenderer:
             self._mesh_ids[2] = 0
             self.geo.mesh = wp.array(self._mesh_ids, dtype=wp.uint64, device=dev)
             return
-        points = np.asarray(points, np.float32)
-        indices = np.asarray(indices, np.int32).reshape(-1)
-        if normals is None or len(normals) != len(points):
-            tri = indices.reshape(-1, 3)
-            fn = np.cross(points[tri[:, 1]] - points[tri[:, 0]], points[tri[:, 2]] - points[tri[:, 0]])
-            normals = np.zeros_like(points)
-            for k in range(3):
-                np.add.at(normals, tri[:, k], fn)
-            normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
-        self.geo.w_pts = wp.array(points, dtype=wp.vec3, device=dev)
-        self.geo.w_idx = wp.array(indices, dtype=wp.int32, device=dev)
-        self.geo.w_nrm = wp.array(np.asarray(normals, np.float32), dtype=wp.vec3, device=dev)
-        # The reconstructed MPM surface is bumpy at the voxel scale; refracting through it sparkles. Average each
-        # vertex normal with its neighbours' (shading only; the geometry is unchanged).
-        acc = wp.empty_like(self.geo.w_nrm)
-        for _ in range(self.water_smooth):
-            acc.zero_()
-            wp.launch(
-                smooth_normals_scatter,
-                dim=len(indices) // 3,
-                inputs=[self.geo.w_idx, self.geo.w_nrm],
-                outputs=[acc],
-                device=dev,
-            )
-            wp.launch(normalize_kernel, dim=len(points), inputs=[acc], outputs=[self.geo.w_nrm], device=dev)
+        if (
+            isinstance(points, wp.array)
+            and points.dtype == wp.vec3
+            and isinstance(indices, wp.array)
+            and indices.dtype == wp.int32
+            and isinstance(normals, wp.array)
+            and normals.dtype == wp.vec3
+            and len(normals) == len(points)
+        ):
+            # Newton can reuse its extraction buffers for another camera or viewer.
+            # Own the mesh arrays so another extraction cannot invalidate this BVH.
+            self.geo.w_pts = wp.clone(points, device=dev)
+            self.geo.w_idx = wp.clone(indices.flatten(), device=dev)
+            self.geo.w_nrm = wp.clone(normals, device=dev)
+        else:
+            points = points.numpy() if isinstance(points, wp.array) else points
+            indices = indices.numpy() if isinstance(indices, wp.array) else indices
+            normals = normals.numpy() if isinstance(normals, wp.array) else normals
+            points = np.asarray(points, np.float32)
+            indices = np.asarray(indices, np.int32).reshape(-1)
+            inferred_normals = normals is None or len(normals) != len(points)
+            if inferred_normals:
+                tri = indices.reshape(-1, 3)
+                fn = np.cross(points[tri[:, 1]] - points[tri[:, 0]], points[tri[:, 2]] - points[tri[:, 0]])
+                normals = np.zeros_like(points)
+                for k in range(3):
+                    np.add.at(normals, tri[:, k], fn)
+                normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+            self.geo.w_pts = wp.array(points, dtype=wp.vec3, device=dev)
+            self.geo.w_idx = wp.array(indices, dtype=wp.int32, device=dev)
+            self.geo.w_nrm = wp.array(np.asarray(normals, np.float32), dtype=wp.vec3, device=dev)
+            # Fluid reconstruction already smooths its supplied normals.
+            if inferred_normals and self.water_smooth > 0:
+                acc = wp.empty_like(self.geo.w_nrm)
+                for _ in range(self.water_smooth):
+                    acc.zero_()
+                    wp.launch(
+                        smooth_normals_scatter,
+                        dim=len(indices) // 3,
+                        inputs=[self.geo.w_idx, self.geo.w_nrm],
+                        outputs=[acc],
+                        device=dev,
+                    )
+                    wp.launch(normalize_kernel, dim=len(points), inputs=[acc], outputs=[self.geo.w_nrm], device=dev)
         self.w_mesh = wp.Mesh(points=self.geo.w_pts, indices=self.geo.w_idx, bvh_constructor=self.water_bvh)
         self._mesh_ids[2] = self.w_mesh.id
         self.geo.mesh = wp.array(self._mesh_ids, dtype=wp.uint64, device=dev)
@@ -1487,8 +3016,28 @@ class WarpRenderer:
             self._buffers[key] = wp.zeros(shape, dtype=dtype, device=self.device)
         return self._buffers[key]
 
-    def render(self, cameras, width, height, preset="probe", exposure=1.0, seed=0, return_aovs=False, **overrides):
-        """Render ``cameras`` (list of dicts with pos, look_at, fov) into an (N, H, W, 3) uint8 array."""
+    def set_material_colors(self, colors):
+        """Update linear base colors for the given material indices."""
+        for index, color in colors.items():
+            value = wp.array([color], dtype=wp.vec3, device=self.device)
+            wp.copy(self.mats.base, value, dest_offset=index, count=1)
+
+    def render(
+        self,
+        cameras,
+        width,
+        height,
+        preset="probe",
+        exposure=1.0,
+        seed=0,
+        return_aovs=False,
+        *,
+        tonemap=True,
+        **overrides,
+    ):
+        """Render RGB and optionally return AOVs. With tonemap=False, the RGB result is None."""
+        if not tonemap and not return_aovs:
+            raise ValueError("Render without tonemapping requires return_aovs=True.")
         p = dict(PRESETS[preset])
         p.update(overrides)
         if p["indirect"] == 1 and not self.grid.enabled:
@@ -1498,15 +3047,53 @@ class WarpRenderer:
             # do not shimmer in video (only stochastic tiers take a per-frame seed).
             seed = 0
         cfg = Settings()
+        cfg.max_opaque_bounces = int(p.get("max_opaque_bounces", 0))
         cfg.spp, cfg.max_depth = p["spp"], p["max_depth"]
+        cfg.clear_surface_guides = bool(p.get("clear_surface_guides", False)) and cfg.spp == 1
+        cfg.water_receiver_guides = bool(p.get("water_receiver_guides", False)) and cfg.clear_surface_guides
+        cfg.split_primary_water = (
+            bool(p.get("split_primary_water", False))
+            and self.w_mesh is not None
+            and cfg.clear_surface_guides
+            and p["indirect"] == 2
+        )
+        cfg.early_roulette = int(p.get("early_roulette", False))
+        cfg.polished_light_hits = int(p.get("polished_light_hits", False))
+        cfg.ambient_fill = float(p.get("ambient_fill", 0.0))
+        cfg.third_bounce_survival = float(p.get("third_bounce_survival", 1.0))
+        cfg.optical_bounce_survival = float(p.get("optical_bounce_survival", cfg.third_bounce_survival))
+        moved_bodies = p.get("reflection_history_bodies")
+        cfg.reflection_history = int(moved_bodies is not None and cfg.spp == 1)
+        if cfg.reflection_history:
+            cfg.moved_bodies = moved_bodies
         cfg.soft_shadows, cfg.indirect, cfg.glossy_sampling = p["soft_shadows"], p["indirect"], p["glossy_sampling"]
         cfg.seed, cfg.exposure, cfg.lights_visible = seed, exposure, int(self.lights_visible)
-        cfg.clamp = float(p.get("clamp", self.max_light_luminance))
+        cfg.clamp = float(p.get("clamp", max(self.max_light_luminance, cfg.ambient_fill)))
+        # Limit rare indirect emitter hits before denoising. Keep direct
+        # transmission and specular paths at their original intensity.
+        cfg.indirect_water_limit = (
+            0.2 * self.max_light_luminance
+            if self.w_mesh is not None and p.get("filter_water_fireflies", False)
+            else 0.0
+        )
         cfg.light_samples = int(p.get("light_samples", 0))
         cfg.light_samples_bounce = int(p.get("light_samples_bounce", cfg.light_samples))
         n = len(cameras)
         dev = self.device
         cam_pos = wp.array(np.array([c["pos"] for c in cameras], np.float32), dtype=wp.vec3, device=dev)
+        cfg.nested_media = cfg.indirect == 2 and self.closed_dielectrics >= 2
+        initial_media = self._buffer("initial_media", (n,), wp.vec4i)
+        initial_media_count = self._buffer("initial_media_count", (n,), wp.int32)
+        if cfg.nested_media:
+            seen = self._buffer("seen_media", (n, self.closed_dielectrics), wp.int32)
+            seen.zero_()
+            wp.launch(
+                camera_media,
+                n,
+                inputs=[self.geo, cam_pos, seen],
+                outputs=[initial_media, initial_media_count],
+                device=dev,
+            )
         cam_rot = wp.array(
             np.array([look_at_rotation(c["pos"], c["look_at"], c.get("up", (0, 0, 1))) for c in cameras], np.float32),
             dtype=wp.mat33,
@@ -1518,11 +3105,83 @@ class WarpRenderer:
         albedo = self._buffer("albedo", shape, wp.vec3)
         normal = self._buffer("normal", shape, wp.vec3)
         depth = self._buffer("depth", shape, wp.float32)
+        reflection_shape = shape if cfg.reflection_history else (1, 1, 1)
+        reflection_id = self._buffer("reflection_id", reflection_shape, wp.int32)
+        guide_shape = shape if cfg.water_receiver_guides else (1, 1, 1)
+        filter_normal = self._buffer("filter_normal", guide_shape, wp.vec3)
+        tile_columns = (width + RENDER_TILE_WIDTH - 1) // RENDER_TILE_WIDTH
+        tile_rows = (height + RENDER_TILE_HEIGHT - 1) // RENDER_TILE_HEIGHT
+        use_single_sample_pt = (
+            cfg.spp == 1
+            and cfg.indirect == 2
+            and cfg.soft_shadows == 1
+            and cfg.glossy_sampling == 1
+            and cfg.early_roulette == 1
+            and cfg.polished_light_hits == 1
+            and cfg.max_opaque_bounces in (3, 4)
+            and cfg.light_samples_bounce == 1
+            and cfg.light_samples == 4
+        )
+        use_reflection_budget = cfg.indirect == 2 and cfg.polished_light_hits and p.get("kit_reflection_budget", False)
+        use_glossy_resampling = p.get("glossy_direct_resampling", False)
+        gloss_detail = use_single_sample_pt and use_glossy_resampling and cfg.reflection_history
+        gloss = self._buffer("gloss", shape if gloss_detail else (1, 1, 1), wp.float32)
+        marker_reflections = bool(
+            p.get("marker_reflections", False)
+            and use_single_sample_pt
+            and self._marker_material is not None
+            and return_aovs
+            and not tonemap
+        )
+        if marker_reflections:
+            cfg.marker_material = self._marker_material
+        marker_glint = self._buffer("marker_glint", shape if marker_reflections else (1, 1, 1), wp.vec3)
+        trace_ray = None
+        if use_single_sample_pt:
+            # Compile away absent mesh queries while keeping the same closest-hit order.
+            if self.s_mesh is None and self.d_mesh is not None:
+                trace_ray = trace_dynamic_mesh if self.w_mesh is None else trace_dynamic_and_water
+            elif self.s_mesh is not None and self.d_mesh is None and self.w_mesh is None:
+                trace_ray = trace_static_mesh
+        if trace_ray is not None or marker_reflections or (use_single_sample_pt and cfg.max_opaque_bounces != 4):
+            kernel = _make_render_kernel(
+                True,
+                kit_reflection_budget=bool(use_reflection_budget),
+                glossy_direct_resampling=bool(use_glossy_resampling),
+                trace_ray=trace_ray or trace,
+                opaque_limit=cfg.max_opaque_bounces,
+                marker_reflections=marker_reflections,
+            )
+        elif use_single_sample_pt and use_glossy_resampling:
+            kernel = (
+                _render_single_sample_with_budget_and_resampling
+                if use_reflection_budget
+                else _render_single_sample_with_glossy_resampling
+            )
+        elif use_reflection_budget:
+            kernel = (
+                _render_single_sample_with_reflection_budget if use_single_sample_pt else _render_with_reflection_budget
+            )
+        else:
+            kernel = _render_single_sample_pt if use_single_sample_pt else render_kernel
         wp.launch(
-            render_kernel,
-            dim=shape,
-            inputs=[self.geo, self.mats, self.lights, self.grid, cfg, cam_pos, cam_rot, cam_tan, width, height],
-            outputs=[radiance, albedo, normal, depth],
+            kernel,
+            dim=(n, tile_rows, tile_columns * RENDER_TILE_PIXELS),
+            inputs=[
+                self.geo,
+                self.mats,
+                self.lights,
+                self.grid,
+                cfg,
+                cam_pos,
+                initial_media,
+                initial_media_count,
+                cam_rot,
+                cam_tan,
+                width,
+                height,
+            ],
+            outputs=[radiance, albedo, normal, depth, reflection_id, filter_normal, gloss, marker_glint],
             device=dev,
             block_dim=RENDER_BLOCK_DIM,
         )
@@ -1539,8 +3198,19 @@ class WarpRenderer:
                 a, b = b, a
             color = self._buffer("denoised", shape, wp.vec3)
             wp.launch(remodulate_kernel, dim=shape, inputs=[a, albedo], outputs=[color], device=dev)
-        out = self._buffer("ldr", (n, height, width, 3), wp.uint8)
-        wp.launch(tonemap_kernel, dim=shape, inputs=[color, float(exposure)], outputs=[out], device=dev)
+        out = None
+        if tonemap:
+            out = self._buffer("ldr", (n, height, width, 3), wp.uint8)
+            wp.launch(tonemap_kernel, dim=shape, inputs=[color, float(exposure)], outputs=[out], device=dev)
         if return_aovs:
-            return out, dict(radiance=color, albedo=albedo, normal=normal, depth=depth)
+            aovs = dict(radiance=color, albedo=albedo, normal=normal, depth=depth)
+            if cfg.water_receiver_guides:
+                aovs["filter_normal"] = filter_normal
+            if marker_reflections:
+                aovs["marker_glint"] = marker_glint
+            if gloss_detail:
+                aovs["gloss"] = gloss
+            if cfg.reflection_history:
+                aovs["reflection_id"] = reflection_id
+            return out, aovs
         return out

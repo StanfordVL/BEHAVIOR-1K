@@ -109,14 +109,83 @@ def parse_preset(name):
     return "pt4", dict(spp=int(base[2:]))
 
 
-def warp_with_oidn(renderer, denoiser, cameras, width, height, preset, exposure, seed=0, **overrides):
-    """Render ``preset`` without its own denoiser, OIDN the radiance, tonemap. Returns (N, H, W, 3) uint8 wp.array."""
+def warp_with_oidn(
+    renderer,
+    denoiser,
+    cameras,
+    width,
+    height,
+    preset,
+    exposure,
+    seed=0,
+    *,
+    rgba=False,
+    postprocess=None,
+    preserve_albedo_detail=False,
+    **overrides,
+):
+    """Denoise HDR radiance with OIDN and return tonemapped RGB or owned RGBA pixels."""
     _, aovs = renderer.render(
-        cameras, width, height, preset=preset, exposure=exposure, seed=seed, return_aovs=True, denoise=0, **overrides
+        cameras,
+        width,
+        height,
+        preset=preset,
+        exposure=exposure,
+        seed=seed,
+        return_aovs=True,
+        tonemap=False,
+        denoise=0,
+        **overrides,
     )
     shape = aovs["radiance"].shape
     out = renderer._buffer("oidn", shape, wp.vec3)
-    denoiser(aovs["radiance"], aovs["albedo"], aovs["normal"], out)
-    ldr = renderer._buffer("ldr", (*shape, 3), wp.uint8)
-    wp.launch(tonemap_kernel, dim=shape, inputs=[out, float(exposure)], outputs=[ldr], device=renderer.device)
+    color = aovs["radiance"]
+    normal = aovs.get("filter_normal", aovs["normal"])
+    if preserve_albedo_detail and "gloss" in aovs:
+        from omnigibson.render_backends.warp_renderer.albedo_detail import remove_albedo_detail, restore_albedo_detail
+
+        demodulated = renderer._buffer("demodulated", shape, wp.vec3)
+        scale = renderer._buffer("demodulated_scale", shape, wp.vec3)
+        wp.launch(
+            remove_albedo_detail,
+            shape,
+            inputs=[
+                color,
+                aovs["albedo"],
+                aovs["reflection_id"],
+                aovs["depth"],
+                aovs["gloss"],
+                renderer.mats.base.shape[0] ** 2,
+            ],
+            outputs=[demodulated, scale],
+            device=renderer.device,
+        )
+        denoiser(demodulated, aovs["albedo"], normal, out)
+        wp.launch(restore_albedo_detail, shape, inputs=[out, scale], device=renderer.device)
+    else:
+        denoiser(color, aovs["albedo"], normal, out)
+    if postprocess is not None:
+        out = postprocess(out, aovs)
+    # An RGB sensor observation can outlive the next frame.
+    ldr = (
+        wp.empty((*shape, 4), dtype=wp.uint8, device=renderer.device)
+        if rgba
+        else renderer._buffer("ldr", (*shape, 3), wp.uint8)
+    )
+    if "gloss" in aovs:
+        from omnigibson.render_backends.warp_renderer.gloss_detail import tonemap_gloss_detail
+
+        tonemap_gloss_detail(renderer, out, aovs, exposure, ldr)
+    elif "marker_glint" in aovs:
+        from omnigibson.render_backends.warp_renderer.renderer import tonemap_with_marker_glint
+
+        wp.launch(
+            tonemap_with_marker_glint,
+            dim=shape,
+            inputs=[out, aovs["marker_glint"], float(exposure)],
+            outputs=[ldr],
+            device=renderer.device,
+        )
+    else:
+        wp.launch(tonemap_kernel, dim=shape, inputs=[out, float(exposure)], outputs=[ldr], device=renderer.device)
     return ldr

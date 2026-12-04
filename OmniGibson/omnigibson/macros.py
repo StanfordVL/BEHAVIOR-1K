@@ -188,6 +188,12 @@ gm.PHYSICS_BACKEND = os.getenv("OMNIGIBSON_PHYSICS_BACKEND", "physx")
 # See omnigibson.render_backends.SUPPORTED_BACKEND_COMBINATIONS for compatible physics backends.
 gm.RENDER_BACKEND = os.getenv("OMNIGIBSON_RENDER_BACKEND", "kit")
 
+# Stateful mirror denoising for Warp RGB sensors.
+gm.WARP_REFLECTION_HISTORY = os.getenv("OMNIGIBSON_WARP_REFLECTION_HISTORY", "1").lower() in ("1", "true")
+gm.WARP_SETTLED_ACCUMULATION = os.getenv("OMNIGIBSON_WARP_SETTLED_ACCUMULATION", "0").lower() in ("1", "true")
+gm.WARP_KIT_REFLECTION_BUDGET = os.getenv("OMNIGIBSON_WARP_KIT_REFLECTION_BUDGET", "1").lower() in ("1", "true")
+gm.WARP_GLOSSY_DIRECT_RESAMPLING = os.getenv("OMNIGIBSON_WARP_GLOSSY_DIRECT_RESAMPLING", "1").lower() in ("1", "true")
+
 # Whether the Newton backend replays its physics substep from a captured CUDA graph (GPU only)
 gm.USE_NEWTON_STEP_GRAPH = os.getenv("OMNIGIBSON_NEWTON_STEP_GRAPH", "True").lower() in ("true", "1", "t")
 

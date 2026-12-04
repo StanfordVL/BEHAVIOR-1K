@@ -1186,6 +1186,7 @@ class NewtonBackend(PhysicsBackend):
         self._joint_break_cb = None
         self._path_body_map = {}
         self._body_path_map = {}
+        self._kinematic_root_joints = {}
         # Prim paths opted into contact reporting; RigidContactAPI rows are exactly these bodies, as on PhysX
         self._contact_reporting_paths = set()
         self._bvh_dirty = True
@@ -1204,6 +1205,7 @@ class NewtonBackend(PhysicsBackend):
         # Fluid particle bounds the fixed MPM grid was last allocated around
         self._fluid_grid_bounds = None
         self._fluid_surface_cache = {}  # see get_fluid_surface_meshes()
+        self._fluid_surface_revision = 0
         self._articulation_handles = {}
         self._rigid_body_handles = {}
         self._gravity = 9.81
@@ -1484,6 +1486,7 @@ class NewtonBackend(PhysicsBackend):
                 if self._collision_pipeline is not None:
                     self._collision_pipeline.collide(self._state_0, self._contacts)
                 self._solver.step(self._state_0, self._state_0, self._control, self._contacts, self.get_physics_dt())
+                self._fluid_surface_revision += 1
             else:
                 # Replay this substep from a CUDA graph when one is available.
                 step_dt = self.get_physics_dt()
@@ -1675,6 +1678,31 @@ class NewtonBackend(PhysicsBackend):
             return None
         body_q = _wp_to_torch(self._state_0.body_q)
         return body_q[body_idx, :3].clone(), body_q[body_idx, 3:7].clone()
+
+    def sync_kinematic_pose(self, prim_path):
+        joint = self._kinematic_root_joints.get(prim_path)
+        if joint is None or self._rebuilding or self._state_0 is None:
+            return
+
+        from newton import ModelFlags
+
+        prim = self.sim.stage.GetPrimAtPath(prim_path)
+        xform = lazy.pxr.UsdGeom.Xformable(prim)
+        matrix = xform.GetLocalTransformation(lazy.pxr.Usd.TimeCode.Default())
+        if not xform.GetResetXformStack():
+            matrix *= self.get_world_transform_with_scale(str(prim.GetParent().GetPath()))
+        rotation = matrix.RemoveScaleShear().ExtractRotationQuat()
+        anchor = _wp_to_torch(self._model.joint_X_p)
+        position = anchor.new_tensor(list(matrix.ExtractTranslation()))
+        orientation = anchor.new_tensor([*rotation.GetImaginary(), rotation.GetReal()])
+        position_in_body, orientation_in_body = _wp_to_torch(self._model.joint_X_c)[joint].split((3, 4))
+        # At a world-fixed joint, X_world_parent_joint = X_world_body @ X_body_child_joint.
+        anchor[joint, :3] = position + T.quat_apply(orientation, position_in_body)
+        anchor[joint, 3:] = T.quat_multiply(orientation, orientation_in_body)
+        self._sync_fk()
+        self._contacts_dirty = True
+        if self._solver is not None:
+            self._solver.notify_model_changed(ModelFlags.JOINT_PROPERTIES)
 
     def before_play(self, sim):
         self._rebuild()
@@ -2141,6 +2169,9 @@ class NewtonBackend(PhysicsBackend):
         joint_child = self._model.joint_child.numpy()
         body_idx_to_path = {idx: path for path, idx in path_body_map.items()}
         JOINT_FREE = int(newton.JointType.FREE)
+        JOINT_FIXED = int(newton.JointType.FIXED)
+        body_flags = self._model.body_flags.numpy()
+        self._kinematic_root_joints = {}
 
         def _raw_root_pose(body_path):
             prim = self.sim.stage.GetPrimAtPath(body_path)
@@ -2169,12 +2200,13 @@ class NewtonBackend(PhysicsBackend):
                 position, orientation = _raw_root_pose(body_path)
                 joint_X_p[j, :3] = position.to(device=joint_X_p.device, dtype=joint_X_p.dtype)
                 joint_X_p[j, 3:7] = orientation.to(device=joint_X_p.device, dtype=joint_X_p.dtype)
+                if joint_type[j] == JOINT_FIXED and body_flags[joint_child[j]] & int(newton.BodyFlags.KINEMATIC):
+                    self._kinematic_root_joints[body_path] = j
 
         body_mass = _wp_to_torch(self._model.body_mass)
         body_inertia = _wp_to_torch(self._model.body_inertia)
         body_inv_mass = _wp_to_torch(self._model.body_inv_mass)
         body_inv_inertia = _wp_to_torch(self._model.body_inv_inertia)
-        JOINT_FIXED = int(newton.JointType.FIXED)
         MIN_MASS = 1e-4
         MIN_INERTIA = 1e-8
         for j in range(self._model.joint_count):
@@ -2624,6 +2656,7 @@ class NewtonBackend(PhysicsBackend):
 
     def _remove_fluid_system(self, instancer_path):
         n_particles = len(self._get_fluid_positions(instancer_path))
+        self._fluid_surface_revision += 1
         self._fluid_instancers.pop(instancer_path)
         self._fluid_systems.pop(instancer_path)
         self._path_fluid_particle_map.pop(instancer_path, None)
@@ -2699,6 +2732,7 @@ class NewtonBackend(PhysicsBackend):
             self._fluid_grid_bounds = None
         # The surfaces' particle masks follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
+        self._fluid_surface_revision += 1
 
     def _add_fluid_particles(self, instancer_path, positions, velocities=None):
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
@@ -2793,6 +2827,7 @@ class NewtonBackend(PhysicsBackend):
                 system["pos"][idxs] = positions.to(system["pos"].device)
             else:
                 system["pos"] = positions
+        self._fluid_surface_revision += 1
 
     def _get_fluid_velocities(self, instancer_path):
         if instancer_path in self._path_fluid_particle_map:
@@ -2847,9 +2882,12 @@ class NewtonBackend(PhysicsBackend):
         mesh_smooth_iterations=1,
     )
 
-    def get_fluid_surface_meshes(self):
+    def get_fluid_surface_meshes(self, system=None):
         """
         Surface meshes reconstructed from the live MPM particles, for rendering fluid as a liquid instead of beads.
+
+        Args:
+            system (str | None): Only reconstruct this system if specified.
 
         Returns:
             dict: instancer_path -> (vertices, indices, normals) warp arrays, or None if the system has no surface
@@ -2865,11 +2903,13 @@ class NewtonBackend(PhysicsBackend):
         mpm = self._solver.solver("mpm") if isinstance(self._solver, SolverCoupledProxy) else self._solver
         if self._fluid_surface_cache.get("solver") is not mpm:
             # Each rebuild makes a new solver (and particle layout), so the extraction contexts are per solver
-            self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "flags": {}}
+            self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "fallback": {}, "flags": {}}
         cache = self._fluid_surface_cache
         systems = {name: span for name, span in self._path_fluid_particle_map.items() if span[1] > span[0]}
         meshes = {}
         for instancer_path, (start, end) in systems.items():
+            if system is not None and self.get_fluid_system(instancer_path).name != system:
+                continue
             if instancer_path not in cache["surfaces"]:
                 cache["surfaces"][instancer_path] = mpm.create_particle_surface(
                     voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._FLUID_SURFACE_KWARGS
@@ -2883,14 +2923,25 @@ class NewtonBackend(PhysicsBackend):
                     flags[end:] = 0
                     flags = wp.array(flags, dtype=wp.int32, device=self._model.device)
                 cache["flags"][instancer_path] = flags
-            mesh = mpm.extract_particle_surface(
-                self._state_0,
-                cache["surfaces"][instancer_path],
+            options = dict(
                 extrapolate_into_colliders=True,
                 collider_extrapolation_depth=self._FLUID_SURFACE_COLLIDER_DEPTH,
                 particle_flags=cache["flags"][instancer_path],
             )
-            vertices, indices, normals = mesh.to_arrays()
+            vertices, indices, normals = mpm.extract_particle_surface(
+                self._state_0, cache["surfaces"][instancer_path], **options
+            ).to_arrays()
+            if vertices is None:
+                # A thin liquid sheet can disappear when smoothing the scalar field.
+                # Recover its surface without changing particle positions or mesh smoothing.
+                if instancer_path not in cache["fallback"]:
+                    fallback = dict(self._FLUID_SURFACE_KWARGS, field_smooth_iterations=0)
+                    cache["fallback"][instancer_path] = mpm.create_particle_surface(
+                        voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **fallback
+                    )
+                vertices, indices, normals = mpm.extract_particle_surface(
+                    self._state_0, cache["fallback"][instancer_path], **options
+                ).to_arrays()
             meshes[instancer_path] = None if vertices is None else (vertices, indices, normals)
         return meshes
 

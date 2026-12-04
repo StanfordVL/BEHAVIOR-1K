@@ -1,7 +1,7 @@
 """CUDA Warp path tracing with OIDN, RGB sensors, and an optional standalone viewer.
 
-Currently supports Newton rigid geometry. Materials/lights are extracted when the model is
-rebuilt; dynamic material/light edits and particle surfaces are not yet supported.
+Supports Newton rigid geometry and reconstructed water surfaces. Materials and lights are extracted when the model is
+rebuilt. Registered toggle markers also track their authored display colors during capture.
 """
 
 import math
@@ -25,8 +25,18 @@ class WarpRenderBackend(NullRenderBackend):
             raise ValueError("Warp rendering currently requires the Newton physics backend.")
         self._model = self._renderer = self._denoiser = self._viewer = None
         self._last_frame_time = None
+        self._viewer_resource = SimpleNamespace(history=None)
         self._closed = False
         self._view_distance = 3.0
+        self.reflection_history = gm.WARP_REFLECTION_HISTORY
+        self.settled_accumulation = gm.WARP_SETTLED_ACCUMULATION
+        self.kit_reflection_budget = gm.WARP_KIT_REFLECTION_BUDGET
+        self.glossy_direct_resampling = gm.WARP_GLOSSY_DIRECT_RESAMPLING
+        self._history_epoch = 0
+        self._body_q = None
+        self._water_surface_revision = None
+        self._water_body_q = None
+        self._marker_colors = {}
 
     def setup_viewer_camera(self, viewer_width, viewer_height):
         # A real VisionSensor keeps existing examples' viewer-camera pose API working.
@@ -52,6 +62,7 @@ class WarpRenderBackend(NullRenderBackend):
         )
 
     def _ensure_renderer(self):
+        from omnigibson.object_states.toggle import ToggledOn
         from omnigibson.render_backends.warp_renderer.extract import extract_scene
         from omnigibson.render_backends.warp_renderer.oidn import Denoiser
         from omnigibson.render_backends.warp_renderer.renderer import WarpRenderer
@@ -67,15 +78,78 @@ class WarpRenderBackend(NullRenderBackend):
             labels = [""] * model.body_count
             for path, index in physics._path_body_map.items():
                 labels[index] = path
-            scene = extract_scene(self.sim.stage, labels)
+            marker_paths = {
+                marker.prim_path for row in (ToggledOn.visual_markers or ()) for marker in row if marker is not None
+            }
+            scene = extract_scene(self.sim.stage, labels, marker_paths=marker_paths)
             # Rendering stays on CUDA even if an example runs its physics on the CPU.
             device = physics._state_0.body_q.device
             device = device if device.is_cuda else "cuda:0"
-            self._renderer = WarpRenderer(scene, device=device, ambient=160.0)
-            self._denoiser = Denoiser(device=device, quality="high")
+            self._renderer = WarpRenderer(
+                scene, device=device, ambient=160.0, water_roughness=0.12, approximate_pane_shadows=True
+            )
+            self._marker_colors = {
+                index: (
+                    self.sim.stage.GetPrimAtPath(path).GetAttribute("primvars:displayColor"),
+                    scene.materials[index].base_color,
+                )
+                for path, index in scene.marker_materials.items()
+            }
+            self._denoiser = Denoiser(device=device, quality="fast")
             self._model = model
-        self._renderer.set_body_q(physics._state_0.body_q.numpy())
+            self._water_surface_revision = None
+            self._water_body_q = None
+            self._history_epoch += 1
+        self._body_q = physics._state_0.body_q.numpy()
+        self._renderer.set_body_q(self._body_q)
+        self._sync_marker_colors()
         return True
+
+    def _sync_water_surface(self, water_mesh):
+        if self.sim is None:
+            return
+        physics = self.sim.physics_backend
+        if not physics._mpm_in_place and self._renderer.w_mesh is None:
+            return
+        revision = physics._fluid_surface_revision
+        if water_mesh is None:
+            # Newton also clips the isosurface against moving rigid colliders.
+            if revision == self._water_surface_revision and np.array_equal(self._body_q, self._water_body_q):
+                return
+            surfaces = [mesh for mesh in physics.get_fluid_surface_meshes(system="water").values() if mesh is not None]
+            if len(surfaces) == 1:
+                water_mesh = surfaces[0]
+            elif surfaces:
+                points, indices, normals = [], [], []
+                offset = 0
+                for vertices, triangles, vertex_normals in surfaces:
+                    points.append(vertices.numpy())
+                    indices.append(triangles.numpy().ravel() + offset)
+                    normals.append(vertex_normals.numpy())
+                    offset += len(vertices)
+                water_mesh = tuple(np.concatenate(arrays) for arrays in (points, indices, normals))
+        had_water = self._renderer.w_mesh is not None
+        if water_mesh is not None:
+            self._renderer.set_water(*water_mesh)
+        elif had_water:
+            self._renderer.set_water(None, None)
+        if had_water != (self._renderer.w_mesh is not None):
+            self._history_epoch += 1
+        self._water_surface_revision = revision
+        self._water_body_q = self._body_q.copy()
+
+    def _sync_marker_colors(self):
+        updates = {}
+        for index, (attribute, previous) in self._marker_colors.items():
+            display = attribute.Get()
+            if display:
+                color = tuple(display[0])
+                if color != previous:
+                    self._marker_colors[index] = (attribute, color)
+                    updates[index] = color
+        if updates:
+            self._renderer.set_material_colors(updates)
+            self._history_epoch += 1
 
     def _camera_parameters(self, path, width, height):
         from omnigibson.utils.usd_utils import get_world_pose
@@ -94,11 +168,72 @@ class WarpRenderBackend(NullRenderBackend):
             fov=math.degrees(2 * math.atan(aperture / (2 * focal) * height / width)),
         )
 
-    def _capture(self, camera, width, height):
+    def _capture(self, camera, width, height, *, water_mesh=None):
+        if not self.reflection_history:
+            self._viewer_resource.history = None
+        pixels = self._render_pixels(camera, width, height, resource=self._viewer_resource, water_mesh=water_mesh)
+        return np.zeros((height, width, 3), dtype=np.uint8) if pixels is None else pixels.numpy()[0]
+
+    def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
         from omnigibson.render_backends.warp_renderer.oidn import warp_with_oidn
 
         if not self._ensure_renderer():
-            return np.zeros((height, width, 3), dtype=np.uint8)
+            return None
+        self._sync_water_surface(water_mesh)
+        # Match Kit's measured default diffuse ambient in Warp's light units.
+        options = {
+            "ambient_fill": 252.41887257095584,
+            "kit_reflection_budget": self.kit_reflection_budget,
+            "glossy_direct_resampling": self.glossy_direct_resampling,
+            "third_bounce_survival": 0.14,
+            "optical_bounce_survival": 0.66,
+            "marker_reflections": True,
+        }
+        has_water = self._renderer.w_mesh is not None
+        if has_water:
+            # Fluid geometry can require more interfaces before a ray reaches an opaque surface.
+            options["max_depth"] = 16
+            options["clear_surface_guides"] = True
+            options["water_receiver_guides"] = True
+            options["split_primary_water"] = True
+            options["filter_water_fireflies"] = True
+        if resource is not None and self.reflection_history:
+            from omnigibson.render_backends.warp_renderer.reflection_history import ReflectionHistory
+
+            shape = (1, height, width)
+            if (
+                resource.history is None
+                or resource.history.shape != shape
+                or resource.history.epoch != self._history_epoch
+            ):
+                material_count = self._renderer.mats.base.shape[0]
+                resource.history = ReflectionHistory(
+                    self._renderer.device, shape, self._history_epoch, first_opaque_id=material_count**2
+                )
+            history = resource.history
+            options["reflection_history_bodies"] = history.moved_bodies(self._body_q)
+            options["postprocess"] = lambda color, aovs: history.update(
+                color, aovs, camera, self._body_q, preserve_water_radiance=has_water
+            )
+        seed = 0
+        if resource is not None:
+            if self.settled_accumulation and not has_water:
+                from omnigibson.render_backends.warp_renderer.reflection_history import SettledHistory
+
+                shape = (1, height, width)
+                settled = getattr(resource, "settled_history", None)
+                if settled is None or settled.shape != shape or settled.epoch != self._history_epoch:
+                    settled = resource.settled_history = SettledHistory(
+                        self._renderer.device, shape, self._history_epoch
+                    )
+                seed = settled.seed(camera, self._body_q)
+                if seed:
+                    if self.reflection_history:
+                        # A moving frame always starts a fresh reprojection history after accumulation.
+                        resource.history.pose = resource.history.body_q = None
+                    options["postprocess"] = settled.update
+            else:
+                resource.settled_history = None
         return warp_with_oidn(
             self._renderer,
             self._denoiser,
@@ -107,9 +242,15 @@ class WarpRenderBackend(NullRenderBackend):
             height,
             preset="pt4",
             exposure=0.0007717915155850135,
-            seed=0,
+            seed=seed,
             spp=1,
-        ).numpy()[0]
+            max_opaque_bounces=3,
+            preserve_albedo_detail=True,
+            early_roulette=True,
+            polished_light_hits=True,
+            rgba=rgba,
+            **options,
+        )
 
     def render(self):
         if self._closed or gm.HEADLESS or self.sim.viewer_camera is None:
@@ -160,10 +301,10 @@ class WarpRenderBackend(NullRenderBackend):
         self._viewer.draw(frame, fps, self.sim.physics_backend._model)
 
     def create_camera_resource(self, prim_path, resolution, force_new=False):
-        return SimpleNamespace(prim_path=prim_path, resolution=resolution)
+        return SimpleNamespace(prim_path=prim_path, resolution=resolution, history=None)
 
     def destroy_camera_resource(self, camera_resource):
-        pass
+        camera_resource.history = None
 
     def create_annotator(self, raw_modality_name):
         if raw_modality_name != "rgb":
@@ -181,19 +322,37 @@ class WarpRenderBackend(NullRenderBackend):
         if resource is None:
             raise RuntimeError("Camera annotator is not attached.")
         width, height = resource.resolution
-        rgb = self._capture(self._camera_parameters(resource.prim_path, width, height), width, height)
-        rgba = np.full((height, width, 4), 255, dtype=np.uint8)
-        rgba[..., :3] = rgb
+        camera = self._camera_parameters(resource.prim_path, width, height)
+        if not self.reflection_history:
+            resource.history = None
+        pixels = self._render_pixels(camera, width, height, rgba=True, resource=resource)
         if device is None or str(device) == "cpu":
+            if pixels is not None:
+                return pixels.numpy()[0]
+            rgba = np.zeros((height, width, 4), dtype=np.uint8)
+            rgba[..., 3] = 255
             return rgba
+
         import warp as wp
 
-        return wp.array(rgba, dtype=wp.uint8, device=device)
+        if pixels is None:
+            rgba = np.zeros((height, width, 4), dtype=np.uint8)
+            rgba[..., 3] = 255
+            return wp.array(rgba, dtype=wp.uint8, device=device)
+        # PyTorch may consume the observation on a different CUDA stream.
+        wp.synchronize_stream(pixels.device)
+        if pixels.device != wp.get_device(device):
+            pixels = pixels.to(device)
+            wp.synchronize_stream(device)
+        return pixels[0]
 
     def close(self):
         self._closed = True
         if self._viewer is not None:
             self._viewer.window.close()
+        self._viewer_resource.history = self._viewer_resource.settled_history = None
         if self._denoiser is not None:
             self._denoiser.close()
-        self._viewer = self._denoiser = self._renderer = self._model = None
+        self._viewer = self._denoiser = self._renderer = self._model = self._body_q = None
+        self._water_body_q = self._water_surface_revision = None
+        self._marker_colors.clear()

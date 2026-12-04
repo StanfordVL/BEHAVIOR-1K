@@ -349,6 +349,10 @@ class PhysicsBackend(ABC):
         """Return the live (position, xyzw orientation) world pose of a tracked rigid body, or None if untracked."""
         return None
 
+    def sync_kinematic_pose(self, prim_path):
+        """Apply an explicit USD pose edit to a kinematic body tracked by the backend."""
+        pass
+
     # ---- Per-prim articulation view I/O (backs EntityPrim / JointPrim) ----
 
     @abstractmethod
