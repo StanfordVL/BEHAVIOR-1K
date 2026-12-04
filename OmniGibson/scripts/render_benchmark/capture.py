@@ -154,6 +154,45 @@ def author_surface(stage, motion):
     return apply
 
 
+def cloth_updater(renderer, mesh_path, stage):
+    """Refit the extracted benchmark cloth mesh from its replayed vertices."""
+    import warp as wp
+    from pxr import Usd, UsdGeom
+
+    from omnigibson.render_backends.warp_renderer.extract import _matrix, _triangulate
+
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(mesh_path))
+    corners, _ = _triangulate(mesh.GetFaceVertexCountsAttr().Get())
+    faces = np.asarray(mesh.GetFaceVertexIndicesAttr().Get())[corners]
+    world = _matrix(mesh.ComputeLocalToWorldTransform(Usd.TimeCode.Default()))
+    if np.linalg.det(world[:3, :3]) < 0:
+        faces = faces[:, ::-1]
+    offset = 0
+    for path, body, count in renderer.scene.mesh_paths:
+        if mesh_path == path:
+            if body >= 0 or count != len(faces):
+                raise RuntimeError("Unexpected Warp benchmark cloth mesh layout.")
+            break
+        if body < 0:
+            offset += count
+    else:
+        raise RuntimeError("Warp did not extract the benchmark cloth mesh.")
+    span = slice(3 * offset, 3 * (offset + count))
+
+    def update(points):
+        triangles = points[faces]
+        face_normals = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        normals = np.zeros_like(points)
+        for k in range(3):
+            np.add.at(normals, faces[:, k], face_normals)
+        normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+        for target, values in ((renderer.geo.s_pts, triangles), (renderer.geo.s_nrm, normals[faces])):
+            wp.copy(target[span], wp.array(values.reshape(-1, 3), dtype=wp.vec3, device=renderer.device))
+        renderer.s_mesh.refit()
+
+    return update
+
+
 def record(folder, scene, name, prepare, render, updates=1, tail=0):
     cameras = scene["cameras"]
     width, height = scene["resolution"]
@@ -432,7 +471,6 @@ def capture_warp(folder, scene):
     import warp as wp
     from pxr import Usd
 
-    from omnigibson.examples.robots.render_materials_demo import _cloth_updater
     from omnigibson.macros import gm
     from omnigibson.render_backends.warp_backend import WarpRenderBackend
     from omnigibson.render_backends.warp_renderer.extract import extract_scene
@@ -450,7 +488,7 @@ def capture_warp(folder, scene):
     renderer = WarpRenderer(
         extracted, device="cuda:0", ambient=160, water_roughness=0.12, approximate_pane_shadows=True
     )
-    update_cloth = _cloth_updater(renderer, MESH, stage) if scene["motion"] == "cloth" else None
+    update_cloth = cloth_updater(renderer, MESH, stage) if scene["motion"] == "cloth" else None
     backend = WarpRenderBackend()
     backend.settled_accumulation = False
     backend._ensure_renderer = lambda: True

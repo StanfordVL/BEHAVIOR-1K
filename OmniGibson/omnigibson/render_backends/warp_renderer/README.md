@@ -105,45 +105,9 @@ visual meshes for renderers that extract directly from USD.
 
 ## Glass, water, and cloth comparison
 
-With the `newton` environment active:
-
-```bash
-python -m omnigibson.examples.robots.render_materials_demo --case combined --renderer both
-```
-
-The default combined case uses the furnished `Rs_int` living room, with Fetch next to an existing
-dining table holding two drinking glasses and a simulated water spill. It records separate 1080p Warp
-and standalone OVRTX clips under `/tmp/render-materials` from the same camera and simulation steps.
-Use `--case glass`, `--case water`, or `--case cloth` for the isolated studio takes.
-
-The standalone cloth take uses scripted deformation; it is not included in the combined case.
-The regular Warp backend reconstructs live water, and the demo supplies the scripted cloth mesh
-explicitly. In benchmark mode the demo reconstructs the water before the capture timer starts.
-
-Use Isaac Sim 6.0.x (Kit RTX) as the visual reference for the dry, frozen-scene
-comparison. Run these separately on the same GPU with the `newton` environment:
-
-```bash
-python -m omnigibson.examples.robots.render_materials_demo --benchmark --renderer both
-python -m omnigibson.examples.robots.render_materials_demo --benchmark --renderer isaac
-```
-
-Each renderer saves a PNG and timing JSON. Timings exclude startup, warm-up, and
-physics steps and include RGB readback to CPU at 1920×1080 output. Warp and OVRTX
-share a Newton scene. Isaac Sim loads the same authored scene and camera separately
-with PhysX paused for capture. Internal rendering and material settings are not
-necessarily identical across the three pipelines.
-
-For a matched moving water comparison, export the Newton surfaces and replay them in Kit:
-
-```bash
-python -m omnigibson.examples.robots.render_materials_demo --benchmark --wet --fill-glasses --frames 20 --renderer both --water-replay /tmp/render-materials/water
-python -m omnigibson.examples.robots.render_materials_demo --benchmark --wet --frames 20 --renderer isaac --water-replay /tmp/render-materials/water
-```
-
-All three use the same water geometry. Kit uses a water-IOR material instead of running
-its own fluid solver. The timer includes updating geometry, drawing, and RGB readback.
-Physics, surface extraction, and reading replay files happen outside the timer.
+The [eight-scene render benchmark](../../../scripts/render_benchmark/README.md) compares Kit,
+OVRTX, and Warp with synchronized cameras and shared motion inputs. It includes moving water
+and a scripted cloth deformation.
 
 Warp's path tracer estimates light transmitted by the water mesh from refracted paths
 that hit a light. Direct lighting uses a straight shadow ray for the remaining paths.

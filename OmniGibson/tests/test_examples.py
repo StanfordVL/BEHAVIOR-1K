@@ -45,7 +45,6 @@ EXAMPLES_TO_SKIP = [
     "teleoperation.vr_robot_control_demo",  # does not support headless mode
     "teleoperation.vr_scene_tour_demo",  # does not support headless mode
     "objects.import_custom_object",  # CLI conversion tool, requires demo / test asset files
-    "robots.render_materials_demo",  # visual comparison requires Newton, OIDN, and standalone OVRTX
     "object_states.object_state_texture_demo",  # disable temporarily due to contact API bug
     "object_states.overlaid_demo",  # cloth (Overlaid state) broken, see #2042 and test_object_states.py skips
     # WIP examples: currently broken, to be supported again in the future
