@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/p1_particle_add_remove.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 100f5302fb2c558f
+# source sha256: 76145ddc1ccc8afc
 """P1: adding or removing particles must not change the velocity of the OTHER particles (TEST_PLAN.md section 6, P1).
 
 Requirement: faucets (ParticleSource), pouring emitters, drains (ParticleSink) and removers (ParticleRemover) add or
@@ -34,6 +34,7 @@ removes only the affected particles. The case tests OmniGibson as shipped: it do
 
 import torch as th
 
+from cases import _gm_common as GC
 from _lib import particles as P
 from _lib import scene as S
 from _lib.case import case
@@ -46,7 +47,18 @@ from _lib.case import case
     priority="P0",
     requirement="Adding or removing particles (faucets, emitters, drains, removers) does not change the velocity of the "
     "other particles of the system: untouched water keeps falling / moving as before.",
-    defaults={"block_n": 4, "block_z": 3.0, "add_step": 6, "remove_step": 12, "n_steps": 18, "control": "none"},
+    defaults={
+        "block_n": 4,
+        "block_z": 3.0,
+        "add_step": 6,
+        "remove_step": 12,
+        "n_steps": 18,
+        "control": "none",
+        "rgb_every": 1,
+        "rgb_elev": 15,
+        "rgb_az": -90,
+        "rgb_tint": False,
+    },
 )
 def run(ctx):
     import omnigibson as og
@@ -94,6 +106,11 @@ def run(ctx):
     p = P.positions(water)
     hist = [p]
     chk.sample(p, t=0.0)
+    # rendered video only with the `render` param (display only, no effect on the physics or the metrics)
+    rgb = GC.make_rgb(
+        ctx, prm, dt, (float(block[:, 0].mean()), float(block[:, 1].mean()), float(prm["block_z"]) - 0.4), 1.6
+    )
+    rgb.maybe(0)
     ctx.begin_scoring()
     for s in range(1, n_steps + 1):
         if s == a_step:
@@ -111,10 +128,12 @@ def run(ctx):
         nonfinite = max(nonfinite, int((~th.isfinite(p).all(dim=1)).sum()))
         chk.sample(p, t=s * dt)
         hist.append(p)
+        rgb.maybe(s)
         zs.append(float(p[: n_block - 1, 2].mean()))  # block particles that are never removed
         ns.append(int(p.shape[0]))
     m = chk.metrics()
     chk.close()
+    ctx.info["rgb_video"] = rgb.close()
 
     def pairs_at(step):  # pairs whose last sample is @step or @step + 1 (the event's effect lands in one of them)
         return [x for x in chk.pairs if round(x["t_s"] / dt) in (step, step + 1)]

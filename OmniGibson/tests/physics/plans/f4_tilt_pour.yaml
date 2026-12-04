@@ -2,10 +2,11 @@
 # Review round (2026-12-02): theta_ref recomputed from the water left, measured level, G3 leak gate, PhysX reference,
 # repeat 3, negative control (water kicked towards the lip).
 # FINAL plan, Generated from physics_suite/plans/f4_tilt_pour.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 8a9da9104d4489c2
+# source sha256: 8ab0dab353de811e
 name: f4_tilt_pour
 requirement: 'A robot tilting a container of water: spilling starts at the angle geometry predicts (tan theta = (H - h_f) / R), not earlier.'
 timeout_s: 2400
 runs:
   - {case: f4_tilt_pour, checkouts: [main], backends: [newton, physx], grid: {fill: [0.7]}, repeat: 3}
   - {case: f4_tilt_pour, checkouts: [main], backends: [newton, physx], grid: {fill: [0.7], kick_m_s: [1.5]}, expect: fail, fail_rules: [G1], why: 'negative control: water kicked towards the lip'}
+  - {case: f4_tilt_pour, checkouts: [main], backends: [newton], params: {fill: 0.7, render: kit, kit_fluid_mode: surface, rgb_tint: false}, expect: info, why: 'rendered RGB video (render=kit, water drawn as a surface by framework/kit_fluid_patch.py): not a gate'}
