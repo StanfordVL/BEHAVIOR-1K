@@ -490,7 +490,6 @@ def capture_warp(folder, scene):
     )
     update_cloth = cloth_updater(renderer, MESH, stage) if scene["motion"] == "cloth" else None
     backend = WarpRenderBackend()
-    backend.settled_accumulation = False
     backend._ensure_renderer = lambda: True
     backend._renderer = renderer
     backend._body_q = np.empty((0, 7), dtype=np.float32)

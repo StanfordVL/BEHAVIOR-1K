@@ -18,25 +18,19 @@ even with CPU physics. `OMNIGIBSON_HEADLESS=1` disables the window, not RGB came
 Warp RGB sensors and the standalone viewer use reflected geometry guides and frame history by
 default. History is tracked per camera and stabilizes lighting on stationary opaque surfaces.
 Surfaces on moving rigid bodies are rejected. Water reuses a short history where reprojected surface
-depth and normals agree. Set `OMNIGIBSON_WARP_REFLECTION_HISTORY=0` to disable history.
-
-Set `OMNIGIBSON_WARP_SETTLED_ACCUMULATION=1` to average independent samples from successive RGB captures
-when the camera and rigid-body poses are identical. The average resets on a camera, resolution, body pose,
-or tracked material change. Active water meshes use the regular camera path. This option can be used with
-or without reflection history.
+depth and normals agree.
 
 Warp approximates Kit's sharp multi-reflections on layered materials by default. Warp uses dome-tinted ambient light beyond two sharp opaque reflections when
 the second reflector has a broad coat. Uncoated mirrors retain the path to the lit receiver.
 The option also attenuates lighting after a mirror ray reflects off glass, with weaker attenuation
 at grazing angles. Transmission through glass and reflections from fluid meshes retain their usual
-paths. Set `OMNIGIBSON_WARP_KIT_REFLECTION_BUDGET=0` to disable this independent option.
+paths.
 
 The standard one-sample RGB camera path averages two focused direct-light estimates at
 camera-visible textured glossy surfaces. With spatial
 light proposals, each estimate considers several positions before tracing its shadow ray. This can
 reduce flicker and recover gloss texture on floors at native resolution. With reflection history
 enabled, the camera also restores gloss-map detail that agrees with the denoised lighting.
-Set `OMNIGIBSON_WARP_GLOSSY_DIRECT_RESAMPLING=0` to disable the extra glossy samples.
 
 The global viewer appears as ordinary `env.step()`, `og.sim.step()`, or `og.sim.render()` calls
 tick the renderer. Existing `og.sim.viewer_camera.set_position_orientation()` calls still work.

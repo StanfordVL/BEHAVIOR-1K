@@ -28,10 +28,10 @@ class WarpRenderBackend(NullRenderBackend):
         self._viewer_resource = SimpleNamespace(history=None)
         self._closed = False
         self._view_distance = 3.0
-        self.reflection_history = gm.WARP_REFLECTION_HISTORY
-        self.settled_accumulation = gm.WARP_SETTLED_ACCUMULATION
-        self.kit_reflection_budget = gm.WARP_KIT_REFLECTION_BUDGET
-        self.glossy_direct_resampling = gm.WARP_GLOSSY_DIRECT_RESAMPLING
+        self.reflection_history = True
+        self.settled_accumulation = False
+        self.kit_reflection_budget = True
+        self.glossy_direct_resampling = True
         self._history_epoch = 0
         self._body_q = None
         self._water_surface_revision = None
