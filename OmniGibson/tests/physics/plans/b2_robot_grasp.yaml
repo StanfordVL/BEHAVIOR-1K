@@ -8,10 +8,10 @@
 # memory_mb: 9500.
 # 2026-12-03: G1 = the PhysX reference rate (12/12 -> 1.0, unchanged value). New physical-grasp configs (grasping_mode
 # physical: no assist joint, held by finger contact + friction; case-side grasp sequence, the GRASP primitive refuses
-# physical): gating G1ph (provisional until the PhysX physical smoke) / G2ph / G3ph, apparatus A:grasping_mode_used and
+# physical): expect info until the test is repaired (PhysX 3/9, ws_1203_new), rules G1ph / G2ph / G3ph keep their values, apparatus A:grasping_mode_used and
 # A:no_assist_joint; drop control on both backends. Same scene and memory as the sticky configs (memory_mb 9500 on PhysX).
 # FINAL plan, Generated from physics_suite/plans/b2_robot_grasp.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 42730c00e7c0f20b
+# source sha256: 6faf0d23ebf3a28f
 name: b2_robot_grasp
 requirement: R1Pro picks up a cereal box, a cologne bottle and an apple with BEHAVIOR's action primitives as reliably as on PhysX, and the lifted object does not slip (<= 1 cm over 10 s); both with OmniGibson's sticky assisted grasp and with a purely physical (contact + friction) grasp.
 timeout_s: 7200
@@ -20,8 +20,8 @@ runs:
   - {case: b2_robot_grasp, checkouts: [main], backends: [physx], grid: {control: [none]}, params: {tries: 3}, repeat: 3, memory_mb: 9500}
   - {case: b2_robot_grasp, checkouts: [main], backends: [newton], grid: {control: [drop]}, params: {tries: 1}, expect: fail, fail_rules: [G1], why: 'negative control: gripper opened at the start of the hold'}
   - {case: b2_robot_grasp, checkouts: [main], backends: [physx], grid: {control: [drop]}, params: {tries: 1}, expect: fail, fail_rules: [G1], why: 'negative control: gripper opened at the start of the hold', memory_mb: 9500}
-  - {case: b2_robot_grasp, checkouts: [main], backends: [newton], grid: {control: [none], grasping_mode: [physical]}, params: {tries: 3}, repeat: 3}
-  - {case: b2_robot_grasp, checkouts: [main], backends: [physx], grid: {control: [none], grasping_mode: [physical]}, params: {tries: 3}, repeat: 3, memory_mb: 9500}
-  - {case: b2_robot_grasp, checkouts: [main], backends: [newton], grid: {control: [drop], grasping_mode: [physical]}, params: {tries: 1}, expect: fail, fail_rules: [G1ph, G2ph], why: 'negative control, physical grasp: gripper opened at the start of the hold (the box falls: success and slip fail)'}
-  - {case: b2_robot_grasp, checkouts: [main], backends: [physx], grid: {control: [drop], grasping_mode: [physical]}, params: {tries: 1}, expect: fail, fail_rules: [G1ph, G2ph], why: 'negative control, physical grasp: gripper opened at the start of the hold (the box falls: success and slip fail)', memory_mb: 9500}
+  - {case: b2_robot_grasp, checkouts: [main], backends: [newton], grid: {control: [none], grasping_mode: [physical]}, params: {tries: 3}, repeat: 3, expect: info, why: 'information only, test under repair: the PhysX reference itself lifts 3/9 (fingers close on the centred object, then hand and object are thrown apart), below the 0.5 set in advance, so this cannot judge Newton (0/9, slips out of the closed fingers on the lift)'}
+  - {case: b2_robot_grasp, checkouts: [main], backends: [physx], grid: {control: [none], grasping_mode: [physical]}, params: {tries: 3}, repeat: 3, expect: info, why: 'information only, test under repair: the PhysX reference itself lifts 3/9 (fingers close on the centred object, then hand and object are thrown apart), below the 0.5 set in advance, so this cannot judge Newton (0/9, slips out of the closed fingers on the lift)', memory_mb: 9500}
+  - {case: b2_robot_grasp, checkouts: [main], backends: [newton], grid: {control: [drop], grasping_mode: [physical]}, params: {tries: 1}, expect: info, why: 'information only, test under repair (see the physical grasp configs): gripper opened at the start of the hold; not informative while nothing is lifted on Newton'}
+  - {case: b2_robot_grasp, checkouts: [main], backends: [physx], grid: {control: [drop], grasping_mode: [physical]}, params: {tries: 1}, expect: info, why: 'information only, test under repair (see the physical grasp configs): gripper opened at the start of the hold; not informative while nothing is lifted on Newton', memory_mb: 9500}
   - {case: b2_robot_grasp, checkouts: [main], backends: [newton], grid: {control: [none], render: [gl]}, params: {tries: 1, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=gl: Newton''s OpenGL viewer, ~2 GB less memory than Kit): not a gate'}
