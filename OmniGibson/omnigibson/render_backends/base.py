@@ -15,8 +15,13 @@ from abc import ABC, abstractmethod
 
 
 class RenderBackend(ABC):
-    """
-    Abstract base class for a render backend.
+    """Abstract base class for a render backend.
+
+    ``requires_physics_visual_shapes`` controls whether Newton imports USD render
+    meshes into its physics model as visual-only shapes. The GL and OVRTX viewers
+    draw from this model, and standalone recording tools can read those shapes
+    through the null backend. Warp and Kit read scene visuals directly from USD,
+    so they use ``False`` to skip the extra import.
     """
 
     supports_camera_capture = False
