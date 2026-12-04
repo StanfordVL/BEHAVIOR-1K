@@ -2,14 +2,6 @@
 Example script demo'ing robot control.
 
 Options for random actions, as well as selection of robot action space
-
-Standalone Warp viewer (Newton environment, CUDA path tracing + OIDN):
-    python -m omnigibson.examples.robots.robot_control_example --quickstart --renderer warp
-Mouse controls: left-drag orbit, right-drag look around, middle-drag pan, scroll dolly.
-The sidebar displays FPS and model counts; keyboard input remains reserved for robot control.
-Add --output /tmp/robot_control.mp4 --num-steps 100 for headless random-action recording.
-Requires pyglet, OpenEXR and CUDA-enabled OIDN 2.5.1 extracted under $CONDA_PREFIX/opt;
-alternatively set OIDN_LIBRARY to the installed libOpenImageDenoise.so.2 path.
 """
 
 import os
@@ -139,8 +131,6 @@ def main(
     quickstart=False,
     physics_backend="physx",
     renderer="kit",
-    output=None,
-    num_steps=100,
 ):
     """
     Robot control demo with selection
@@ -155,9 +145,6 @@ def main(
     og.log.info(f"Demo {__file__}\n    " + "*" * 80 + "\n    Description:\n" + main.__doc__ + "*" * 80)
 
     # Without Kit, there's an on-screen window only if there's a display to put it on
-    if renderer == "warp":
-        physics_backend = "newton"
-        gm.HEADLESS = gm.HEADLESS or headless or output is not None or not os.environ.get("DISPLAY")
     has_window = renderer == "kit" or (not headless and bool(os.environ.get("DISPLAY")))
     if renderer != "kit":
         if not has_window:
@@ -190,7 +177,7 @@ def main(
     # Add the robot we want to load
     robot0_cfg = dict()
     robot0_cfg["model"] = robot_name
-    robot0_cfg["obs_modalities"] = [] if renderer == "warp" else ["rgb"]
+    robot0_cfg["obs_modalities"] = ["rgb"]
     robot0_cfg["action_type"] = "continuous"
     robot0_cfg["action_normalize"] = True
 
@@ -198,8 +185,6 @@ def main(
     cfg = dict(scene=scene_cfg, robots=[robot0_cfg])
     if physics_backend == "newton":
         cfg["env"] = {"device": "cuda:0"}
-    if renderer == "warp":
-        cfg["render"] = {"viewer_width": 1920, "viewer_height": 1080}
 
     # Create the environment
     env = og.Environment(configs=cfg)
@@ -243,18 +228,6 @@ def main(
     # Reset environment and robot
     env.reset()
     robot.reset()
-
-    if renderer == "warp":
-        camera_pose = ((1.46949, -3.97358, 2.21529), robot.aabb_center.tolist())
-        from omnigibson.utils.warp_viewer_recording import run_with_warp_viewer
-
-        og.sim.viewer_camera.set_position_orientation(position=th.tensor(camera_pose[0], device=env.device))
-        og.sim.render_backend.focus_viewer_camera(camera_pose[1])
-        try:
-            run_with_warp_viewer(env, robot, output, num_steps, headless, control_mode)
-        finally:
-            og.shutdown()
-        return
 
     # Create teleop controller. Without Kit, it reads the keyboard from the robot camera window
     camera_window = RobotCameraWindow() if renderer != "kit" and has_window else None
@@ -320,7 +293,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--renderer",
-        choices=["kit", "gl", "ovrtx", "warp"],
+        choices=["kit", "gl", "ovrtx"],
         default="kit",
         help=(
             "'kit' (default) is the interactive Omniverse Kit viewport. 'gl' and 'ovrtx' render the robot's "
@@ -328,13 +301,5 @@ if __name__ == "__main__":
             "a window that takes the keyboard input (random actions only, if there's no display)."
         ),
     )
-    parser.add_argument("--output", help="Output video for a headless Warp recording.")
-    parser.add_argument("--num-steps", type=int, default=100, help="Number of steps in a headless Warp recording.")
     args = parser.parse_args()
-    main(
-        quickstart=args.quickstart,
-        physics_backend=args.physics_backend,
-        renderer=args.renderer,
-        output=args.output,
-        num_steps=args.num_steps,
-    )
+    main(quickstart=args.quickstart, physics_backend=args.physics_backend, renderer=args.renderer)

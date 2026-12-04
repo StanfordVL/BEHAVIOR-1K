@@ -38,23 +38,13 @@ reduce flicker and recover gloss texture on floors at native resolution. With re
 enabled, the camera also restores gloss-map detail that agrees with the denoised lighting.
 Set `OMNIGIBSON_WARP_GLOSSY_DIRECT_RESAMPLING=0` to disable the extra glossy samples.
 
-The robot-control example also retains its convenience option:
-
-```bash
-OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 taskset -c 0-7 \
-python -m omnigibson.examples.robots.robot_control_example --quickstart --renderer warp
-```
-
 The global viewer appears as ordinary `env.step()`, `og.sim.step()`, or `og.sim.render()` calls
 tick the renderer. Existing `og.sim.viewer_camera.set_position_orientation()` calls still work.
 Left-drag orbits, right-drag looks around, middle-drag pans, and scrolling dollies. Resize the
 window or double-click its title bar to maximize; the image scales without changing the camera's
-render resolution. The robot-control example renders at 1920 x 1080, initially focuses on the robot,
-and opens a window sized to fit the desktop. The navigation camera uses a 60-degree vertical FOV;
+render resolution. The navigation camera uses a 60-degree vertical FOV, and
 robot camera intrinsics are unchanged. Mouse drag sensitivity scales with the displayed image size.
 The sidebar shows only viewer FPS and the active Newton model's world, body, shape, and joint counts.
-The example's `rtx` and `gl` options use the same fixed starting camera position aimed at the robot,
-1920 x 1080 resolution, and 60-degree vertical FOV. The robot is not relocated for viewing.
 Escape / closing the window exits the process. No camera WASD bindings are added.
 Robot keyboard control still needs an example's controller; choosing a renderer does not create one.
 
@@ -92,9 +82,8 @@ sources seen in reflections.
   It traces refracted light paths through other glass surfaces and water. The render kernel is capped at 80 registers
   (otherwise it takes all 255 and runs at ~16% occupancy) and built with `fast_math`. On an RTX 5090
   at 1080p, Rs_int renders in ~25 ms (was 129 ms), with SSIM against a 1024-spp reference within
-  0.002 of evaluating every light; the full robot_control_example loop (physics + render) runs at
-  ~22 fps, on par with `--renderer ovrtx` (~21 fps). Two samples per pixel (`spp=2`, ~46 ms) is higher
-  quality than the old default.
+  0.002 of evaluating every light. Two samples per pixel (`spp=2`, ~46 ms) is higher quality than
+  the old default.
 - Currently supports Newton rigid geometry and RGB cameras (opaque RGBA observations). Other
   sensor modalities raise `NotImplementedError`; tiled rendering is not supported.
 - Geometry is re-extracted when the physics model changes, including object additions/removals.
