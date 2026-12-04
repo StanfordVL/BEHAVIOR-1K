@@ -129,31 +129,23 @@ def main(
     headless=False,
     short_exec=False,
     quickstart=False,
-    physics_backend="physx",
-    renderer="kit",
 ):
-    """
-    Robot control demo with selection
-    Queries the user to select a robot, the controllers, a scene and a type of input (random actions or teleop)
+    """Choose a robot, controllers, and scene for keyboard control or random actions.
 
-    :param physics_backend: "physx" or "newton". See SUPPORTED_BACKEND_COMBINATIONS for which renderers each supports
-    :param renderer: "kit" for Omniverse, or "gl"/"ovrtx" to render the robot's cameras through Newton's
-        OpenGL/ray-traced viewer (requires Newton physics). With a display, the robot's camera is shown in its own
-        window, which takes the keyboard input for teleop. Without one (or with @headless), it always uses random
-        actions
+    Set OMNIGIBSON_PHYSICS_BACKEND and OMNIGIBSON_RENDER_BACKEND before launch to
+    select the backends. Headless runs use random actions.
     """
     og.log.info(f"Demo {__file__}\n    " + "*" * 80 + "\n    Description:\n" + main.__doc__ + "*" * 80)
 
-    # Without Kit, there's an on-screen window only if there's a display to put it on
-    has_window = renderer == "kit" or (not headless and bool(os.environ.get("DISPLAY")))
-    if renderer != "kit":
-        if not has_window:
-            import pyglet
+    renderer = gm.RENDER_BACKEND
+    captures_rgb = renderer != "none"
+    headless = headless or gm.HEADLESS
+    has_window = captures_rgb and not headless and (renderer == "kit" or bool(os.environ.get("DISPLAY")))
+    if captures_rgb and renderer != "kit" and not has_window:
+        import pyglet
 
-            # Render the cameras through EGL, which needs no display
-            pyglet.options["headless"] = True
-    gm.PHYSICS_BACKEND = physics_backend
-    gm.RENDER_BACKEND = renderer
+        # Render the cameras through EGL, which needs no display.
+        pyglet.options["headless"] = True
 
     # Choose scene to load
     scene_model = "Rs_int"
@@ -177,13 +169,13 @@ def main(
     # Add the robot we want to load
     robot0_cfg = dict()
     robot0_cfg["model"] = robot_name
-    robot0_cfg["obs_modalities"] = ["rgb"]
+    robot0_cfg["obs_modalities"] = ["rgb"] if captures_rgb else []
     robot0_cfg["action_type"] = "continuous"
     robot0_cfg["action_normalize"] = True
 
     # Compile config
     cfg = dict(scene=scene_cfg, robots=[robot0_cfg])
-    if physics_backend == "newton":
+    if gm.PHYSICS_BACKEND == "newton":
         cfg["env"] = {"device": "cuda:0"}
 
     # Create the environment
@@ -278,28 +270,15 @@ def main(
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Teleoperate a robot in a BEHAVIOR scene.")
+    parser = argparse.ArgumentParser(
+        description="Teleoperate a robot in a BEHAVIOR scene.",
+        epilog="Select backends with OMNIGIBSON_PHYSICS_BACKEND and OMNIGIBSON_RENDER_BACKEND.",
+    )
 
     parser.add_argument(
         "--quickstart",
         action="store_true",
         help="Whether the example should be loaded with default settings for a quick start.",
     )
-    parser.add_argument(
-        "--physics-backend",
-        choices=["physx", "newton"],
-        default="physx",
-        help="Physics backend. 'gl' and 'ovrtx' renderers require 'newton'.",
-    )
-    parser.add_argument(
-        "--renderer",
-        choices=["kit", "gl", "ovrtx"],
-        default="kit",
-        help=(
-            "'kit' (default) is the interactive Omniverse Kit viewport. 'gl' and 'ovrtx' render the robot's "
-            "cameras through Newton's OpenGL or ray-traced viewer (requires --physics-backend newton), shown in "
-            "a window that takes the keyboard input (random actions only, if there's no display)."
-        ),
-    )
     args = parser.parse_args()
-    main(quickstart=args.quickstart, physics_backend=args.physics_backend, renderer=args.renderer)
+    main(quickstart=args.quickstart)

@@ -180,13 +180,13 @@ gm.NO_OMNI_LOGS = os.getenv("OMNIGIBSON_NO_OMNI_LOGS", "False").lower() in ("tru
 gm.SHOW_DISCLAIMERS = False
 
 # Which physics backend to use. Must be a key in omnigibson.physics_backends.PHYSICS_BACKENDS
-gm.PHYSICS_BACKEND = os.getenv("OMNIGIBSON_PHYSICS_BACKEND", "physx")
+gm.PHYSICS_BACKEND = os.getenv("OMNIGIBSON_PHYSICS_BACKEND") or "physx"
 
 # Which render backend to use. Must be a key in omnigibson.render_backends.RENDER_BACKENDS:
 # "kit" (Omniverse Kit / RTX, all modalities), "gl" (Newton's rasterized ViewerGL, rgb only), "ovrtx" (Newton's
 # ray-traced ViewerRTX, rgb only), "warp" (CUDA path tracing, rgb only), or "none".
 # See omnigibson.render_backends.SUPPORTED_BACKEND_COMBINATIONS for compatible physics backends.
-gm.RENDER_BACKEND = os.getenv("OMNIGIBSON_RENDER_BACKEND", "kit")
+gm.RENDER_BACKEND = os.getenv("OMNIGIBSON_RENDER_BACKEND") or "kit"
 
 # Whether the Newton backend replays its physics substep from a captured CUDA graph (GPU only)
 gm.USE_NEWTON_STEP_GRAPH = os.getenv("OMNIGIBSON_NEWTON_STEP_GRAPH", "True").lower() in ("true", "1", "t")
