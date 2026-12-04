@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/b2_robot_grasp.py by tools/sync_to_repo.py; edit the source.
-# source sha256: a80f6e237964802e
+# source sha256: 3152115f387eaa0d
 """B2: R1Pro grasps and lifts a cereal box, a cologne bottle and an apple with BEHAVIOR's action primitives
 (TEST_PLAN.md section 6, B2).
 
@@ -35,7 +35,10 @@ eval: 30 Hz actions, 120 Hz physics.
     The lift plan ignores the held object as an obstacle (there is no AG attachment to tell cuRobo it moves with the
     hand). No arm retraction after the grasp (apply_ref retracts in sticky mode); the lift starts at the grasp pose.
     Grasp check (the primitive's "Checking grasp" equivalent, reach criterion as in sticky): both finger links in
-    contact with the object and both fingers stopped above their closed limit by > 1 mm.
+    contact with the object and the fingers stopped > 2 mm apart (sum of the two finger joint positions; a miss closes
+    both to 0). One finger may stand at a joint limit: on PhysX the squeezed object is usually pushed sideways until
+    one finger reaches its open or closed stop, and it is still held (2026-12-03 diag: cologne clamped with one finger
+    at its closed stop was refused by the old "each finger > 1 mm above its closed limit" check).
 
 Per try (@tries per object; every try starts from the same state: grasp released, robot reset to its start pose and
 joints, all three objects put back on their settled poses with zero velocity, then @reset_settle_steps steps):
@@ -141,6 +144,124 @@ def _penetration(fingers, obj_links):
     return best
 
 
+def _median(xs, why):
+    xs = sorted(xs)
+    if not xs:
+        return NotMeasured(why)
+    k = len(xs) // 2
+    return xs[k] if len(xs) % 2 else (xs[k - 1] + xs[k]) / 2
+
+
+def _grip_diag(og, robot, arm, finger_links, objs, names):
+    """Diagnostics only (@phys_diag): finger drive gains / limits and the contact material of fingers and objects,
+    as each backend really holds them."""
+    out = {"joints": {}, "backend": type(og.sim._physics_backend).__name__}
+    for jn, j in robot.joints.items():
+        if "gripper" in jn and arm in jn:
+            d = {}
+            for a in ("stiffness", "damping", "max_effort", "max_velocity", "friction", "armature"):
+                try:
+                    d[a] = float(getattr(j, a))
+                except Exception as e:  # noqa: BLE001
+                    d[a] = repr(e)[:80]
+            out["joints"][jn] = d
+    try:
+        out["robot_solver_iters"] = [robot.solver_position_iteration_count, robot.solver_velocity_iteration_count]
+        out["object_solver_iters"] = {
+            n: [o.solver_position_iteration_count, o.solver_velocity_iteration_count] for n, o in zip(names, objs)
+        }
+    except Exception as e:  # noqa: BLE001
+        out["solver_iters_error"] = repr(e)[:120]
+    links = {fl.name: fl.prim_path for fl in finger_links}
+    for n, o in zip(names, objs):
+        links.update({f"{n}/{ln}": lk.prim_path for ln, lk in o.links.items()})
+    be = og.sim._physics_backend
+    try:
+        if hasattr(be, "_model") and getattr(be, "_model", None) is not None:  # Newton
+            import numpy as _np
+
+            model = be._model
+            sb = model.shape_body.numpy()
+            fields = [f for f in dir(model) if f.startswith("shape_material_")]
+            mats = {}
+            for key, path in links.items():
+                bi = be._path_body_map.get(path)
+                if bi is None:
+                    mats[key] = "no body"
+                    continue
+                shp = _np.nonzero(sb == int(bi))[0]
+                mats[key] = {"body": int(bi), "n_shapes": len(shp)}
+                for f in fields:
+                    v = getattr(model, f).numpy()[shp]
+                    mats[key][f] = sorted({round(float(x), 5) for x in _np.ravel(v)})[:6]
+            out["newton_shape_material"] = mats
+            solver = be._get_mujoco_solver()
+            mj = getattr(solver, "mj_model", None)
+            if mj is not None:
+                m2n = solver.mjc_body_to_newton.numpy()[0]
+                geo = {}
+                for key, path in links.items():
+                    bi = be._path_body_map.get(path)
+                    gs = [
+                        g
+                        for g in range(mj.ngeom)
+                        if 0 <= int(mj.geom_bodyid[g]) < len(m2n)
+                        and int(m2n[int(mj.geom_bodyid[g])]) == int(bi if bi is not None else -9)
+                    ]
+                    geo[key] = {
+                        "n_geoms": len(gs),
+                        "friction": sorted({tuple(round(float(x), 4) for x in mj.geom_friction[g]) for g in gs})[:4],
+                        "solref": sorted({tuple(round(float(x), 5) for x in mj.geom_solref[g]) for g in gs})[:4],
+                        "solimp": sorted({tuple(round(float(x), 4) for x in mj.geom_solimp[g]) for g in gs})[:4],
+                        "priority": sorted({int(mj.geom_priority[g]) for g in gs}),
+                        "condim": sorted({int(mj.geom_condim[g]) for g in gs}),
+                        "margin": sorted({round(float(mj.geom_margin[g]), 5) for g in gs}),
+                        "gap": sorted({round(float(mj.geom_gap[g]), 5) for g in gs}),
+                    }
+                out["mujoco_geoms"] = geo
+                out["mujoco_opt"] = {
+                    "cone": int(mj.opt.cone),
+                    "impratio": float(mj.opt.impratio),
+                    "noslip_iterations": int(mj.opt.noslip_iterations),
+                    "iterations": int(mj.opt.iterations),
+                    "timestep": float(mj.opt.timestep),
+                    "solver": int(mj.opt.solver),
+                }
+        else:  # PhysX: bound physics material + contact offsets of every collision prim under the link
+            from pxr import Usd, UsdShade  # noqa: PLC0415
+
+            stage = og.sim.stage
+            mats = {}
+            for key, path in links.items():
+                rows = set()
+                for prim in Usd.PrimRange(stage.GetPrimAtPath(path)):
+                    if not prim.HasAPI(lazy_collision_api()):
+                        continue
+                    mat, _rel = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial("physics")
+                    mp = mat.GetPrim() if mat else None
+                    g = lambda pr, a: (pr.GetAttribute(a).Get() if pr is not None and pr.GetAttribute(a) else None)
+                    rows.add(
+                        (
+                            str(mp.GetPath()) if mp else None,
+                            g(mp, "physics:staticFriction"),
+                            g(mp, "physics:dynamicFriction"),
+                            g(prim, "physxCollision:contactOffset"),
+                            g(prim, "physxCollision:restOffset"),
+                        )
+                    )
+                mats[key] = sorted(map(str, rows))[:4]
+            out["physx_collision_material"] = mats
+    except Exception:  # noqa: BLE001
+        out["material_error"] = traceback.format_exc()[-800:]
+    return out
+
+
+def lazy_collision_api():
+    from pxr import UsdPhysics  # noqa: PLC0415
+
+    return UsdPhysics.CollisionAPI
+
+
 @case(
     id="b2_robot_grasp",
     family="B",
@@ -166,6 +287,7 @@ def _penetration(fingers, obj_links):
         "max_try_s": 600,
         "trace": False,
         "phys_grip_depth": 0.03,
+        "phys_diag": False,
     },
 )
 def run(ctx):
@@ -330,9 +452,14 @@ def run(ctx):
             ep = robot.get_eef_pose(arm=arm)[0].float().cpu()
             op = cur["obj"].get_position_orientation()[0].float().cpu()
             fq = robot.get_joint_positions()[robot.gripper_control_idx[arm]].float().cpu()
-            cur["trace"].append(
+            row = (
                 [frame[0]] + [round(float(v), 4) for v in (*ep, *op, *fq)] + [int(prim._get_obj_in_hand() is not None)]
             )
+            if prm["phys_diag"]:  # measured finger joint efforts (N): the grip force the drives really apply
+                row += [
+                    round(float(v), 3) for v in robot.get_joint_efforts()[robot.gripper_control_idx[arm]].float().cpu()
+                ]
+            cur["trace"].append(row)
         frame[0] += 1
 
     q_reset = robot.get_joint_positions().clone()
@@ -357,6 +484,8 @@ def run(ctx):
         finger_range = finger_len - float(_pts[:, 2].max())
     except Exception as e:  # noqa: BLE001
         ctx.info["finger_range_error"] = repr(e)[:200]
+    if prm["phys_diag"]:
+        ctx.info["grip_diag"] = _grip_diag(og, robot, arm, finger_links, objs, names)
     ctx.info["gripper"] = {
         "eef_to_fingertip_m": finger_len,
         "fingertip_below_palm_m": finger_range,
@@ -403,18 +532,21 @@ def run(ctx):
         return (pre_p, qy), (g, qy), geo
 
     def physical_check(o):
-        """Both finger links touch the object and both fingers stopped > 1 mm above their closed limit."""
+        """Both finger links touch the object and the fingers stopped > 2 mm apart (a miss closes both to 0). Also
+        records the measured finger joint efforts (the squeeze the drives really apply, information only)."""
         _, links = robot._find_gripper_contacts(arm=arm)
         touching = set()
         for other, fls in links.items():
             if str(other) == o.prim_path or str(other).startswith(o.prim_path + "/"):
                 touching |= {str(x) for x in fls}
         fq = robot.get_joint_positions()[fidx].float().cpu()
-        stopped_open = bool(((fq - f_lo) > 0.001).all())
+        stopped_open = bool(float((fq - f_lo).sum()) > 0.002)
+        fe = robot.get_joint_efforts()[fidx].float().cpu()
         return {
             "frame": frame[0],
             "fingers_touching": sorted(x.rsplit("/", 1)[-1] for x in touching),
             "finger_q": fq.tolist(),
+            "finger_effort_n": [round(float(v), 3) for v in fe],
             "ok": len(touching) >= len(finger_links) and stopped_open,
         }
 
@@ -564,7 +696,8 @@ def run(ctx):
             rec["slip_mm"] = 1000 * slip
             rec["penetration_mm"] = 1000 * pen
             lifted = rec["lifted_after_lift_mm"] >= 1000 * prm["lift_min"]
-            rec["success"] = bool(lifted and rec["lifted_end_mm"] >= 1000 * prm["lift_min"])
+            # the grasp itself must have succeeded: an object thrown up by a failed grasp is not a success
+            rec["success"] = bool(rec["grasp_ok"] and lifted and rec["lifted_end_mm"] >= 1000 * prm["lift_min"])
             rec["wall_s"] = time.time() - t0
             rec["ag_steps"] = cur["ag_steps"]  # physical mode: steps with an AG joint / AG object in hand (must be 0)
             if prm["trace"]:
@@ -622,6 +755,16 @@ def run(ctx):
         "max_lift_slip_mm": max(
             (t["lift_slip_mm"] for t in tries if t.get("lift_slip_mm") is not None),
             default=NotMeasured("no try got past the grasp"),
+        ),
+        # physical mode, information only: the squeeze the finger drives apply at the grasp check (mean of the two
+        # measured finger joint efforts, N), median over the tries that reached the check
+        "grip_force_n": _median(
+            [
+                sum(abs(v) for v in t["phys_check"]["finger_effort_n"]) / 2
+                for t in tries
+                if (t.get("phys_check") or {}).get("finger_effort_n")
+            ],
+            "no try reached the physical grasp check",
         ),
     }
     ctx.info["tries"] = tries
