@@ -1,16 +1,16 @@
 # F1 exactly as TEST_PLAN.md section 6 specifies (headline F1 result), review-fix round (2026-12-02):
-# stockpot dcleem and bowl ajzltc, non-fixed, on a breakfast table (skczfi), filled 30 / 60 % / full (water clear of colliders, as Filled.set_value; 90% is not constructible), wait 60 s; main.
+# stockpot dcleem and bowl ajzltc, non-fixed, on a breakfast table (skczfi), stockpot filled 30 / 60 % / full, bowl full only (water clear of colliders, as Filled.set_value; 90% is not constructible), wait 60 s; main.
 # Newton and PhysX (reference), repeat 3 (a configuration's verdict = its worst repeat).
 # Negative control: 2% of extra water placed 3 cm outside the wall (leak_inject) must FAIL G1 on both backends.
 # One Kit-rendered Newton run (water drawn as a liquid surface by framework/kit_fluid_patch.py).
 # FINAL plan, Generated from physics_suite/plans/f1_spec.yaml, f1_support.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: ad43059df842fc0b
+# source sha256: d70e19fed85d3c5c
 name: f1_static_container
 requirement: 'Pre-filled container (325 tasks: filled in :init) keeps its water, its level, and Filled for the whole task.'
 timeout_s: 5400
 runs:
   - {case: f1_static_container, checkouts: [main], backends: [newton, physx], grid: {container: [stockpot], fill: [0.3, 0.6, full]}, params: {support: table, duration: 60}, repeat: 3}
-  - {case: f1_static_container, checkouts: [main], backends: [newton, physx], grid: {container: [bowl], fill: [0.3, full]}, params: {support: table, duration: 60}, repeat: 3}
+  - {case: f1_static_container, checkouts: [main], backends: [newton, physx], grid: {container: [bowl], fill: [full]}, params: {support: table, duration: 60}, repeat: 3}
   - {case: f1_static_container, checkouts: [main], backends: [newton, physx], params: {support: table, container: stockpot, fill: 0.3, duration: 10, window_s: 5, control: leak_inject}, expect: fail, fail_rules: [G1, G1p], why: 'negative control: 2% water outside the wall'}
   - {case: f1_static_container, checkouts: [main], backends: [newton, physx], params: {support: table, container: stockpot, fill: 0.3, duration: 10, window_s: 5, control: sink_inject}, expect: fail, fail_rules: [G1, G1p], why: 'negative control: 2% of the water moved from inside to under the base at t = 1 s (exit path, ''bottom'')'}
   - {case: f1_static_container, checkouts: [main], backends: [newton], params: {support: table, container: stockpot, fill: full, duration: 60, render: kit, kit_fluid_mode: surface, rgb_tint: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

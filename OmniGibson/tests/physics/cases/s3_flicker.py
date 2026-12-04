@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/s3_flicker.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 16013d90f4cfcd3c
+# source sha256: 09681f26a9bd4b6b
 """S3: do predicates flicker when nothing moves? (TEST_PLAN.md section 6, S3)
 
 Static scenes, @duration (10 s) each. Predicates are evaluated EVERY step (@pred_every_s defaults to one step; review
@@ -32,14 +32,11 @@ NextTo(bowl,plate) must flip every move and the case must FAIL G1 (reversals) an
 A:jitter_straddles_threshold: at every evaluation of every jitter phase the measured gap is on the intended side of the
 threshold by >= @jitter_mm / 2, so a teleport that did not reach the simulator is a loud apparatus failure, not a
 MISSED control.
-@mover_sleep (PhysX only; no-op on Newton, whose backend never reports a body asleep, newton_backend.py:2787):
-False sets the bowl's PhysX sleep threshold to 0 (_lib.rigid.set_physx_sleep, before and after play), so PhysX
-never puts it to sleep. The gated control runs with False on both backends. Reason (review 2026-12-03): OmniGibson's
-kinematic predicate cache treats an object that the backend reports asleep as unchanged
-(object_states/kinematics_mixin.py:41-44, checked in object_state_base.get_value:323), so a predicate of a sleeping
-object is never recomputed, whatever its pose does; on PhysX the teleported bowl's NextTo stayed at its old value for
-7 s in s3_flicker_jitter_physx_1202_1052 (flips only from t = 8 s, none in two 3 s smokes, with and without wake()).
-The same jitter with sleeping left on (OmniGibson default) is kept as a PhysX info config (the finding). Jitter
+Each move lifts the bowl by 2 mm first (LIFT_M) and lets it land within the 5-step phase. Without the lift PhysX pulls
+the bowl back to within 0.1 mm of where it stood in the first step after the teleport (contact with the table; diag
+2026-12-03: target -0.17443, after set -0.17443, after one step -0.17346; with the lift it stays at -0.17443). That is
+most likely why the PhysX control did not flip before (s3_flicker_jitter_physx_1202_1052); no stale predicate was
+found: with the lift and PhysX sleeping left on, NextTo follows every move (266 evaluations, 0 mismatches). Jitter
 diagnostics, per evaluation after @dense_s (info only): the measured gap minus threshold, NextTo as get_value returns
 it, the tensorized NextTo value the cache holds (NextTo._get_value, bypassing the per-state cache), and whether the
 bowl is reported asleep; metrics nextto_vs_geometry_mismatch_steps (get_value vs geometry), nextto_cache_stale_steps
@@ -70,6 +67,7 @@ from _lib import rigid as RG
 from _lib import scene as S
 from _lib.case import case
 
+LIFT_M = 0.002  # jitter control: the bowl is raised this much before each move
 SCENES = ("pot_water", "objects_on_table", "bowl_in_cabinet")
 
 
@@ -166,11 +164,7 @@ def _build_table(env, prm, ctx):
     ctx.info["object_half_widths_m"] = half
     ctx.info["nextto_threshold_bowl_plate_m"] = nextto_thr
     ctx.info["bowl_plate_gap_placed_m"] = gap
-    if not prm["mover_sleep"]:  # PhysX: the bowl never sleeps (no-op on Newton); r1_rest pattern: before and after play
-        ctx.info["physx_sleep"] = RG.set_physx_sleep([objs["bowl"]], False)
     og.sim.play()
-    if not prm["mover_sleep"]:
-        ctx.info["physx_sleep_after_play"] = RG.set_physx_sleep([objs["bowl"]], False)
     names = list(objs)
     pairs = [(a, b) for i, a in enumerate(names) for b in names[i + 1 :]]
 
@@ -316,7 +310,6 @@ BUILDERS = {"pot_water": _build_pot, "objects_on_table": _build_table, "bowl_in_
         "nudge_t": 2.0,
         "jitter_mm": 0.0,
         "jitter_every": 5,
-        "mover_sleep": True,
         "expect_static": True,
         "place_after_play": False,
         "rgb_every": 2,
@@ -330,8 +323,8 @@ def run(ctx):
     if prm["scene"] not in SCENES:
         raise ValueError(f"scene must be one of {SCENES}")
     env = ctx.env = S.make_env()
-    if (prm["jitter_mm"] or not prm["mover_sleep"]) and prm["scene"] != "objects_on_table":
-        raise ValueError("jitter_mm / mover_sleep=False are defined for scene=objects_on_table only")
+    if prm["jitter_mm"] and prm["scene"] != "objects_on_table":
+        raise ValueError("jitter_mm is defined for scene=objects_on_table only")
     objs, evaluate, (eye, target), settled_check, mover, probe = BUILDERS[prm["scene"]](env, prm, ctx)
 
     dt = og.sim.get_sim_step_dt()
@@ -365,9 +358,9 @@ def run(ctx):
             phase = (k - n_dense) // n_jit - 1
             p = _pos(mover)
             p[1] = y_ref + (-jit if phase % 2 == 0 else jit) * toward
+            p[2] = p[2] + LIFT_M  # break the table contact, else PhysX pulls the bowl back (see module docstring)
             mover.set_position_orientation(position=p)
             # wake it: OmniGibson's kinematic-state cache skips objects reported asleep (kinematics_mixin.py:43);
-            # on PhysX wake() alone did not make NextTo follow (s3_physx_jitter_ctrl_b), hence mover_sleep=False
             mover.wake()
         if k == n_nudge and prm["nudge_speed"]:
             mover.set_linear_velocity(th.tensor([float(prm["nudge_speed"]), 0.0, 0.0]))

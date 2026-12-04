@@ -1,13 +1,10 @@
 # S3 predicate flicker (review round 2026-12-02): every-step evaluation, near-threshold variants, a nudge, a negative
 # control; Newton and PhysX (reference), 3 repeats.
 # Negative control (2026-12-03): the bowl is teleported to +-1 mm around NextTo's distance threshold every 5 steps
-# (absolute targets from the measured gap; apparatus A:jitter_straddles_threshold proves the moves reached the
-# simulator) and must FAIL G1 / G2 on BOTH backends. PhysX sleeping is disabled on the bowl in the control
-# (mover_sleep: false; no-op on Newton): OmniGibson's predicate cache never recomputes a predicate of an object the
-# backend reports asleep (object_states/kinematics_mixin.py:41-44), which kept the PhysX control from flipping for 7 s.
-# The same jitter with sleeping left on is a PhysX info config that records that lag (the finding).
+# (absolute targets from the measured gap, lifted 2 mm first so the table contact does not pull it back on PhysX;
+# apparatus A:jitter_straddles_threshold proves the moves reached the simulator) and must FAIL G1 / G2 on BOTH backends.
 # FINAL plan, Generated from physics_suite/plans/s3_flicker.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: a4fcd522914c1023
+# source sha256: 861c5f6cb6eaf563
 name: s3_flicker
 requirement: 'With nothing moving, every task predicate keeps its value: a single flicker can end an episode as success or failure by accident.'
 timeout_s: 1800
@@ -16,6 +13,5 @@ runs:
   - {case: s3_flicker, checkouts: [main], backends: [newton, physx], grid: {scene: [pot_water], fill: [0.21]}, params: {expect_static: false}, repeat: 3}
   - {case: s3_flicker, checkouts: [main], backends: [newton, physx], grid: {scene: [objects_on_table], layout: [far], nudge_speed: [0.02]}, repeat: 3}
   - {case: s3_flicker, checkouts: [main], backends: [newton, physx], grid: {scene: [objects_on_table], layout: [near]}, repeat: 3}
-  - {case: s3_flicker, checkouts: [main], backends: [newton, physx], grid: {scene: [objects_on_table], layout: [near], jitter_mm: [1.0], mover_sleep: [false]}, params: {nextto_margin_mm: 0.0}, expect: fail, fail_rules: [G1, G2], why: 'negative control: the bowl is teleported to 1 mm outside / 1 mm inside NextTo''s distance threshold, alternating every 5 steps (NextTo must flicker); PhysX sleeping disabled on the bowl (no-op on Newton) so OmniGibson''s predicate cache re-reads it (kinematics_mixin.py:41-44)'}
-  - {case: s3_flicker, checkouts: [main], backends: [physx], grid: {scene: [objects_on_table], layout: [near], jitter_mm: [1.0]}, params: {nextto_margin_mm: 0.0}, expect: info, why: 'finding, not a control: the same jitter with PhysX sleeping left on (OmniGibson default). NextTo stayed at its old value for 7 s in s3_flicker_jitter_physx_1202_1052 (flips only from t = 8 s; none in two 3 s smokes, with and without wake()); I5-I8 record where the stale value comes from (per-state cache vs tensor pipeline) and whether the bowl was reported asleep'}
+  - {case: s3_flicker, checkouts: [main], backends: [newton, physx], grid: {scene: [objects_on_table], layout: [near], jitter_mm: [1.0]}, params: {nextto_margin_mm: 0.0}, expect: fail, fail_rules: [G1, G2], why: 'negative control: the bowl is teleported to 1 mm outside / 1 mm inside NextTo''s distance threshold, alternating every 5 steps and lifted 2 mm before each move (NextTo must flicker)'}
   - {case: s3_flicker, checkouts: [main], backends: [newton], grid: {scene: [objects_on_table], layout: [near], render: [kit]}, params: {rgb_tint: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}
