@@ -24,5 +24,3 @@ Run the smoke test from `OmniGibson/` with the `newton` environment active.
 OMNIGIBSON_HEADLESS=1 OMNIGIBSON_PHYSICS_BACKEND=newton OMNIGIBSON_RENDER_BACKEND=warp \
 pytest -q tests/test_warp_backend.py
 ```
-
-The [eight-scene benchmark](../../../scripts/render_benchmark/README.md) compares Warp, Kit, and OVRTX with the same camera motion and scene inputs.
