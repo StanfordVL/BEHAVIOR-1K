@@ -1,7 +1,7 @@
 # D1 dust follows a carried plate (step 5, 2026-12-02). Both backends; two motion paths (pose writes / velocity servo),
 # repeat 3 each; negative control (dust frozen in the world frame) once per backend, must FAIL; one Kit video per backend.
 # FINAL plan, Generated from physics_suite/plans/d1_dust_follow.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 8d3d51a2c57b3256
+# source sha256: d47fcd86c321baeb
 name: d1_dust_follow
 requirement: Dust on a plate moves with the plate when it is carried 0.5 m and turned 90 deg; Covered stays True.
 timeout_s: 1200

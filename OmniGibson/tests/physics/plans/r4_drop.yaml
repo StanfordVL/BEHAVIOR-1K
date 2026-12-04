@@ -8,7 +8,7 @@
 # only: physxCollision:restOffset read as the shape margin, objects rest 4.16 mm in -> G5 FAIL; on PhysX
 # RigidPrim.set_rest_offset had no effect, rest depth 0.0044 mm as without it, so no PhysX entry; review2 M-12).
 # FINAL plan, Generated from physics_suite/plans/r4_drop.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: e4c854ab8267712f
+# source sha256: c9ce09210e14e22c
 name: r4_drop
 requirement: An object dropped 0.5 m onto a table does not sink into it (<= 1 mm), gains no energy, does not fly off and comes to rest.
 timeout_s: 900

@@ -2,7 +2,7 @@
 # Review round (2026-12-02): smooth acceleration ramp, rest-baseline subtraction, relative tolerance, a = 0 zero check,
 # Galilean-shift check, leak and spill gates, PhysX reference, repeat 3, negative control (container held still).
 # FINAL plan, Generated from physics_suite/plans/f4b_carry.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 73d197826df775ac
+# source sha256: a6d72877b08fd833
 name: f4b_carry
 requirement: 'Water in a container carried with horizontal acceleration a: the free surface tilts by atan(a/g), so spilling while a robot carries a filled container follows physics.'
 timeout_s: 1800

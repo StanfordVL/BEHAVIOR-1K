@@ -1,6 +1,6 @@
 # C6 towel in a drawer that is pushed shut, PR #2400. PhysX: not run (#2042).
 # FINAL plan, Generated from physics_suite/plans/c6_inside.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: e745f438a794c4e8
+# source sha256: 336abbdc100d4a11
 name: c6_inside
 requirement: 'A towel in a drawer that is pushed shut: no explosion, Inside true, drawer closes fully.'
 timeout_s: 3600

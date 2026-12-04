@@ -2,7 +2,7 @@
 # Review round (2026-12-02): per-substep signed force, interior-test water mass, 5 s settle + at-rest gate (G2),
 # PhysX reference (RigidContactAPI contact view), repeat 3, negative control (water on the floor).
 # FINAL plan, Generated from physics_suite/plans/f5_water_weight.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 710bdfc8b24f7908
+# source sha256: 0ea33f1d173054be
 name: f5_water_weight
 requirement: 'Two-way coupling: the water''s weight shows up in the force the container''s support carries (manipulation and stability depend on it).'
 timeout_s: 1200

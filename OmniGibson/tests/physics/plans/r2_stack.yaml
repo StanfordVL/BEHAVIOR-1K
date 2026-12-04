@@ -3,7 +3,7 @@
 # control: a staircase of 5 boxes (each 4 cm further out), must collapse -> FAIL. Two Kit videos.
 # Fix round 2: n=8 is judged on collapse (G1) and settling (G3) only; its drift is I8 (the PhysX reference drifts 5.6 mm).
 # FINAL plan, Generated from physics_suite/plans/r2_stack.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: c760e908d9559a78
+# source sha256: c55935768b2fe2bb
 name: r2_stack
 requirement: 'Stacks (boxes on boxes, bowls nested in bowls) stay stacked at rest: no toppling, sliding or creep.'
 timeout_s: 1800

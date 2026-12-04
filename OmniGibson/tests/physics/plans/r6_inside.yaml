@@ -2,7 +2,7 @@
 # (>= 50% of the bowl's hull points in the cabinet's fillable interior volume; outer-AABB truth recorded as a second
 # opinion). Negative control: bowl placed on top of the cabinet.
 # FINAL plan, Generated from physics_suite/plans/r6_inside.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 5519ec7617c295c5
+# source sha256: ba511fcd9cd30377
 name: r6_inside
 requirement: A bowl placed inside a cabinet stays inside and is reported Inside, every time (mirror of the flaky test_inside, judged against geometry).
 timeout_s: 900

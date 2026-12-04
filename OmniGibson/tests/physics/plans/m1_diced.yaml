@@ -1,7 +1,7 @@
 # M1 macro particles at rest (review fix round): big bowl (all dice start inside), authored + simulated masses,
 # inertia, negative-density control, PhysX reference.
 # FINAL plan, Generated from physics_suite/plans/m1_diced.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 5ae0cfd38d68e3a3
+# source sha256: ded24faca851cb7f
 name: m1_diced
 requirement: 'Diced food (macro particles) in a bowl: count conserved, all masses positive (#2065), no creep.'
 timeout_s: 1800

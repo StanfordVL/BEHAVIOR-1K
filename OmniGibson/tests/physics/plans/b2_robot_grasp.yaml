@@ -12,7 +12,7 @@
 # 2026-12-03 night: physical grasp repaired (check accepts a clamp with one finger at a joint stop; success needs the grasp to succeed) and gated:
 # G1ph = the PhysX rate 0.75 (6/8, ws_1203_b2phys). Drop control: PhysX must FAIL; Newton record only (Newton lifts nothing: squeeze ~1 N).
 # FINAL plan, Generated from physics_suite/plans/b2_robot_grasp.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 485788bde73b315d
+# source sha256: 069e87ce7e0e1b8f
 name: b2_robot_grasp
 requirement: R1Pro picks up a cereal box, a cologne bottle and an apple with BEHAVIOR's action primitives as reliably as on PhysX, and the lifted object does not slip (<= 1 cm over 10 s); both with OmniGibson's sticky assisted grasp and with a purely physical (contact + friction) grasp.
 timeout_s: 7200

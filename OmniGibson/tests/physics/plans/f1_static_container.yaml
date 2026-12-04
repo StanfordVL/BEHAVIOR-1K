@@ -4,7 +4,7 @@
 # Negative control: 2% of extra water placed 3 cm outside the wall (leak_inject) must FAIL G1 on both backends.
 # One Kit-rendered Newton run (water drawn as a liquid surface by framework/kit_fluid_patch.py).
 # FINAL plan, Generated from physics_suite/plans/f1_spec.yaml, f1_support.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: d70e19fed85d3c5c
+# source sha256: b010f4775f86c957
 name: f1_static_container
 requirement: 'Pre-filled container (325 tasks: filled in :init) keeps its water, its level, and Filled for the whole task.'
 timeout_s: 5400

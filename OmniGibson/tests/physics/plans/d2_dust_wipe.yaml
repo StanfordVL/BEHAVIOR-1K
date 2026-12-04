@@ -2,7 +2,7 @@
 # held 3 cm above the table (must FAIL the removal rule); information run: held 1.5 cm above (removal without contact);
 # one Kit video per backend.
 # FINAL plan, Generated from physics_suite/plans/d2_dust_wipe.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: a05286e84308fee8
+# source sha256: b9022a46a263c631
 name: d2_dust_wipe
 requirement: Wiping a dusty table with a ParticleRemover tool removes the dust it passes over, only that dust, and Covered(table, dust) ends False.
 timeout_s: 900

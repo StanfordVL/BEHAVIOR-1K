@@ -11,7 +11,7 @@
 # OmniGibson's JOINT_SPHERICAL attach raises (attached_to.py:449 passes Python lists to relative_pose_transform).
 # Diagnostic params (diag_*, filter_pair) are not in any config (apparatus rule fails them).
 # FINAL plan, Generated from physics_suite/plans/r8_attached.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 71f85fd1cac3a15f
+# source sha256: be3f089adf5e957b
 name: r8_attached
 requirement: An attached object stays rigidly on its carried parent (<= 2 mm), the attachment breaks only above the break force, and AttachedTo agrees with the joint and the geometry.
 timeout_s: 1800

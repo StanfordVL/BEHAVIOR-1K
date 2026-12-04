@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/s2_count_threshold.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 8b1b174a166c7efa
+# source sha256: 1beb588110841f1c
 """S2 particle-count thresholds of Contains and Covered (TEST_PLAN.md section 6, S2).
 
 Purpose: is "1 particle is enough" a sensible threshold? Record the predicates for 0, 1, 5, 50 particles.
@@ -201,6 +201,7 @@ def run(ctx):
             nonfinite = max(nonfinite, GC.nonfinite(p))
             count_drift = max(count_drift, abs(p.shape[0] - n))
             rec.maybe(st, (st + 1) * dt, p)
+        rgb.maybe(st)  # rendered video (only with the `render` param; display only)
         if st % every == 0 or st == n_steps - 1:
             series["t"].append((st + 1) * dt)
             series["contains"].append(bool(bowl.states[Contains].get_value(system)))

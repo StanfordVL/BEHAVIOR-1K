@@ -3,7 +3,7 @@
 # Negative controls: spawned 5 cm above the floor with scoring from t=0 (drop), commanded distance 25% short of the
 # executed one (overdrive); both must FAIL. One Kit video (Newton).
 # FINAL plan, Generated from physics_suite/plans/b1_robot_stand.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: bbc197e6c86288b4
+# source sha256: 055f3f25ed475e9e
 name: b1_robot_stand
 requirement: R1Pro stands still on the floor (drift <= 1 cm, OnTop true) and its base drives 1 m / turns 90 deg as commanded (distance error <= 5%).
 timeout_s: 1800

@@ -2,7 +2,7 @@
 # Same scene, timing, metrics and rule shape as R1 (cases/r9_soft_tagged.py runs r1_rest.run with its own object table).
 # repeat: 3 on both backends; negative control (donut kicked at 0.3 m/s, must FAIL) once per backend; one Kit video.
 # FINAL plan, Generated from physics_suite/plans/r9_soft_tagged.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 9cbfddf2a56a5c2f
+# source sha256: 4fb88f920085c558
 name: r9_soft_tagged
 requirement: 'Objects the knowledge base tags softBody but OmniGibson simulates as rigid (dough, glove, bread, cake, sweets) rest on a table like R1: no drift, spin, jitter or sinking.'
 timeout_s: 1800

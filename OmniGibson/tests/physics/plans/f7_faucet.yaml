@@ -2,7 +2,7 @@
 # Review round (2026-12-02): stream flux = water leaving the outlet zone (index-free; not the emitter schedule), PhysX reference, repeat 3,
 # negative controls (faucet off -> G1; catch moved off the stream -> G2).
 # FINAL plan, Generated from physics_suite/plans/f7_faucet.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: bcda725499f88744
+# source sha256: f0cdb9d667f1ae94
 name: f7_faucet
 requirement: A running faucet (insource, 291 tasks) gives a steady stream that a container below can catch; the particle count stays bounded.
 timeout_s: 1200

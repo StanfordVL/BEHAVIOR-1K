@@ -1,7 +1,7 @@
 # G2 granular in a container (review fix round): table support (as F1 spec), repeats, PhysX reference,
 # negative control (grains spawned outside the wall).
 # FINAL plan, Generated from physics_suite/plans/g1_static_container.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 82b024bbd3b65187
+# source sha256: 00cd48207770a741
 name: g1_static_container
 requirement: 'A container pre-filled with grains (103 tasks: filled with rice/salt/...) keeps them and keeps Filled while nothing moves.'
 timeout_s: 2400

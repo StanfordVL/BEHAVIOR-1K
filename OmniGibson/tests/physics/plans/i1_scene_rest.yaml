@@ -3,7 +3,7 @@
 # per-step displacement (fix round 2) must see the hop: G1 FAIL. One gl video (Newton). PhysX (Kit, ~8.5 GB RSS)
 # carries memory_mb: 9500.
 # FINAL plan, Generated from physics_suite/plans/i1_scene_rest.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: dd9d36c30d306766
+# source sha256: 11b812f18e7e8c1a
 name: i1_scene_rest
 requirement: 'A full room left alone for 30 s stays as loaded: nothing moves > 1 cm, falls out, or loses its OnTop/Inside relation.'
 timeout_s: 2400

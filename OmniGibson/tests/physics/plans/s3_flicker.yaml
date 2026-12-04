@@ -4,7 +4,7 @@
 # (absolute targets from the measured gap, lifted 2 mm first so the table contact does not pull it back on PhysX;
 # apparatus A:jitter_straddles_threshold proves the moves reached the simulator) and must FAIL G1 / G2 on BOTH backends.
 # FINAL plan, Generated from physics_suite/plans/s3_flicker.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 861c5f6cb6eaf563
+# source sha256: 6c30b5f1d5b93e27
 name: s3_flicker
 requirement: 'With nothing moving, every task predicate keeps its value: a single flicker can end an episode as success or failure by accident.'
 timeout_s: 1800

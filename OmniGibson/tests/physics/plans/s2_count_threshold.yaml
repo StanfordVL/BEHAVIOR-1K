@@ -3,7 +3,7 @@
 # control (Covered threshold override), under-plate config kept as documentation (expect: info), PhysX reference,
 # thick-slab reference.
 # FINAL plan, Generated from physics_suite/plans/s2_count_threshold.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 73f88d2e3881d8cb
+# source sha256: 1ed936d0f95e787c
 name: s2_count_threshold
 requirement: 'Contains / Covered with 0, 1, 5, 50 particles: is the 1-particle threshold sensible?'
 timeout_s: 1200

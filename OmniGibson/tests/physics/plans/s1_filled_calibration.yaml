@@ -5,7 +5,7 @@
 # Block 3: negative controls (Filled's threshold patched to 0.3; Filled's volume x1.5 = a fillable authored too big):
 # must FAIL. Block 4: one Kit video.
 # FINAL plan, Generated from physics_suite/plans/s1_filled.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: e0ec7e839d263329
+# source sha256: 9658222ea3cf09f2
 name: s1_filled_calibration
 requirement: Filled (406 tasks) is true exactly when the container holds more than 20% of its interior volume of water; water outside the container must not count.
 timeout_s: 1800

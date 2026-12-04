@@ -3,7 +3,7 @@
 # bound (the physics changes) judged against a stored reference of 0.6; grid centred at 24 deg so the real onset
 # (16.7 deg) is inside it.
 # FINAL plan, Generated from physics_suite/plans/r3_friction.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 0f96c25988b95e06
+# source sha256: 0799908a15f17858
 name: r3_friction
 requirement: A box on an incline stays put below atan(mu) and slides above it (sliding onset within +-2 deg, no creep > 1 mm/s below the onset).
 timeout_s: 1200

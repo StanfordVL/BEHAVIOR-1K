@@ -2,7 +2,7 @@
 # threshold. Negative control: open-end limit extended 2 cm / 5 deg in-process, overshoot still measured against the
 # asset limit.
 # FINAL plan, Generated from physics_suite/plans/r5_articulation.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: ceee244a309fa6e0
+# source sha256: 8e76a4428d16795d
 name: r5_articulation
 requirement: 'A drawer / door driven into its limits 20 times: no limit overshoot (<=1 cm / 1 deg), Open right at both ends, no explosion.'
 timeout_s: 1500

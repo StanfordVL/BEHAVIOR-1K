@@ -5,7 +5,7 @@
 # (review2 B-4); the sample is fixed (not rotated per batch: per-task xfails / comparisons need the same tasks).
 # PhysX runs are on Kit (~7.5-7.8 GB RSS): memory_mb 9500.
 # FINAL plan, Generated from physics_suite/plans/i2_task_init.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 8d0e40a7a5e8a9ab
+# source sha256: 883e6c3b32a4752a
 name: i2_task_init
 requirement: Every BDDL :init condition of a loaded challenge task instance (a sample of B100 tasks) holds after OmniGibson's settle and still holds, with no task object moving > 1 cm, after 10 s of doing nothing.
 timeout_s: 3600

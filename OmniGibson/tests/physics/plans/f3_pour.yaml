@@ -1,7 +1,7 @@
 # F3 pour: stream from a nozzle 15 cm above the rim into stockpot/dcleem, every particle accounted for.
 # Review round (2026-12-02): Newton + PhysX reference, repeat 3, negative control (nozzle outside the rim), G4 leak gate.
 # FINAL plan, Generated from physics_suite/plans/f3_pour.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 96328f267bfc74cd
+# source sha256: f8885e9aa39d52ac
 name: f3_pour
 requirement: 'Water poured into a pot stays in it (contains / ''pour X into Y'' tasks); every particle accounted for: in pot, through the base, through the wall, over the rim, splashed.'
 timeout_s: 1800
