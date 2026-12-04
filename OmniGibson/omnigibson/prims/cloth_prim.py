@@ -15,7 +15,6 @@ import tempfile
 from typing import Literal
 import uuid
 
-from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.python_utils import multi_dim_linspace
 import torch as th
 from omnigibson.utils.ui_utils import create_module_logger
@@ -24,15 +23,13 @@ import trimesh
 import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
-from omnigibson.macros import create_module_macros, gm
+from omnigibson.macros import create_module_macros
 from omnigibson.prims.geom_prim import GeomPrim
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.usd_utils import (
     ensure_usd_api,
     mesh_prim_to_trimesh_mesh,
     sample_mesh_keypoints,
-    delete_or_deactivate_prim,
-    get_world_pose_with_scale,
 )
 
 # Create module logger
@@ -412,65 +409,13 @@ class ClothPrim(GeomPrim):
             )
             * box_half_extent
         )
-        plane_prims = []
         plane_motions = []
-        # Distance from a wall's position to its cloth-facing side (0 for the planes, half the thickness for boxes)
-        wall_offset = 0.0
-        if gm.PHYSICS_BACKEND != "physx":
-            # Only PhysX simulates the bare (Kit-only) ground planes below: other backends simulate scene objects, so
-            # push the cloth with kinematic boxes instead, each one's cloth-facing side where the plane would be
-            from omnigibson.objects.primitive_object import PrimitiveObject
-
-            thickness = box_half_extent.max().item()
-            wall_offset = thickness / 2.0
-            span = 8.0 * box_half_extent.max().item()
-            for i, pc in enumerate(plane_centers):
-                horiz_dir = pc - th.tensor([0, 0, box_half_extent[2]], device=pc.device)
-                plane_z = -1 * horiz_dir / th.norm(horiz_dir)
-                size = [
-                    thickness if abs(plane_z[0]) > 0.5 else span,
-                    thickness if abs(plane_z[1]) > 0.5 else span,
-                    span,
-                ]
-                wall = PrimitiveObject(
-                    name=f"crumple_wall_{i}",
-                    primitive_type="Cube",
-                    scale=size,
-                    fixed_base=True,
-                    kinematic_only=True,
-                    visible=False,
-                )
-                self.scene.add_object(wall)
-                wall.set_position_orientation(position=pc - plane_z * wall_offset)
-                plane_prims.append(wall)
-                plane_motions.append(plane_z)
-        for i, pc in enumerate(plane_centers if gm.PHYSICS_BACKEND == "physx" else []):
-            plane = lazy.isaacsim.core.api.objects.ground_plane.GroundPlane(
-                prim_path=f"/World/plane_{i}",
-                name=f"plane_{i}",
-                z_position=0,
-                size=box_half_extent[2].item(),
-                color=None,
-                visible=False,
-            )
-
-            plane_as_prim = XFormPrim(
-                relative_prim_path=f"/plane_{i}",
-                name=plane.name,
-            )
-            plane_as_prim.load(None)
-
-            # Build the plane orientation from the plane normal
+        for pc in plane_centers:
             horiz_dir = pc - th.tensor([0, 0, box_half_extent[2]], device=pc.device)
-            plane_z = -1 * horiz_dir / th.norm(horiz_dir)
-            plane_x = th.tensor([0, 0, 1], dtype=th.float32, device=plane_z.device)
-            plane_y = th.cross(plane_z, plane_x)
-            plane_mat = th.stack([plane_x, plane_y, plane_z], dim=1)
-            plane_quat = T.mat2quat(plane_mat)
-            plane_as_prim.set_position_orientation(pc, plane_quat)
-
-            plane_prims.append(plane_as_prim)
-            plane_motions.append(plane_z)
+            plane_motions.append(-1 * horiz_dir / th.norm(horiz_dir))
+        plane_prims, wall_offset = og.sim.physics_backend.create_cloth_crumple_walls(
+            self.scene, plane_centers, plane_motions, box_half_extent
+        )
 
         # Calculate end positions for all walls
         end_positions = []
@@ -515,11 +460,7 @@ class ClothPrim(GeomPrim):
         self.save_configuration("crumpled", self.points)
 
         # Remove the planes
-        for plane_prim in plane_prims:
-            if gm.PHYSICS_BACKEND == "physx":
-                delete_or_deactivate_prim(plane_prim.prim_path)
-            else:
-                self.scene.remove_object(plane_prim)
+        og.sim.physics_backend.remove_cloth_crumple_walls(self.scene, plane_prims)
 
     def get_available_configurations(self):
         """
@@ -566,34 +507,17 @@ class ClothPrim(GeomPrim):
         if self.prim.HasAttribute("velocities"):
             self.set_attribute(attr="velocities", val=lazy.pxr.Vt.Vec3fArray(th.zeros((len(points), 3)).tolist()))
 
-        if self._particles_outside_usd():
-            # The backend doesn't read the USD points while simulating, so write the configuration to it directly
-            transform = get_world_pose_with_scale(self.prim_path)
-            local = vtarray_to_torch(points, dtype=th.float32).to(transform.device)
-            self.set_particle_positions(local @ transform[:3, :3].T + transform[:3, 3])
-            self.particle_velocities = th.zeros((len(local), 3), dtype=th.float32)
-
-    def _particles_outside_usd(self):
-        """
-        Returns:
-            bool: Whether the physics backend is simulating this cloth from its own particle state rather than from
-                the mesh's USD points, so that USD points / pose writes alone don't move the cloth
-        """
-        return not og.sim.physics_backend.cloth_particles_in_usd and not og.sim.is_stopped()
+        og.sim.physics_backend.sync_cloth_particles_from_usd(self.prim_path)
 
     def set_position_orientation(
         self, position=None, orientation=None, frame: Literal["world", "parent", "scene"] = "world"
     ):
-        if not self._particles_outside_usd():
-            super().set_position_orientation(position=position, orientation=orientation, frame=frame)
-            return
-
-        # Move the particles along with the prim, as they do on PhysX (where they are the mesh's local-frame points)
-        positions = self.compute_particle_positions()
-        old_transform = get_world_pose_with_scale(self.prim_path)
-        super().set_position_orientation(position=position, orientation=orientation, frame=frame)
-        transform = (get_world_pose_with_scale(self.prim_path) @ th.linalg.inv(old_transform)).to(positions.device)
-        self.set_particle_positions(positions @ transform[:3, :3].T + transform[:3, 3])
+        og.sim.physics_backend.set_cloth_pose(
+            self.prim_path,
+            lambda: super(ClothPrim, self).set_position_orientation(
+                position=position, orientation=orientation, frame=frame
+            ),
+        )
 
     # For cloth, points should NOT be @cached_property because their local poses change over time
     @property
@@ -606,12 +530,7 @@ class ClothPrim(GeomPrim):
         mesh = self.prim
         mesh_type = mesh.GetPrimTypeInfo().GetTypeName()
         assert mesh_type == "Mesh", f"Expected a mesh prim, got {mesh_type} instead!"
-        if self._particles_outside_usd():
-            # The USD points aren't updated while simulating, so map the particles back into the mesh's local frame
-            positions = self.compute_particle_positions()
-            transform = th.linalg.inv(get_world_pose_with_scale(self.prim_path)).to(positions.device)
-            return positions @ transform[:3, :3].T + transform[:3, 3]
-        return vtarray_to_torch(mesh.GetAttribute("points").Get(), dtype=th.float32)
+        return og.sim.physics_backend.get_cloth_local_points(self.prim_path)
 
     @property
     def visual_aabb(self):
