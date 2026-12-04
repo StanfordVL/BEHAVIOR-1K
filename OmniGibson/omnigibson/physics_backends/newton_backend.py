@@ -1323,8 +1323,6 @@ class _NewtonPhysicsSimView:
 
 class NewtonBackend(PhysicsBackend):
     supports_contact_reporting = True
-    # Cloth particles live in state.particle_q/qd (world frame), not in the mesh's USD points
-    cloth_particles_in_usd = False
 
     # Imported object joints are zero-gain DOFs that drift under contact/gravity without passive damping.
     _PASSIVE_OBJECT_JOINT_KD = 5.0
@@ -3417,6 +3415,37 @@ class NewtonBackend(PhysicsBackend):
         linear = th.tensor([[matrix[i][j] for j in range(3)] for i in range(3)], dtype=th.float32)
         translation = th.tensor([matrix[3][j] for j in range(3)], dtype=th.float32)
         return linear, translation
+
+    def _cloth_particles_live(self, prim_path):
+        """Whether the cloth at @prim_path is simulated from its particles in the model rather than its USD points."""
+        return prim_path in self._path_cloth_particle_map and not self.is_stopped()
+
+    def get_cloth_local_points(self, prim_path):
+        if not self._cloth_particles_live(prim_path):
+            return super().get_cloth_local_points(prim_path)
+        # The USD points aren't updated while simulating, so map the particles back into the mesh's local frame
+        positions = self.get_cloth_particle_positions(prim_path)
+        linear, translation = self._cloth_world_transform(self.sim.stage.GetPrimAtPath(prim_path))
+        return (positions - translation.to(positions.device)) @ th.linalg.inv(linear).to(positions.device)
+
+    def sync_cloth_particles_from_usd(self, prim_path):
+        if not self._cloth_particles_live(prim_path):
+            return
+        prim = self.sim.stage.GetPrimAtPath(prim_path)
+        local = vtarray_to_torch(prim.GetAttribute("points").Get(), dtype=th.float32)
+        linear, translation = self._cloth_world_transform(prim)
+        self.set_cloth_particle_positions(prim_path, local @ linear + translation)
+        self.set_cloth_particle_velocities(prim_path, th.zeros_like(local))
+
+    def set_cloth_pose(self, prim_path, set_pose):
+        if not self._cloth_particles_live(prim_path):
+            set_pose()
+            return
+        # Move the particles along with the mesh, as on PhysX (where they are its local-frame points)
+        local = self.get_cloth_local_points(prim_path)
+        set_pose()
+        linear, translation = self._cloth_world_transform(self.sim.stage.GetPrimAtPath(prim_path))
+        self.set_cloth_particle_positions(prim_path, local @ linear.to(local.device) + translation.to(local.device))
 
     def get_cloth_particle_positions(self, prim_path, idxs=None):
         if prim_path in self._path_cloth_particle_map:
