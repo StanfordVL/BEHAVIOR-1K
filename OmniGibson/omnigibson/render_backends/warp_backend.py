@@ -317,6 +317,7 @@ class WarpRenderBackend(NullRenderBackend):
         window.dispatch_events()
         if window.has_exit:
             self.close()
+        if self._closed:
             raise SystemExit(0)
         camera = self._viewer.camera
         self._view_distance = float(np.linalg.norm(np.asarray(camera["pos"]) - camera["look_at"]))
