@@ -11,6 +11,7 @@ import torch as th
 
 import omnigibson as og
 from omnigibson.macros import gm
+from omnigibson.render_backends import RENDER_BACKENDS
 from omnigibson.robots import REGISTERED_ROBOTS
 from omnigibson.utils.ui_utils import KeyboardRobotController, choose_from_options
 
@@ -30,8 +31,7 @@ gm.USE_GPU_DYNAMICS = False
 
 class RobotCameraWindow:
     """
-    On-screen pyglet window showing the robot's cameras side by side, for running without Kit (which has no
-    viewport). Also the window that KeyboardRobotController reads keyboard input from.
+    Show robot cameras side by side and receive teleoperation input when the renderer has no interactive viewer.
     """
 
     def __init__(self, height=512):
@@ -51,7 +51,7 @@ class RobotCameraWindow:
         Args:
             obs (dict or list): Observation returned by env.step()
         """
-        rgbs = _rgb_frames(obs)
+        rgbs = [frame for _, frame in _rgb_frames(obs)]
         self.window.switch_to()
         if len(rgbs) > 0:
             # Pad every image to the tallest one's height, then tile them left to right
@@ -73,16 +73,20 @@ class RobotCameraWindow:
         self.window.dispatch_events()
 
 
-def _rgb_frames(obs):
-    """Collect CPU camera images from the nested observations."""
+def _rgb_frames(obs, name="Camera"):
+    """Yield named CPU camera images from nested observations as they are requested."""
     if isinstance(obs, dict):
         if "rgb" in obs:
             rgb = obs["rgb"]
-            return [rgb.cpu().numpy() if isinstance(rgb, th.Tensor) else np.asarray(rgb)]
-        obs = list(obs.values())
+            parts = name.split(":")
+            label = parts[1].replace("_", " ").title() if len(parts) == 4 else name
+            yield label, rgb.cpu().numpy() if isinstance(rgb, th.Tensor) else np.asarray(rgb)
+            return
+        for key, value in obs.items():
+            yield from _rgb_frames(value, name=key)
     if isinstance(obs, (list, tuple)):
-        return [frame for value in obs for frame in _rgb_frames(value)]
-    return []
+        for value in obs:
+            yield from _rgb_frames(value, name=name)
 
 
 def choose_controllers(robot, random_selection=False):
@@ -131,11 +135,14 @@ def main(
     """
     og.log.info(f"Demo {__file__}\n    " + "*" * 80 + "\n    Description:\n" + main.__doc__ + "*" * 80)
 
-    renderer = gm.RENDER_BACKEND
-    captures_rgb = renderer != "none"
+    backend_type = RENDER_BACKENDS[gm.RENDER_BACKEND]
+    captures_rgb = backend_type.supports_camera_capture
     headless = headless or gm.HEADLESS
-    has_window = captures_rgb and not headless and (renderer == "kit" or bool(os.environ.get("DISPLAY")))
-    if captures_rgb and renderer != "kit" and not has_window:
+    has_window = captures_rgb and not headless and (backend_type.supports_viewport or bool(os.environ.get("DISPLAY")))
+    if not has_window and not gm.HEADLESS:
+        with gm.unlocked():
+            gm.HEADLESS = True
+    if captures_rgb and not backend_type.supports_viewport and not has_window:
         import pyglet
 
         # Render the cameras through EGL, which needs no display.
@@ -215,12 +222,14 @@ def main(
     env.reset()
     robot.reset()
 
-    # Use the Warp viewer for both teleop and camera feeds when it is open.
-    warp_window = og.sim.render_backend.viewer_window if renderer == "warp" and has_window else None
-    camera_window = RobotCameraWindow() if renderer != "kit" and has_window and warp_window is None else None
+    backend = og.sim.render_backend
+    camera_window = None
     action_generator = None
     if has_window:
-        window = camera_window.window if camera_window is not None else warp_window
+        window = backend.viewer_window
+        if window is None and not backend.supports_viewport:
+            camera_window = RobotCameraWindow()
+            window = camera_window.window
         action_generator = KeyboardRobotController(robot=robot, window=window)
 
         # Register custom binding to reset the environment
@@ -253,10 +262,10 @@ def main(
             action = action_generator.get_teleop_action()
 
         obs, *_ = env.step(action=action)
-        if warp_window is not None:
-            og.sim.render_backend.set_viewer_camera_frames(_rgb_frames(obs))
-        elif camera_window is not None:
+        if camera_window is not None:
             camera_window.show(obs)
+        elif has_window:
+            backend.set_viewer_camera_frames(named_frames=_rgb_frames(obs))
         step += 1
 
     # Always shut down the environment cleanly at the end

@@ -50,6 +50,14 @@ class RenderBackend(ABC):
     def enable_viewer_camera_teleoperation(self):
         """Enable this backend's camera navigation, returning a controller if applicable."""
 
+    @property
+    def viewer_window(self):
+        """Return the backend's open Pyglet window for keyboard input, if available."""
+        return None
+
+    def set_viewer_camera_frames(self, frames=(), *, named_frames=None):
+        """Display RGB images or an iterable of (name, RGB image) pairs in the viewer's camera dock."""
+
     # ---- Simulator setup hooks ----
 
     def setup_viewer_camera(self, viewer_width, viewer_height):

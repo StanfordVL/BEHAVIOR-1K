@@ -43,6 +43,8 @@ class WarpRenderBackend(NullRenderBackend):
         if gm.PHYSICS_BACKEND != "newton":
             raise ValueError("Warp rendering currently requires the Newton physics backend.")
         self._model = self._renderer = self._denoiser = self._viewer = None
+        self._selection = self._selected_path = None
+        self._selection_bounds = None
         self._last_frame_time = None
         self._viewer_resource = SimpleNamespace(history=None)
         self._closed = False
@@ -94,6 +96,8 @@ class WarpRenderBackend(NullRenderBackend):
             if self._denoiser is not None:
                 self._denoiser.close()
             self._renderer = self._denoiser = None
+            self._selection = None
+            self._selection_bounds = None
             labels = [""] * model.body_count
             for path, index in physics._path_body_map.items():
                 labels[index] = path
@@ -280,10 +284,73 @@ class WarpRenderBackend(NullRenderBackend):
         """Return the open Pyglet window for keyboard input."""
         return None if self._viewer is None else self._viewer.window
 
-    def set_viewer_camera_frames(self, frames):
-        """Show already captured RGB or RGBA frames in the viewer sidebar."""
-        if self._viewer is not None:
+    def set_viewer_camera_frames(self, frames=(), *, named_frames=None):
+        if self._viewer is None:
+            return
+        if named_frames is None:
             self._viewer.camera_frames = tuple(frames)
+            self._viewer.camera_names = ()
+        else:
+            feeds = tuple(named_frames)
+            self._viewer.camera_names, self._viewer.camera_frames = zip(*feeds, strict=True) if feeds else ((), ())
+
+    def _update_viewer_selection(self, camera, frame):
+        from omnigibson.render_backends.warp_renderer.viewer.selection import ViewerSelection
+
+        height, width = frame.shape[:2]
+        viewer = self._viewer
+        if self._selection is None:
+            object_paths = {obj.prim_path for scene in self.sim.scenes for obj in scene.objects}
+            self._selection = ViewerSelection(self._renderer, object_paths)
+        if viewer.pick_position is not None:
+            pixel = viewer.take_pick_pixel(width, height)
+            picked_path = None if pixel is None else self._selection.pick(camera, width, height, *pixel)
+            if picked_path and not self.sim.stage.GetPrimAtPath(picked_path):
+                picked_path = None
+            self._selected_path = None if picked_path == self._selected_path else picked_path
+            viewer.stage_browser.select(self._selected_path, reveal=True, height=viewer.ui_height)
+        if self._selected_path is not None:
+            self._selection.outline(camera, frame, self._selected_path)
+
+    def _selected_prim_transform(self, *, refresh_bounds=False):
+        from omnigibson import lazy
+
+        path = self._selected_path
+        if refresh_bounds or self._selection_bounds is None or self._selection_bounds[0] != path:
+            geom = lazy.pxr.UsdGeom
+            bounds = geom.BBoxCache(lazy.pxr.Usd.TimeCode.Default(), [geom.Tokens.default_, geom.Tokens.render])
+            prim = self.sim.stage.GetPrimAtPath(path)
+            local = bounds.ComputeUntransformedBound(prim)
+            anchor_path = path
+            obj = self.sim.get_obj_at_prim_path(path)
+            if obj is not None and obj.root_link.prim_path != path:
+                # Newton moves an object's root link while its parent USD prim can stay fixed.
+                anchor_path = obj.root_link.prim_path
+                transforms = geom.XformCache()
+                prim_world = transforms.GetLocalToWorldTransform(prim)
+                link_world = transforms.GetLocalToWorldTransform(obj.root_prim)
+                local.Transform(prim_world * link_world.GetInverse())
+            self._selection_bounds = (path, anchor_path, local.ComputeAlignedRange())
+        _, anchor_path, local = self._selection_bounds
+        return self.sim.physics_backend.get_world_transform_with_scale(anchor_path), local
+
+    def _frame_selected_prim(self, viewer):
+        from omnigibson import lazy
+
+        matrix, local = self._selected_prim_transform(refresh_bounds=True)
+        world = lazy.pxr.Gf.BBox3d(local, matrix).ComputeAlignedRange()
+        viewer._remember_starting_view()
+        camera = viewer.camera
+        offset = np.asarray(camera["pos"]) - camera["look_at"]
+        distance = np.linalg.norm(offset)
+        if world.IsEmpty():
+            center = np.array(matrix.ExtractTranslation())
+        else:
+            center = np.array(world.GetMidpoint())
+            radius = np.linalg.norm(world.GetSize()) / 2
+            half_fov = math.atan(math.tan(math.radians(camera["fov"]) / 2) * min(1, viewer.aspect))
+            offset = offset / distance * max(0.1, 1.1 * radius / math.sin(half_fov))
+        camera.update(pos=center + offset, look_at=center)
 
     def render(self):
         if self._closed or gm.HEADLESS or self.sim.viewer_camera is None:
@@ -291,10 +358,10 @@ class WarpRenderBackend(NullRenderBackend):
         # Initialization also ticks rendering before a scene/model is ready.
         if not any(scene.initialized for scene in self.sim.scenes):
             return
-        from omnigibson.render_backends.warp_renderer.interactive_viewer import _WarpViewer
-        from omnigibson.utils.transform_utils import mat2quat
         from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
-        from pyglet.window import key
+        from omnigibson.render_backends.warp_renderer.viewer.stage_browser import StageBrowser
+        from omnigibson.render_backends.warp_renderer.viewer.window import _WarpViewer
+        from omnigibson.utils.transform_utils import mat2quat
 
         sensor = self.sim.viewer_camera
         width, height = sensor.image_width, sensor.image_height
@@ -302,6 +369,7 @@ class WarpRenderBackend(NullRenderBackend):
         camera["look_at"] = camera["pos"] + (camera["look_at"] - camera["pos"]) * self._view_distance
         if self._viewer is None:
             self._viewer = _WarpViewer(camera, width, height)
+            from pyglet.window import key
 
             def on_key_press(symbol, modifiers):
                 if symbol == key.ESCAPE:
@@ -311,7 +379,17 @@ class WarpRenderBackend(NullRenderBackend):
         else:
             # Respect camera changes made through the public VisionSensor API.
             self._viewer.camera.update(camera)
-        window = self._viewer.window
+        viewer = self._viewer
+        stage = self.sim.stage
+        if viewer.stage_browser is None or viewer.stage_browser.stage != stage:
+            if viewer.stage_browser is not None:
+                viewer.stage_browser.close()
+            self._selected_path = None
+            self._selection_bounds = None
+            viewer.window.switch_to()
+            viewer.stage_browser = StageBrowser(stage, viewer)
+        browser = viewer.stage_browser
+        window = viewer.window
         before_pos = np.array(camera["pos"])
         before_target = np.array(camera["look_at"])
         window.dispatch_events()
@@ -319,9 +397,18 @@ class WarpRenderBackend(NullRenderBackend):
             self.close()
         if self._closed:
             raise SystemExit(0)
-        viewer = self._viewer
         camera = viewer.camera
+        if browser.pending_selection is not None:
+            self._selected_path = browser.pending_selection
+            browser.pending_selection = None
+        if self._selected_path and not stage.GetPrimAtPath(self._selected_path):
+            self._selected_path = None
+        browser.select(self._selected_path)
         reset_view = viewer.reset_requested
+        frame_selection = window.frame_requested and self._selected_path is not None
+        window.frame_requested = False
+        if frame_selection:
+            self._frame_selected_prim(viewer)
         if reset_view:
             camera.update(viewer.starting_view)
             viewer.reset_requested = False
@@ -329,7 +416,7 @@ class WarpRenderBackend(NullRenderBackend):
         if reset_view or not (
             np.array_equal(before_pos, camera["pos"]) and np.array_equal(before_target, camera["look_at"])
         ):
-            up = camera["up"] if reset_view else (0, 0, 1)
+            up = camera["up"] if reset_view or frame_selection else (0, 0, 1)
             rotation = look_at_rotation(camera["pos"], camera["look_at"], up)
             sensor.set_position_orientation(
                 position=th.as_tensor(camera["pos"], dtype=th.float32, device=self.sim.device),
@@ -337,10 +424,17 @@ class WarpRenderBackend(NullRenderBackend):
             )
             camera["up"] = rotation[:, 1]
         frame = self._capture(camera, width, height)
+        if self._renderer is not None and (viewer.pick_position is not None or self._selected_path is not None):
+            self._update_viewer_selection(camera, frame)
+        selection = None
+        if self._selected_path is not None:
+            matrix, bounds = self._selected_prim_transform()
+            center = matrix.ExtractTranslation() if bounds.IsEmpty() else matrix.Transform(bounds.GetMidpoint())
+            selection = (np.asarray(center), np.asarray(matrix)[:3, :3])
         now = time.monotonic()
         fps = 0 if self._last_frame_time is None else 1 / max(now - self._last_frame_time, 1e-6)
         self._last_frame_time = now
-        self._viewer.draw(frame, fps, self.sim.physics_backend._model)
+        viewer.draw(frame, fps, self.sim.physics_backend._model, selection)
 
     def create_camera_resource(self, prim_path, resolution, force_new=False):
         return SimpleNamespace(prim_path=prim_path, resolution=resolution, history=None)
@@ -391,10 +485,14 @@ class WarpRenderBackend(NullRenderBackend):
     def close(self):
         self._closed = True
         if self._viewer is not None:
+            if self._viewer.stage_browser is not None:
+                self._viewer.stage_browser.close()
             self._viewer.window.close()
         self._viewer_resource.history = self._viewer_resource.settled_history = None
         if self._denoiser is not None:
             self._denoiser.close()
         self._viewer = self._denoiser = self._renderer = self._model = self._body_q = None
+        self._selection = self._selected_path = None
+        self._selection_bounds = None
         self._water_body_q = self._water_surface_revision = None
         self._marker_colors.clear()
