@@ -1,6 +1,6 @@
-"""Cloth on Newton (PR #2400 VBD cloth): rest, hang, drape, fold, pinch, drawer, soak, wipe (C1-C6 X1 X2).
+"""Cloth on Newton (VBD cloth, #2400): rest, hang, drape, fold, pinch, drawer, soak, wipe (C1-C6 X1 X2).
 
-Skipped unless the OmniGibson under test has PR #2400's Newton cloth (see README.md).
+Skipped unless the OmniGibson under test has the Newton VBD cloth (on main since #2400; see README.md).
 """
 
 import pytest

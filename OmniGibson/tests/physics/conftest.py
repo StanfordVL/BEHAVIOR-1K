@@ -21,7 +21,7 @@ MARKERS = [
     "physics_info: a configuration that is not a gate (verdict reported, never fails); full mode only",
     "physics_video: the configuration records a rendered RGB video (render=kit/gl); never a gate, run with "
     "--physics-video",
-    "physics_cloth: needs the Newton VBD cloth backend of BEHAVIOR-1K PR #2400",
+    "physics_cloth: needs the Newton VBD cloth backend (on main since #2400)",
 ]
 _OUT_KEY = pytest.StashKey[Path]()
 

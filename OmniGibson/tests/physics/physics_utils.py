@@ -32,14 +32,14 @@ BACKEND_VARS = ("OMNIGIBSON_PHYSICS_BACKEND", "OMNIGIBSON_RENDER_BACKEND", "OMNI
 VIDEO_RENDERERS = ("kit", "gl", "ovrtx")
 NEWTON_BACKEND_SRC = OG_DIR / "omnigibson/physics_backends/newton_backend.py"
 CLOTH_SKIP_REASON = (
-    "cloth on Newton needs the VBD cloth backend of BEHAVIOR-1K PR #2400 (NewtonBackend._CLOTH_DEFAULT_TRI_KE), "
-    f"which is not in {NEWTON_BACKEND_SRC}; run these tests from a PR #2400 checkout"
+    "cloth on Newton needs the Newton VBD cloth backend (NewtonBackend._CLOTH_DEFAULT_TRI_KE, on main since #2400), "
+    f"which is not in {NEWTON_BACKEND_SRC}; update this checkout"
 )
 REPORT = []  # one line per configuration that ran; conftest prints them at the end of the session
 
 
 def cloth_backend_available():
-    """The C / X cloth cases need PR #2400's Newton cloth; its NewtonBackend has the _CLOTH_* class attributes that
+    """The C / X cloth cases need the Newton VBD cloth (#2400); its NewtonBackend has the _CLOTH_* class attributes that
     cases/_cloth.py reads and overrides."""
     return NEWTON_BACKEND_SRC.exists() and "_CLOTH_DEFAULT_TRI_KE" in NEWTON_BACKEND_SRC.read_text()
 

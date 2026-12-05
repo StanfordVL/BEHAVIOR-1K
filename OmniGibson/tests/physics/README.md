@@ -1,11 +1,70 @@
 # Physics tests (`tests/physics`)
 
-Checks that OmniGibson's physics backends (Newton, with PhysX as the reference) give physically sensible results for
-what BEHAVIOR tasks need: objects at rest, water in containers, cloth, grains, predicates such as Filled.
+These tests check that OmniGibson's physics backends give physically sensible results for what BEHAVIOR tasks need:
+objects at rest, stacking, friction, drops, articulated doors and drawers, grasping, water in containers, grains,
+cloth, particle predicates (Filled, Covered, ...), whole scenes and task initial states. They were written for the
+PhysX -> Newton migration: Newton is the backend under test, PhysX is the reference.
 
-Each test runs one *case* (a scripted scene, `cases/<case>.py`) in its own subprocess, measures it, and judges the
-measurements against `thresholds.yaml`. The configurations of a case (backend, parameters) come from
-`plans/<case>.yaml`.
+How a test works:
+
+1. A **case** (`cases/<case>.py`) builds a small scripted scene, runs it, and measures it.
+2. A **plan** (`plans/<case>.yaml`) lists the configurations to run: backend, parameters, expected outcome.
+3. The measurements are judged against the rules in **`thresholds.yaml`** (each rule: metric, threshold, why).
+
+Every configuration runs in its own subprocess, so a crash or hang in one cannot affect the others.
+
+## Quick start
+
+Run from `OmniGibson/`. The backend is chosen with environment variables, as for the other tests.
+
+```bash
+export OMNIGIBSON_HEADLESS=1
+export OMNIGIBSON_PHYSICS_BACKEND=newton OMNIGIBSON_RENDER_BACKEND=none OMNIGIBSON_DEVICE=cuda   # Newton
+# (leave these unset for PhysX, OmniGibson's default)
+
+pytest tests/physics                                   # everything (several hours)
+pytest tests/physics/test_physics_rigid.py             # one file
+pytest tests/physics/test_physics_rigid.py -k r4_drop  # one case
+pytest "tests/physics/test_physics_rigid.py::test_r1_rest[newton-support=table]"   # one configuration
+```
+
+Test ids are `<backend>-<param>=<value>-...` (`newton-default` when the plan sets no parameter).
+`pytest tests/physics --collect-only -q` lists them all.
+
+## Running less, or running faster
+
+| option | what it does |
+|---|---|
+| `-k <expr>` | standard pytest selection, e.g. `-k "r1_rest and not kit"` |
+| `--physics-backends newton` | only these backends (comma list) |
+| `--physics-param KEY=VALUE` | override a case parameter in every run (YAML value); repeatable |
+| `--physics-mode regression` / `full` | default `regression`: the backend under test only, repeats only when a run is not decisive. `full`: also the PhysX reference, negative controls and information configurations (see below) |
+| `--physics-video` | also run the rendered-video configurations (they never gate) |
+| `--physics-out <dir>` | where the run outputs go (default: a pytest tmp dir, printed at the end) |
+| `--physics-sync warn\|fail\|off` | compare this copy with `physics_suite/` when that checkout sits next to the repo (default `warn`) |
+
+Useful case parameters for `--physics-param` (each case lists all of its parameters in its `@case(defaults=...)`):
+
+| parameter | cases | example |
+|---|---|---|
+| `objects` | `b2_robot_grasp`, `r4_drop` | `objects=[apple]`: test one object only |
+| `tries` | `b2_robot_grasp` | `tries=1`: one grasp per object instead of 5 |
+| `object`, `joint` | `r5_articulation`, `r7_grasp_hold` | which object / joint |
+| `task` | `i2_task_init` | `task=sorting_books_on_shelf` |
+| `duration` | most cases | `duration=12`: a shorter run for a quick smoke check (some rules need the full length) |
+| `seed` | cases with random placement | `seed=3` |
+
+Example: one grasp of the apple on Newton only:
+
+```bash
+pytest tests/physics/test_physics_robot.py -k b2_robot_grasp --physics-backends newton \
+  --physics-param "objects=[apple]" --physics-param tries=1
+```
+
+The slowest cases on Newton (one RTX 4090) are `b2_robot_grasp` (about 25-30 min per configuration),
+`i2_task_init` (up to 35 min for `sorting_vegetables`) and `f1_static_container` (about 6 min per configuration).
+pytest runs one simulation at a time. `physics_suite/run_suite.py` (outside this repo, see the last section) can run
+several simulations at once (`--jobs`) and several configurations in one process (`--batch`).
 
 ## What each file tests
 
@@ -52,75 +111,18 @@ measurements against `thresholds.yaml`. The configurations of a case (backend, p
 | `test_physics_scene.py` | `i1_scene_rest` | a full room left alone for 30 s stays as loaded |
 | | `i2_task_init` | the :init conditions of challenge task instances hold after 10 s |
 
-The cloth tests are skipped unless the OmniGibson under test has the Newton VBD cloth of PR #2400
-(`NewtonBackend._CLOTH_DEFAULT_TRI_KE`); run them from a PR #2400 checkout.
-
-## How to run
-
-From `OmniGibson/`, with the backend chosen by environment variables (as for the other tests):
-
-```bash
-export OMNIGIBSON_HEADLESS=1
-# Newton
-OMNIGIBSON_PHYSICS_BACKEND=newton OMNIGIBSON_RENDER_BACKEND=none OMNIGIBSON_DEVICE=cuda \
-  pytest tests/physics/test_physics_rigid.py
-# PhysX (OmniGibson's default backend)
-pytest tests/physics/test_physics_rigid.py
-# one configuration, shortened (any case param can be overridden)
-pytest "tests/physics/test_physics_rigid.py::test_r1_rest[newton-support=table]" --physics-param duration=12
-# by keyword / marker
-pytest tests/physics -k "r1_rest and not kit"
-pytest tests/physics --physics-video          # also the rendered-video configurations (never gates)
-pytest tests/physics --physics-mode=full --physics-backends=newton   # full checks, Newton only (no PhysX reference)
-pytest tests/physics/test_physics_rigid.py -k r1_rest   # one case (standard pytest selection)
-```
-
-Test ids are `<backend>-<param>=<value>-...` (`newton-default` when the plan sets nothing).
-
-Runs never overlap on the GPU: every run takes a file lock (`~/.cache/omnigibson/physics_gpu.lock`, or
-`$OMNIGIBSON_PHYSICS_GPU_LOCK`), so a test may wait for another physics run to finish. Each run is capped at the
-memory available minus 20% of the total, no swap, 90% of the CPU cores, `nice 10` (through `systemd-run --user
---scope`; set `OMNIGIBSON_PHYSICS_LIMITS=0` where that is not available). A run never starts below a memory floor
-(7 GB when Kit renders, 6 GB otherwise; the heavy plan entries (B2 PhysX, I1 / I2 PhysX) set `memory_mb: 9500`; the entry's `memory_mb` or `PHYSICS_SUITE_MEMORY_FLOOR_MB` override it): it waits for memory
-(`PHYSICS_SUITE_MEMORY_WAIT_S`, default 1800 s) and then reports INSUFFICIENT_MEMORY. A run that times out is killed
-with everything it started before the GPU lock is released. The cap and the peak memory are in `result.json`
-(`resources`).
-
-At session start the copy is compared with `physics_suite/` when that checkout sits next to the repo
-(`--physics-sync warn|fail|off`, default warn).
-
-## Two modes (`--physics-mode`)
-
-- `regression` (default): the backend under test only, one run per configuration. A configuration is repeated (up to
-  its plan's `repeat`) only when the first run is not decisive: a G rule within 25% of its threshold (for `in` bands:
-  of the half-width, from the nearest edge; a passing `==` rule or a passing rule with a zero threshold, such as an
-  event count at 0, is never decisive), or the run was ERROR / INVALID / NOT_MEASURED, or the plan says
-  `repeat_policy: always`. Negative controls, information configurations and rendered-video configurations are
-  collected but skipped.
-- `full`: every backend in the plans (Newton and the PhysX reference), the negative controls and the information
-  configurations, with the same repeat rule. `PHYSICS_SUITE_FULL_REPEATS=1` runs every repeat.
-
-## Outputs
-
-`--physics-out <dir>` (default: a pytest tmp dir, printed at the end) holds one directory per case in the layout of
-physics_suite's results (so its dashboard can read it):
-
-```
-<dir>/<case>/plan.yaml, meta.yaml, summary.json
-<dir>/<case>/<case>/main_<backend>/<params>/r<repeat>/result.json, run.log, final.png, particles.mp4, rgb.mp4, state.npz
-```
-
-`result.json` has the measured metrics, the validity checks, every judged rule (observed value, threshold, passed)
-and the verdict. The end of the pytest output lists every run and its verdicts ("physics runs").
+The cloth tests need the Newton VBD cloth (on main since #2400). On an older checkout they are skipped.
 
 ## Reading a result
 
-Every configuration's expectation is in its plan entry: `expect: pass` (default, a gate), `expect: fail` with
-`fail_rules: [ids]` (a negative control), or `expect: info` (reported only). The outcome over the repeats is computed
-by `_lib/suite_policy.py` (`group_outcome`), the same code `physics_suite/run_suite.py` uses.
+Each plan entry says what is expected of its configuration:
 
-Gating configuration (`expect: pass`), verdict over its repeats (FLAKY when the repeats fall in different classes:
-pass / xfail / xpass / unjudged / not-pass; otherwise the worst):
+- `expect: pass` (default): a **gate**. The configuration must pass.
+- `expect: fail` with `fail_rules: [ids]`: a **negative control**. The test is deliberately broken (e.g. a table with
+  no collision), and the rules must catch it. This checks that the test can fail at all.
+- `expect: info`: reported only, never gates (e.g. rendered videos, parameter sweeps).
+
+Outcome of a gate over its repeats (FLAKY when the repeats disagree, otherwise the worst):
 
 | verdict | test outcome |
 |---|---|
@@ -134,15 +136,11 @@ pass / xfail / xpass / unjudged / not-pass; otherwise the worst):
 | UNJUDGED | **failed**: no G rule applied, so no requirement was checked (mark such a configuration `expect: info`) |
 | FLAKY | **failed**: the repeats disagree |
 
-Negative control (`expect: fail`): passed only if EVERY run fails at least one of its `fail_rules` (CAUGHT); xfailed
-(NOT_INFORMATIVE) when the target rules fail only where they are known gaps on this backend (they fail without the
-break too); failed otherwise (missed, crashed, invalid, test apparatus failed). Information configuration
-(`expect: info`): always passes, verdict reported.
+A negative control passes only if every run fails at least one of its `fail_rules` (CAUGHT). It is xfailed
+(NOT_INFORMATIVE) when those rules also fail without the break because they are known gaps on this backend. It fails
+otherwise. An information configuration always passes; its verdict is reported.
 
-A metric the case could not measure is stored as `{"not_measured": "<reason>"}`; a rule on it fails by default
-(`if_not_measured: fail`), or is reported only with `if_not_measured: info`.
-
-A failure message looks like
+A failure message lists each failed rule with the observed value and the threshold:
 
 ```
 verdict FAIL
@@ -150,11 +148,50 @@ run r0: FAIL  (95 s)  <dir>/r1_rest/r1_rest/main_newton/supporttable/r0
     G1 (G) metrics.max_drift_mm = 3.2, needs <= 1.0
 ```
 
-Rule levels: `H` hard invariant (NaN, particle count), `G` the requirement, `I` information only. Open `run.log` for
-the simulator output and the videos to see what happened.
+Rule levels: `H` hard invariant (NaN, particle count, test apparatus), `G` the requirement, `I` information only. A
+metric the case could not measure is stored as `{"not_measured": "<reason>"}`; a rule on it fails unless the rule
+says `if_not_measured: info`. Open the run's `run.log` for the simulator output and its videos to see what happened.
+
+## Repeats (`--physics-mode`)
+
+- `regression` (default): one run per configuration. It is repeated (up to the plan's `repeat`) only when the first
+  run is not decisive: a G rule within 25% of its threshold (for `in` bands: of the half-width, from the nearest
+  edge; a passing `==` rule or a passing rule with a zero threshold, such as an event count at 0, is never decisive),
+  or the run was ERROR / INVALID / NOT_MEASURED, or the plan says `repeat_policy: always`. Negative controls,
+  information configurations and rendered-video configurations are skipped.
+- `full`: every backend in the plans, the negative controls and the information configurations, with the same repeat
+  rule. `PHYSICS_SUITE_FULL_REPEATS=1` runs every repeat.
+
+Note: Newton is not bitwise repeatable for rigid bodies (two identical runs can end in slightly different states);
+PhysX rigid runs are. The thresholds and the repeat rule allow for this.
+
+## Outputs
+
+One directory per case under `--physics-out`, in the layout of physics_suite's results (so its dashboard can read it):
+
+```
+<dir>/<case>/plan.yaml, meta.yaml, summary.json
+<dir>/<case>/<case>/main_<backend>/<params>/r<repeat>/result.json, run.log, final.png, particles.mp4, rgb.mp4, state.npz
+```
+
+`result.json` holds the measured metrics, the validity checks, every judged rule (observed value, threshold, passed)
+and the verdict. The end of the pytest output lists every run and its verdict ("physics runs").
+
+## GPU, memory and CPU
+
+- Runs never overlap on the GPU: every run takes a file lock (`~/.cache/omnigibson/physics_gpu.lock`, or
+  `$OMNIGIBSON_PHYSICS_GPU_LOCK`), so a test may wait for another physics run to finish.
+- Each run is capped at the available memory minus 20% of the total, with no swap, on 90% of the CPU cores, at
+  `nice 10` (through `systemd-run --user --scope`; set `OMNIGIBSON_PHYSICS_LIMITS=0` where that is not available).
+- A run does not start below a memory floor (7 GB when Kit renders, 6 GB otherwise; heavy plan entries set
+  `memory_mb`, and `PHYSICS_SUITE_MEMORY_FLOOR_MB` overrides it). It waits for memory (`PHYSICS_SUITE_MEMORY_WAIT_S`,
+  default 1800 s) and then reports INSUFFICIENT_MEMORY.
+- A run that times out is killed together with everything it started before the GPU lock is released.
+- The cap and the peak memory are recorded in `result.json` (`resources`).
 
 ## Where the code comes from
 
-`_lib/`, `cases/`, `plans/` and `thresholds.yaml` are generated from `physics_suite/` (outside this repo) by
-`physics_suite/tools/sync_to_repo.py`; do not edit them here. `conftest.py`, `physics_utils.py`, the `test_*.py` files
-and this README are maintained here.
+`_lib/`, `cases/`, `plans/` and `thresholds.yaml` are generated from `physics_suite/` (a working directory outside
+this repo that also holds `run_suite.py` and the results dashboard) by `physics_suite/tools/sync_to_repo.py`. Do not
+edit them here; edit the source and sync. `conftest.py`, `physics_utils.py`, the `test_*.py` files and this README are
+maintained here.
