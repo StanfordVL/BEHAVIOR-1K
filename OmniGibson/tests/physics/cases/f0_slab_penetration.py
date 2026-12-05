@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/f0_slab_penetration.py by tools/sync_to_repo.py; edit the source.
-# source sha256: cf5f5ca7730b4c1b
+# source sha256: 303566813dff6596
 """F0: water resting on a thin fixed slab, no container (isolates the F1 leak mechanism).
 
 Hypothesis under test: Newton's MPM water passes through colliders thinner than about one voxel (container bases and
@@ -17,9 +17,9 @@ are split by where they happened: through the face (more than one voxel from eve
 or near an edge (water running over the edge can be smeared around it by the grid).
 
 Gate (G1): water that went through the face PLUS water whose centre is inside the slab volume (worst over the last
-@window_s). G1 applies only to the gating configuration (t 10 mm, slab bottom 0.30 m, voxel 5 cm: thresholds.yaml
-`when`); every other thickness / height / voxel is a characterisation sweep (I). @voxel is a case default (0.05, the
-Newton default) so the `when` can name it; on Newton the run checks that the solver really uses it. A centre inside the solid means the water sank more than one radius into it; on Newton that happens when the
+@window_s). G1 applies only to the gating configuration (t 10 mm, slab bottom 0.30 m, voxel 2.5 cm: thresholds.yaml
+`when`); every other thickness / height / voxel is a characterisation sweep (I). @voxel is a case default (0.025, the
+Newton default since #2403; was 0.05) so the `when` can name it; on Newton the run checks that the solver really uses it. A centre inside the solid means the water sank more than one radius into it; on Newton that happens when the
 slab's top face falls between MPM grid sample planes (fluid review F0-1: two runs had 100% of the water inside a
 2-3 cm slab and used to PASS).
 
@@ -72,7 +72,7 @@ NAMES = ["on slab", "penetrated (below slab, inside footprint)", "off edge", "in
         "rgb_tint": True,
         "window_s": 2.0,
         "control": "none",
-        "voxel": 0.05,
+        "voxel": 0.025,
     },
 )
 def run(ctx):
