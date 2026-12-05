@@ -2,6 +2,7 @@ from typing import Literal
 
 import torch as th
 
+import omnigibson as og
 from omnigibson.utils.usd_utils import RigidBodyViewAPI
 
 from .rigid_prim import RigidPrim
@@ -55,6 +56,9 @@ class RigidKinematicPrim(RigidPrim):
                 Scene frame sets position relative to the scene.
         """
         super().set_position_orientation(position=position, orientation=orientation, frame=frame)
+
+        if not og.sim.is_stopped():
+            og.sim.physics_backend.set_kinematic_world_pose(self.prim)
 
         RigidBodyViewAPI.invalidate_kinematic([self])
 

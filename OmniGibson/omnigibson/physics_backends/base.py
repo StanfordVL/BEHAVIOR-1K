@@ -22,6 +22,8 @@ class PhysicsBackend(ABC):
     """
 
     supports_contact_reporting = False
+    # How far (m) above a collider a physical particle may come to rest, which particle contact checks allow for
+    particle_contact_slack = 0.0
 
     def __init__(self, sim=None):
         self.sim = sim
@@ -346,6 +348,66 @@ class PhysicsBackend(ABC):
     def get_live_world_pose(self, prim_path):
         """Return the live (position, xyzw orientation) world pose of a tracked rigid body, or None if untracked."""
         return None
+
+    # ---- Cloth (backs ClothPrim) ----
+
+    def get_cloth_local_points(self, prim_path):
+        """(N, 3) cloth particle positions at @prim_path in the mesh's local frame. Defaults to its USD points."""
+        from omnigibson.utils.numpy_utils import vtarray_to_torch
+
+        return vtarray_to_torch(self.sim.stage.GetPrimAtPath(prim_path).GetAttribute("points").Get(), dtype=th.float32)
+
+    def sync_cloth_particles_from_usd(self, prim_path):
+        """
+        Moves the cloth particles at @prim_path to the USD points just written to its mesh, at rest. Backends that
+        simulate cloth from its USD points (e.g. PhysX) do nothing here.
+        """
+        pass
+
+    def set_cloth_pose(self, prim_path, set_pose):
+        """Sets the pose of the cloth mesh at @prim_path by calling @set_pose, moving its particles along with it."""
+        set_pose()
+
+    def create_cloth_crumple_walls(self, scene, centers, normals, half_extent):
+        """
+        Walls that crumple a cloth by pushing in from all four sides: kinematic boxes in @scene whose cloth-facing
+        sides are at @centers, facing @normals, sized from the cloth's AABB @half_extent.
+
+        Returns:
+            2-tuple:
+                - list: the walls, with get/set_position_orientation()
+                - float: distance from a wall's position to its cloth-facing side
+        """
+        from omnigibson.objects.primitive_object import PrimitiveObject
+
+        thickness = half_extent.max().item()
+        span = 8.0 * thickness
+        walls = []
+        for i, (center, normal) in enumerate(zip(centers, normals)):
+            wall = PrimitiveObject(
+                name=f"crumple_wall_{i}",
+                primitive_type="Cube",
+                scale=[thickness if abs(normal[0]) > 0.5 else span, thickness if abs(normal[1]) > 0.5 else span, span],
+                fixed_base=True,
+                kinematic_only=True,
+                visible=False,
+            )
+            scene.add_object(wall)
+            wall.set_position_orientation(position=center - normal * thickness / 2.0)
+            walls.append(wall)
+        return walls, thickness / 2.0
+
+    def remove_cloth_crumple_walls(self, scene, walls):
+        """Removes the @walls create_cloth_crumple_walls() made in @scene."""
+        for wall in walls:
+            scene.remove_object(wall)
+
+    def set_kinematic_world_pose(self, prim):
+        """
+        Moves the kinematic-only rigid body @prim to the world pose just written to its USD xform, while playing.
+        Backends that pick up USD xform changes on their own (e.g. PhysX) do nothing here.
+        """
+        pass
 
     # ---- Per-prim articulation view I/O (backs EntityPrim / JointPrim) ----
 
