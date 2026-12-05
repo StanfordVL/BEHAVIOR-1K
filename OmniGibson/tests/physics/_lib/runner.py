@@ -1,5 +1,5 @@
 # Generated from physics_suite/framework/runner.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 1ccd74fdc6d8bac0
+# source sha256: d3adc1a45b8352ec
 """Run ONE case (one variant, one backend, one checkout) in this process and write result.json.
 
     cd physics_suite
@@ -116,19 +116,34 @@ def _sim_teardown():
     backend.finalize()
 
 
+def _macro_leaves(tree, prefix=()):
+    """{key path: copy of value} for every non-dict value in a MacroDict tree (the "_read" bookkeeping sets excluded)."""
+    out = {}
+    for k, v in dict.items(tree):
+        if k == "_read":
+            continue
+        if isinstance(v, dict):
+            out.update(_macro_leaves(v, prefix + (k,)))
+        else:
+            out[prefix + (k,)] = copy.copy(v)
+    return out
+
+
 class _ProcessState:
-    """In-process state that a case may change and that a fresh process would have at its default: the macros (gm),
-    NewtonBackend class attributes (g1_repose, cases/_cloth.py, the voxel variant set them) and the RNG states.
-    Captured once before the first case of a batch and restored before every later one."""
+    """In-process state that a case may change and that a fresh process would have at its default: every macro (gm and
+    the module macros `m` of create_module_macros, which all live in the one `omnigibson.macros.macros` tree: s1, s2,
+    d3 set object-state thresholds), NewtonBackend class attributes (g1_repose, cases/_cloth.py, the voxel variant set
+    them) and the RNG states. Captured once before the first case of a batch and restored before every later one.
+    A macro module first imported after the capture keeps its values: it was not loaded when the capture ran."""
 
     def __init__(self):
         import random
 
         import numpy as np
         import torch as th
-        from omnigibson.macros import gm
+        from omnigibson.macros import macros
 
-        self.gm = {k: copy.copy(v) for k, v in dict.items(gm) if k != "_read"}
+        self.macros = _macro_leaves(macros)
         # Only when the Newton backend module is already loaded (a PhysX process never imports it)
         mod = sys.modules.get("omnigibson.physics_backends.newton_backend")
         self.backend_cls = getattr(mod, "NewtonBackend", None)
@@ -148,13 +163,16 @@ class _ProcessState:
 
         import numpy as np
         import torch as th
-        from omnigibson.macros import gm
+        from omnigibson.macros import macros
 
         changed = []
-        for k, v in self.gm.items():
-            if dict.get(gm, k) != v:
-                dict.__setitem__(gm, k, copy.copy(v))  # bypasses the read lock, like a fresh process
-                changed.append(f"gm.{k}")
+        for path, v in self.macros.items():
+            node = macros
+            for k in path[:-1]:
+                node = dict.get(node, k)
+            if dict.get(node, path[-1]) != v:
+                dict.__setitem__(node, path[-1], copy.copy(v))  # bypasses the read lock, like a fresh process
+                changed.append(".".join(path))
         if self.backend_cls is not None:
             for k in list(vars(self.backend_cls)):
                 if k not in self.backend_attrs and isinstance(vars(self.backend_cls)[k], (bool, int, float, str)):

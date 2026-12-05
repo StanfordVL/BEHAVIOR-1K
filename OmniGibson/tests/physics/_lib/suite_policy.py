@@ -1,5 +1,5 @@
 # Generated from physics_suite/framework/suite_policy.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 52ae0abc8fd97eee
+# source sha256: 2a623bb36e9196ea
 """Suite policy shared by run_suite.py and the pytest layer (tests/physics, copied there as _lib/suite_policy.py).
 
     expand(plan)            plan -> runs (run ids, repeat counts, expectation of each configuration)
@@ -209,8 +209,10 @@ def expand(plan):
 
 BATCH_BACKENDS = ("newton", "physx")  # default backends whose runs share a process (run_suite --batch-backends)
 # Cases that never share a process: they load a full house scene / a robot / cuRobo (start-up is a small part of a
-# run there) and i2 sets gm.USE_GPU_DYNAMICS, which OmniGibson only reads before the first launch.
-NO_BATCH_CASES = {"b1_robot_stand", "b2_robot_grasp", "i1_scene_rest", "i2_task_init"}
+# run there) and i2 sets gm.USE_GPU_DYNAMICS, which OmniGibson only reads before the first launch. r8 on PhysX carries
+# state from one configuration to the next that the runner does not restore (ws 2026-12-05: force_factor 0.5 alone
+# settles 535 mm off, the strict xfail; right after force_factor 2.0 in the same process 0.0002 mm, an XPASS).
+NO_BATCH_CASES = {"b1_robot_stand", "b2_robot_grasp", "i1_scene_rest", "i2_task_init", "r8_attached"}
 # Params read before / at launch (_lib.runner._launch_setup, _lib.variants): configurations that differ in
 # any of them never share a process. A `render` run (RGB video) always runs alone.
 LAUNCH_PARAMS = (

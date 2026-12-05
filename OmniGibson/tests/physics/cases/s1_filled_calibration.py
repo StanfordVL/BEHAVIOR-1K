@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/s1_filled_calibration.py by tools/sync_to_repo.py; edit the source.
-# source sha256: b241b43b989b1505
+# source sha256: b437e957eb655122
 """S1: is Filled right? Calibrate the Filled predicate against the geometric fill (TEST_PLAN.md section 6, S1).
 
 What Filled computes (omnigibson/object_states/filled.py, commit d9933a807):
@@ -129,7 +129,8 @@ def run(ctx):
     if neg == "threshold_0.3":
         import omnigibson.object_states.filled as filled_mod
 
-        filled_mod.m.VOLUME_FILL_PROPORTION = 0.3
+        with filled_mod.m.unlocked():  # the macro dict is locked after its first read (an earlier run in the process)
+            filled_mod.m.VOLUME_FILL_PROPORTION = 0.3
     elif neg not in ("none", "volume_x1.5"):
         raise ValueError(f"neg_control must be none|threshold_0.3|volume_x1.5, got {neg!r}")
     ctx.info["neg_control"] = neg

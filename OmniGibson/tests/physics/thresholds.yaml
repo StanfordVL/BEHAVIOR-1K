@@ -1,5 +1,5 @@
 # Generated from physics_suite/thresholds.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 89b3292afac87ca0
+# source sha256: 328025022d944bc8
 # Pass/fail thresholds for the physics suite. Levels: H hard invariant, G gated, I informational (no op).
 # Every change: bump `version` and add a line to `changelog` with the reason.
 version: "1.0"
@@ -12,6 +12,8 @@ changelog:
   - "fix round 2 B-fluid (2026-12-02; version bump left to the lead, three owners edit in parallel): f0 G1 only on the gating config (when) + H3 slab moved + I11; f1 G3/G3p stockpot only, if_not_measured info, I8, G1 why names both controls; f4 onset = 3 particles, G4 rest leak <= 5% (was validity), I5; f4b G4 rest leak <= 5% (was validity), G1 not-measured fails; f5 G1 on carried water (interior + base), G2 max-min, G1p xfail reason corrected, I5-I7; f6 gated at tilt_s 4 (PhysX 0.907/0.923/0.965 at 2/3/4 s), I5/I6 spill split; f7 G2 catch >= 0.8 (I3 removed); f3 G4 labelled reference + margin"
   - "1.0 (2026-12-03): review round 2 + fix round 2 + final round: NOT_MEASURED (if_not_measured), plan expectations (expect/fail_rules), apparatus rules A:*, scoring phase, leak rules = 0 particles (counts; old budgets kept as I rules), particle velocity invariant + new case p1_particle_add_remove, R4 height grid, R8 gated on OmniGibson default, I2 G0/G2, S1 cavity truth, X3 trio, D1 G6, D2 G2b, C5 G5, C6 G4; strict xfails carry measured numbers (see TEST_PLAN section 11)."
   - "b2 (2026-12-03; version bump left to the lead): G1 stays 1.0 = the PhysX reference rate (12/12 reached, b2_robot_grasp_1202_1757 + 1202 smoke), now stated as the reference rate, sticky only; new physical-grasp config (grasping_mode physical): G1ph (gated 2026-12-03 night: value 0.75 = PhysX 6/8 after the physical-check fix, see its note), I16 grip force, G2ph / G3ph slip <= 10 mm, I14 grasping mode, I15 lift slip; G2 / G3 sticky only (when)"
+  - "f0 (2026-12-05): the G1 gate follows Newton's default MPM grid, 2.5 cm since #2403 (was 5 cm); the case default voxel is 0.025, so the run checks the solver really uses the default. Same rule, same value (leak = 0)."
+  - "s1 (2026-12-05): the strict xfail on G5N (Newton water leaving the bowl cavity through its base) is removed: on main with #2403 (5 mm+ MPM collider thickness) 0 particles left the cavity in 6 of 6 runs (ws_full_1205_0147, bowl 15% x4 incl. one alone in its process, 30% x2; was 13 and 28). Same rule, same value (leak = 0)."
   - "s3 / r8 controls (2026-12-03; version bump left to the lead): s3 I5-I8 jitter diagnostics (NextTo vs measured gap, per-state cache vs tensor value, bowl reported asleep), no gate changed; r8 G3L (1% pull, 50 N, lens collisions off: the joint does not break), target of the new weak_break control and passed by its unweakened twin"
 
 cases:
@@ -58,8 +60,8 @@ cases:
       - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
       - {id: H3, level: H, metric: invariants.slab_displacement_m, op: "<=", value: 0.001, why: "the fixed slab does not move (was a validity check computed after scoring; 4.6b)"}
       - {id: G1, level: G, metric: metrics.lost_into_or_through_slab_fraction, op: "==", value: 0,
-         when: {t: 0.01, slab_bottom_z: 0.3, voxel: 0.05, slab_size: 2.0, h: 0.03},
-         why: "gating configuration only (TEST_PLAN F0 / section 11: 10 mm slab, bottom 0.30 m, voxel 5 cm; sweep points are I via I11). A fixed solid slab is impermeable: water that went through its face (more than one voxel from every edge) plus water whose centre is inside the solid, worst over the last 2 s, must be 0 (decision 2026-12-03: leak = 0 particles; was <= 0.5%, the old F1 budget; PhysX reference 0.0 in f0_slab_penetration_1203_0213, Newton 1.0); container bases are such slabs, a few mm to cm thick"}
+         when: {t: 0.01, slab_bottom_z: 0.3, voxel: 0.025, slab_size: 2.0, h: 0.03},
+         why: "gating configuration only (TEST_PLAN F0 / section 11: 10 mm slab, bottom 0.30 m, voxel 2.5 cm = Newton's default since #2403 (was 5 cm); sweep points are I via I11). A fixed solid slab is impermeable: water that went through its face (more than one voxel from every edge) plus water whose centre is inside the solid, worst over the last 2 s, must be 0 (decision 2026-12-03: leak = 0 particles; was <= 0.5%, the old F1 budget; PhysX reference 0.0 in f0_slab_penetration_1203_0213, Newton 1.0); container bases are such slabs, a few mm to cm thick"}
       - {id: I7, level: I, metric: metrics.penetrated_fraction, why: "all water below the slab inside its footprint, including water smeared around the edge while running off"}
       - {id: I8, level: I, metric: metrics.penetrated_near_edge_fraction, why: "penetrations within one voxel of a slab edge (edge artefact of water running off, not a leak through the face)"}
       - {id: I1, level: I, metric: metrics.first_penetration_s, why: "when the first particle went through (null = never)"}
@@ -104,8 +106,6 @@ cases:
       - {id: I7, level: I, metric: metrics.cavity_over_fillable_volume, why: "cavity volume (collision meshes, the truth's denominator) over Filled's denominator (fillable meta-link volume): far from 1 = the fillable is authored too big / too small"}
       - {id: I8, level: I, metric: metrics.placed_inside_not_in_fillable, why: "water placed in the collision-mesh cavity that Filled's fillable hull does not contain (fillable authored smaller / lower than the cavity: Filled cannot see that water)"}
       - {id: I9, level: I, metric: metrics.water_in_walls_or_base_fraction_end, why: "water in the walls / base at the last checkpoint"}
-    xfail:
-      G5N: "Newton MPM: water in the 12 cm wide, 6 cm tall bowl (ajzltc) leaves the cavity within 1 s: it sinks into the 1.25 cm base and through it (s1_filled_1202_0403, bowl 30%: Filled's hull count 0.048 vs body 0.273 at 1 s, 3/3 repeats; fix-round-2 smoke fix2_pred/s1_newton_bowl30_b: 33 placed, at 1 s 12 in the cavity, 6 in the base, 15 out of the bowl). Filled follows the cavity truth (G1N passes). Same thin-collider resolution limit as F0. No upstream issue filed (user: file no issues)"
 
   s3_flicker:
     rules:
