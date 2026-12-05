@@ -1,0 +1,12 @@
+# X1 towel soaks up water, gated on contact (Newton VBD cloth, #2400, on main). PhysX: not run (#2042).
+# FINAL plan, Generated from physics_suite/plans/x1_soak.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 702f0323b809d0c8
+name: x1_soak
+requirement: 'Saturated: a cloth towel touching water absorbs it; water must come within contact range of cloth.'
+timeout_s: 3600
+runs:
+  - {case: x1_soak, checkouts: [main], backends: [newton], grid: {water: [top], absorb: [true], render: [none]}, params: {}, repeat: 2}
+  - {case: x1_soak, checkouts: [main], backends: [newton], grid: {water: [top], absorb: [true], render: [kit]}, params: {}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: x1_soak, checkouts: [main], backends: [newton], grid: {water: [contact], absorb: [true], render: [none]}, params: {}, repeat: 2}
+  - {case: x1_soak, checkouts: [main], backends: [newton], grid: {water: [top], absorb: [false], render: [none]}, params: {}, repeat: 3}
+  - {case: x1_soak, checkouts: [main], backends: [newton], grid: {water: [held], absorb: [true], render: [none]}, params: {}, expect: fail, fail_rules: [G2H], why: 'negative control: towel held 1 cm above the water, removal out of contact must be caught'}

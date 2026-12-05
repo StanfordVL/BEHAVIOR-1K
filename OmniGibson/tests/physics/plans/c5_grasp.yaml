@@ -1,0 +1,15 @@
+# C4 fold + C5 pinch-lift-hold (Newton VBD cloth, #2400, on main). PhysX: not run (cloth unsupported on PhysX, #2042).
+# Gating configurations run 3 times (2 without rendering + 1 with Kit video); one negative control each.
+# C4 grab_mode mass0: at the PR head of review smoke 1202_0321 the set_particle_positions() hold lasted only the first
+# physics step of a sim step, so in hold mode the carried edge missed its target by 2.9 cm; mass0 reached it exactly.
+# (Still so at PR head 83c1592dc. apparatus A:grab_followed_target checks the carried edge was where it was put after
+# every fold step.)
+# FINAL plan, Generated from physics_suite/plans/c4_c5_cloth.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 0ce37b50f6989356
+name: c5_grasp
+requirement: 'A two-finger pinch lifts and holds a towel: no slip, no fingers through the cloth.'
+timeout_s: 3600
+runs:
+  - {case: c5_grasp, checkouts: [main], backends: [newton], grid: {cloth: [dishtowel], render: [none]}, params: {}, repeat: 2}
+  - {case: c5_grasp, checkouts: [main], backends: [newton], grid: {cloth: [dishtowel], render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD for Kit, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: c5_grasp, checkouts: [main], backends: [newton], grid: {cloth: [dishtowel], render: [none], close_gap: [0.06]}, params: {}, expect: fail, fail_rules: [G0, G5], why: 'negative control: fingers never close (close_gap = open_gap); the towel may still be snagged and carried, so G1/G2 cannot catch it'}
