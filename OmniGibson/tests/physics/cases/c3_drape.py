@@ -137,7 +137,7 @@ def run(ctx):
         {"lowest_particle_minus_top_m": lo0[2].item() - top},
     )
     ctx.begin_scoring()  # setup checks end here; everything after is scored
-    in_fp = lambda q: ((q[:, 0] > blo[0]) & (q[:, 0] < bhi[0]) & (q[:, 1] > blo[1]) & (q[:, 1] < bhi[1]))  # noqa: E731
+    in_fp = lambda q: (q[:, 0] > blo[0]) & (q[:, 0] < bhi[0]) & (q[:, 1] > blo[1]) & (q[:, 1] < bhi[1])  # noqa: E731
     ctx.info["initial_cloth_over_support_fraction"] = float(in_fp(p0).float().mean())
 
     dt = og.sim.get_sim_step_dt()

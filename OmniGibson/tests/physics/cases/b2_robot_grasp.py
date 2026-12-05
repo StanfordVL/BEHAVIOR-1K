@@ -239,7 +239,7 @@ def _grip_diag(og, robot, arm, finger_links, objs, names):
                         continue
                     mat, _rel = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial("physics")
                     mp = mat.GetPrim() if mat else None
-                    g = lambda pr, a: (pr.GetAttribute(a).Get() if pr is not None and pr.GetAttribute(a) else None)
+                    g = lambda pr, a: pr.GetAttribute(a).Get() if pr is not None and pr.GetAttribute(a) else None
                     rows.add(
                         (
                             str(mp.GetPath()) if mp else None,
