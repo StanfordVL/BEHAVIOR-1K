@@ -1,5 +1,5 @@
 # Generated from physics_suite/framework/runner.py by tools/sync_to_repo.py; edit the source.
-# source sha256: db96b13dda0b2f53
+# source sha256: 1ccd74fdc6d8bac0
 """Run ONE case (one variant, one backend, one checkout) in this process and write result.json.
 
     cd physics_suite
@@ -12,6 +12,12 @@ Params: every key must be a default of the case or one of FRAMEWORK_PARAMS; anyt
 the simulator starts (verdict ERROR), so a run can never silently use a default under a misleading run id.
 
 Outputs in --out: result.json, state.npz (final state, hashed for V1), final.png, particles.mp4, (run.log by caller)
+
+Batch mode (--batch-json, used by run_suite.py): several configurations of one case in ONE process, so Python,
+OmniGibson and Kit start once instead of once per configuration (~10 s Newton, ~15 s PhysX each). Between two
+configurations the simulator and its stage are dropped (_sim_teardown) and the in-process state a case can change is
+put back (_ProcessState: gm macros, NewtonBackend class attributes, RNG states). Each configuration still gets its own
+<out>/run.log and result.json in the usual format; result.json info.batch = {index, size} marks a batched run.
 """
 
 import argparse
@@ -22,6 +28,7 @@ import json
 import os
 import resource
 import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -92,60 +99,115 @@ def _suite_code_hash(case_id):
     return {"all": h.hexdigest()[:12], "case_file": case_h}
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--case", required=True)
-    ap.add_argument("--param", action="append", help="k=v (YAML-parsed), overrides case defaults")
-    ap.add_argument("--params-json", default=None, help="JSON object of params (merged before --param)")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--label", default="")
-    ap.add_argument("--no-video", action="store_true")
-    ap.add_argument("--thresholds", default=str(SUITE / "thresholds.yaml"))
-    args = ap.parse_args()
+def _sim_teardown():
+    """Drop the current simulator and everything in its stage, keeping the Kit app, so the next case's
+    og.Environment launches a fresh simulator with ITS OWN physics / rendering / step dt. This is og.clear() without
+    its relaunch: og.clear() relaunches with the previous run's dt values, which fail the next Environment's dt check
+    when two cases use different step rates (cases/_rigid_extra.make_env_fine)."""
+    import omnigibson as og
 
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    overrides = {**(json.loads(args.params_json) if args.params_json else {}), **_parse_params(args.param)}
+    if og.sim is None:
+        return
+    backend = og.sim.physics_backend
+    backend.before_clear()
+    og.sim._partial_clear()
+    backend.after_clear()
+    og.sim = None
+    backend.finalize()
 
-    from _lib import variants
-    from _lib.case import Context, load_all_cases
 
-    applied = {}
-    variants.apply_pre_launch(overrides, applied)
-    if str(overrides.get("render", "")) in ("gl", "ovrtx") and not os.environ.get("DISPLAY"):
-        # Newton's ViewerGL(headless=True) only hides the window; pyglet still needs an X display unless it is put
-        # into EGL headless mode before pyglet.window is first imported.
-        import pyglet
+class _ProcessState:
+    """In-process state that a case may change and that a fresh process would have at its default: the macros (gm),
+    NewtonBackend class attributes (g1_repose, cases/_cloth.py, the voxel variant set them) and the RNG states.
+    Captured once before the first case of a batch and restored before every later one."""
 
-        pyglet.options["headless"] = True
-        os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-        applied["pyglet_headless"] = True
+    def __init__(self):
+        import random
 
+        import numpy as np
+        import torch as th
+        from omnigibson.macros import gm
+
+        self.gm = {k: copy.copy(v) for k, v in dict.items(gm) if k != "_read"}
+        # Only when the Newton backend module is already loaded (a PhysX process never imports it)
+        mod = sys.modules.get("omnigibson.physics_backends.newton_backend")
+        self.backend_cls = getattr(mod, "NewtonBackend", None)
+        self.backend_attrs = (
+            {
+                k: v
+                for k, v in vars(self.backend_cls).items()
+                if isinstance(v, (bool, int, float, str, tuple, type(None)))
+            }
+            if self.backend_cls
+            else {}
+        )
+        self.rng = (random.getstate(), np.random.get_state(), th.get_rng_state())
+
+    def restore(self):
+        import random
+
+        import numpy as np
+        import torch as th
+        from omnigibson.macros import gm
+
+        changed = []
+        for k, v in self.gm.items():
+            if dict.get(gm, k) != v:
+                dict.__setitem__(gm, k, copy.copy(v))  # bypasses the read lock, like a fresh process
+                changed.append(f"gm.{k}")
+        if self.backend_cls is not None:
+            for k in list(vars(self.backend_cls)):
+                if k not in self.backend_attrs and isinstance(vars(self.backend_cls)[k], (bool, int, float, str)):
+                    delattr(self.backend_cls, k)  # added by the previous case
+                    changed.append(f"NewtonBackend.{k}")
+            for k, v in self.backend_attrs.items():
+                if vars(self.backend_cls).get(k) != v:
+                    setattr(self.backend_cls, k, v)
+                    changed.append(f"NewtonBackend.{k}")
+        random.setstate(self.rng[0])
+        np.random.set_state(self.rng[1])
+        th.set_rng_state(self.rng[2])
+        if th.cuda.is_initialized():
+            th.cuda.manual_seed_all(_TORCH_DEFAULT_SEED)  # a fresh process's CUDA generators start from this seed
+        return changed
+
+
+_TORCH_DEFAULT_SEED = 67280421310721  # c10::default_rng_seed_val (torch.initial_seed() of an unseeded process)
+
+
+def _redirect_output(log_path):
+    """Send this process's stdout / stderr (Python and native: Kit and Newton write to the fds) to @log_path."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    os.close(fd)
+
+
+def _run_config(case_id, overrides, out, label, no_video, thresholds, applied, batch=None):
+    """Run one configuration in this process and write out/result.json. Returns the verdict."""
     import omnigibson as og
     from omnigibson.macros import gm
 
-    if os.environ.get("OMNIGIBSON_PHYSICS_BACKEND"):
-        gm.PHYSICS_BACKEND = os.environ["OMNIGIBSON_PHYSICS_BACKEND"]
-    if os.environ.get("OMNIGIBSON_RENDER_BACKEND"):
-        gm.RENDER_BACKEND = os.environ["OMNIGIBSON_RENDER_BACKEND"]
-    if "render" in overrides:  # rendered RGB video (_lib.rgb), only when the run asks for it
-        gm.RENDER_BACKEND = str(overrides["render"])
+    from _lib import rgb as RGB
+    from _lib import variants
+    from _lib.case import Context, load_all_cases
 
-    gm.ENABLE_OBJECT_STATES = True
-    gm.USE_GPU_DYNAMICS = True
-    gm.ENABLE_TRANSITION_RULES = False
-    variants.apply_post_import(overrides, applied)
-
+    out.mkdir(parents=True, exist_ok=True)
     cases = load_all_cases()
-    spec = cases[args.case]
+    spec = cases[case_id]
     params = {**spec.defaults, **overrides}
     params_requested = copy.deepcopy(params)
-    from _lib import rgb as RGB
 
     RGB.request(params.get("render"))  # RGB frames only when the run asks for them
     ctx = Context(params=params, out=out)
-    ctx.info["video"] = not args.no_video
+    ctx.info["video"] = not no_video
     ctx.info["variants_applied"] = applied
+    if batch is not None:
+        # Several configurations shared this process (run_suite --batch): wall_s of a later one excludes the Kit
+        # start-up, and resources.peak_rss_mb is the process peak so far.
+        ctx.info["batch"] = batch
 
     error = None
     unknown = sorted(set(overrides) - set(spec.defaults) - set(spec.accepts) - FRAMEWORK_PARAMS)
@@ -195,7 +257,7 @@ def main():
         "layer": spec.layer,
         "priority": spec.priority,
         "requirement": spec.requirement,
-        "label": args.label,
+        "label": label,
         "backend": gm.PHYSICS_BACKEND,
         "render_backend": gm.RENDER_BACKEND,
         "omnigibson_path": str(og_dir),
@@ -222,13 +284,109 @@ def main():
     from _lib.judge import judge, load
 
     try:
-        verdict, rules, tver = judge(spec.id, result, load(args.thresholds))
+        verdict, rules, tver = judge(spec.id, result, load(thresholds))
     except Exception as e:  # noqa: BLE001
         verdict, rules, tver = "ERROR", [], None
         result["error"] = (result["error"] or "") + f"\njudge failed: {e}"
     result.update({"verdict": verdict, "rules": rules, "thresholds_version": tver})
     (out / "result.json").write_text(json.dumps(to_jsonable(result), indent=2, default=json_default))
-    print("VERDICT", verdict, json.dumps({r["id"]: r.get("passed") for r in rules}))
+    print("VERDICT", verdict, json.dumps({r["id"]: r.get("passed") for r in rules}), flush=True)
+    return verdict
+
+
+def _launch_setup(overrides):
+    """Per-process settings, before and right after importing OmniGibson (identical for every configuration of a
+    batch: run_suite only batches configurations with the same launch_key()). Returns the variants applied."""
+    from _lib import variants
+
+    applied = {}
+    variants.apply_pre_launch(overrides, applied)
+    if str(overrides.get("render", "")) in ("gl", "ovrtx") and not os.environ.get("DISPLAY"):
+        # Newton's ViewerGL(headless=True) only hides the window; pyglet still needs an X display unless it is put
+        # into EGL headless mode before pyglet.window is first imported.
+        import pyglet
+
+        pyglet.options["headless"] = True
+        os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+        applied["pyglet_headless"] = True
+
+    import omnigibson  # noqa: F401
+    from omnigibson.macros import gm
+
+    if os.environ.get("OMNIGIBSON_PHYSICS_BACKEND"):
+        gm.PHYSICS_BACKEND = os.environ["OMNIGIBSON_PHYSICS_BACKEND"]
+    if os.environ.get("OMNIGIBSON_RENDER_BACKEND"):
+        gm.RENDER_BACKEND = os.environ["OMNIGIBSON_RENDER_BACKEND"]
+    if "render" in overrides:  # rendered RGB video (_lib.rgb), only when the run asks for it
+        gm.RENDER_BACKEND = str(overrides["render"])
+
+    gm.ENABLE_OBJECT_STATES = True
+    gm.USE_GPU_DYNAMICS = True
+    gm.ENABLE_TRANSITION_RULES = False
+    variants.apply_post_import(overrides, applied)
+    return applied
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--case", required=True)
+    ap.add_argument("--param", action="append", help="k=v (YAML-parsed), overrides case defaults")
+    ap.add_argument("--params-json", default=None, help="JSON object of params (merged before --param)")
+    ap.add_argument("--out", help="output directory (one configuration)")
+    ap.add_argument(
+        "--batch-json",
+        default=None,
+        help="file with a JSON list of {out, params, label}: run these configurations of --case one after "
+        "the other in this process (same launch_key; run_suite --batch). Each gets its own "
+        "<out>/run.log and result.json, as a single run would.",
+    )
+    ap.add_argument("--label", default="")
+    ap.add_argument("--no-video", action="store_true")
+    ap.add_argument("--thresholds", default=str(SUITE / "thresholds.yaml"))
+    args = ap.parse_args()
+
+    if args.batch_json:
+        if args.param or args.params_json or args.out:
+            ap.error("--batch-json carries the params and outputs of every configuration")
+        batch = json.loads(Path(args.batch_json).read_text())
+    else:
+        if not args.out:
+            ap.error("--out is required")
+        overrides = {**(json.loads(args.params_json) if args.params_json else {}), **_parse_params(args.param)}
+        batch = [{"out": args.out, "params": overrides, "label": args.label}]
+
+    from _lib import variants
+
+    state = None
+    batch_fd = os.dup(1) if args.batch_json else None  # the batch log: gets the shutdown output
+    for i, item in enumerate(batch):
+        out, overrides = Path(item["out"]), item["params"]
+        out.mkdir(parents=True, exist_ok=True)
+        if args.batch_json:
+            _redirect_output(out / "run.log")
+        if i == 0:
+            applied = _launch_setup(overrides)
+        else:
+            _sim_teardown()
+            changed = state.restore()
+            if changed:
+                print(f"restored after the previous configuration: {changed}", flush=True)
+            applied = {}
+            variants.apply_pre_launch(overrides, applied)
+            variants.apply_post_import(overrides, applied)
+        if state is None and len(batch) > 1:
+            state = _ProcessState()
+        info = {"index": i, "size": len(batch)} if len(batch) > 1 else None
+        _run_config(
+            args.case, overrides, out, item.get("label", args.label), args.no_video, args.thresholds, applied, info
+        )
+    if batch_fd is not None:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(batch_fd, 1)
+        os.dup2(batch_fd, 2)
+    import omnigibson as og
+
     og.shutdown()
 
 

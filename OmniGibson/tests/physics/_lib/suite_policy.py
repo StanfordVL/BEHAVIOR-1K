@@ -1,11 +1,13 @@
 # Generated from physics_suite/framework/suite_policy.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 5b78164b893d9b5d
+# source sha256: 52ae0abc8fd97eee
 """Suite policy shared by run_suite.py and the pytest layer (tests/physics, copied there as _lib/suite_policy.py).
 
     expand(plan)            plan -> runs (run ids, repeat counts, expectation of each configuration)
     decisive(res)           does one run settle its configuration (else the repeats run)
     resource_limits()       per-run caps (RAM, cores, nice), with a memory floor: wait instead of starting too small
     run_limited(...)        start one run in its own process group; on timeout kill the whole group
+    cpu_slices / memory_budget_mb / limit_prefix   caps of simultaneous runs (run_suite --jobs)
+    launch_key(run)         which runs may share one process (run_suite --batch); None = always alone
     control_outcome(...)    did a negative control fail the rule(s) it targets
     group_outcome(...)      verdict of a configuration over its repeats, and whether it met its expectation
 
@@ -202,6 +204,40 @@ def expand(plan):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Batching (run_suite --batch): several configurations of one case in one process
+# ---------------------------------------------------------------------------------------------------------------------
+
+BATCH_BACKENDS = ("newton", "physx")  # default backends whose runs share a process (run_suite --batch-backends)
+# Cases that never share a process: they load a full house scene / a robot / cuRobo (start-up is a small part of a
+# run there) and i2 sets gm.USE_GPU_DYNAMICS, which OmniGibson only reads before the first launch.
+NO_BATCH_CASES = {"b1_robot_stand", "b2_robot_grasp", "i1_scene_rest", "i2_task_init"}
+# Params read before / at launch (_lib.runner._launch_setup, _lib.variants): configurations that differ in
+# any of them never share a process. A `render` run (RGB video) always runs alone.
+LAUNCH_PARAMS = (
+    "physics_freq",
+    "voxel",
+    "kit_fluid_patch",
+    "kit_fluid_mode",
+    "kit_fluid_extrapolate",
+    "kit_fluid_kernel",
+    "kit_fluid_surface_voxel",
+)
+
+
+def launch_key(run, backends=BATCH_BACKENDS):
+    """Runs with the same key may share one process (_lib.runner --batch-json); None: the run goes alone."""
+    params = run.get("params") or {}
+    if run["case"] in NO_BATCH_CASES or run["backend"] not in backends or params.get("render") not in (None, "none"):
+        return None
+    return (
+        run["case"],
+        run["checkout"],
+        run["backend"],
+        json.dumps({k: params[k] for k in LAUNCH_PARAMS if k in params}, sort_keys=True),
+    )
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Resources
 # ---------------------------------------------------------------------------------------------------------------------
 
@@ -268,14 +304,67 @@ def resource_limits(min_mb=0, wait_s=None, poll_s=30, notify=None):
     return limited, max_mb
 
 
-def run_limited(cmd, env, cwd, log, timeout_s):
+def cpu_slices(n):
+    """@n disjoint core lists for @n simultaneous runs, together 90% of the machine's cores (10% kept free)."""
+    use = max(n, (os.cpu_count() or 1) * 9 // 10)
+    cores = sorted(os.sched_getaffinity(0))[:use]
+    k, extra = divmod(len(cores), n)
+    out, i = [], 0
+    for j in range(n):
+        m = k + (1 if j < extra else 0)
+        out.append(cores[i : i + m])
+        i += m
+    return out
+
+
+def memory_budget_mb():
+    """RAM all simultaneous runs may use together: MemAvailable - 20% of MemTotal."""
+    return _meminfo_mb("MemAvailable") - _meminfo_mb("MemTotal") // 5
+
+
+def limit_prefix(max_mb, cpus):
+    """Command prefix capping one process: RAM @max_mb (no swap), the cores @cpus (list of ints), nice 10."""
+    return [
+        "systemd-run",
+        "--user",
+        "--scope",
+        "--quiet",
+        "-p",
+        f"MemoryMax={max_mb}M",
+        "-p",
+        "MemorySwapMax=0",
+        "nice",
+        "-n",
+        "10",
+        "taskset",
+        "-c",
+        ",".join(str(c) for c in cpus),
+    ]
+
+
+def run_limited(cmd, env, cwd, log, timeout_s, progress=None, on_start=None):
     """Run @cmd (already prefixed) in a new session; on timeout SIGTERM then SIGKILL the whole process group (the
     simulator and anything it started), and only then return, so the caller releases the GPU lock on an idle GPU.
     systemd-run --scope, nice and taskset exec in place, so the group is the run's. Returns the exit code or
-    'timeout'."""
+    'timeout'. @progress (batch runs): a callable returning how many configurations are done; the @timeout_s clock
+    restarts whenever that number grows, so every configuration of a batch gets the full per-run timeout.
+    @on_start(pid): called with the simulator's pid (systemd-run --scope, nice and taskset exec in place)."""
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    if on_start is not None:
+        on_start(p.pid)
     try:
-        return p.wait(timeout=timeout_s)
+        if progress is None:
+            return p.wait(timeout=timeout_s)
+        done, deadline = progress(), time.time() + timeout_s
+        while True:
+            try:
+                return p.wait(timeout=min(5.0, max(0.1, deadline - time.time())))
+            except subprocess.TimeoutExpired:
+                now_done = progress()
+                if now_done > done:
+                    done, deadline = now_done, time.time() + timeout_s
+                elif time.time() >= deadline:
+                    raise
     except subprocess.TimeoutExpired:
         for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, 60)):
             try:
