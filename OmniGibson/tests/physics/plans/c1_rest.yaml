@@ -1,13 +1,13 @@
-# C1 cloth resting on a support, PR #2400 (Newton VBD cloth). PhysX: not run (cloth unsupported on PhysX, #2042).
+# C1 cloth resting on a support (Newton VBD cloth, #2400, on main). PhysX: not run (cloth unsupported on PhysX, #2042).
 # Gating configs run 3 times (2 without rendering + 1 with Kit video); the Kit/no-render pair is also the X12 check
 # that writing the cloth points back to USD for Kit does not change the physics.
 # FINAL plan, Generated from physics_suite/plans/c1_rest.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 995b4994185d6ad2
+# source sha256: a31282f7d30c6399
 name: c1_rest
 requirement: Cloth resting on a table (242 tasks) does not sink, jitter, stretch or slide off.
 timeout_s: 3600
 runs:
-  - {case: c1_rest, checkouts: [pr2400], backends: [newton], grid: {cloth: [dishtowel], render: [none]}, params: {support: table, duration: 30}, repeat: 2}
-  - {case: c1_rest, checkouts: [pr2400], backends: [newton], grid: {cloth: [dishtowel], render: [kit]}, params: {support: table, duration: 30, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD for Kit, which changes the physics, so G rules are skipped): not a gate'}
-  - {case: c1_rest, checkouts: [pr2400], backends: [newton], grid: {cloth: [carpet], render: [none]}, params: {support: big_box, duration: 30}, repeat: 3}
-  - {case: c1_rest, checkouts: [pr2400], backends: [newton], grid: {cloth: [dishtowel], render: [none], cloth_tri_ke: [10]}, params: {support: table, duration: 30}, expect: fail, fail_rules: [G4], why: 'negative control: stretch stiffness 1000 -> 10'}
+  - {case: c1_rest, checkouts: [main], backends: [newton], grid: {cloth: [dishtowel], render: [none]}, params: {support: table, duration: 30}, repeat: 2}
+  - {case: c1_rest, checkouts: [main], backends: [newton], grid: {cloth: [dishtowel], render: [kit]}, params: {support: table, duration: 30, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD for Kit, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: c1_rest, checkouts: [main], backends: [newton], grid: {cloth: [carpet], render: [none]}, params: {support: big_box, duration: 30}, repeat: 3}
+  - {case: c1_rest, checkouts: [main], backends: [newton], grid: {cloth: [dishtowel], render: [none], cloth_tri_ke: [10]}, params: {support: table, duration: 30}, expect: fail, fail_rules: [G4], why: 'negative control: stretch stiffness 1000 -> 10'}
