@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/c3_drape.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 2f94339650137f6c
+# source sha256: f71e3d60a5583ac2
 """C3: cloth dropped onto a table edge / over an object: Draped and Overlaid (TEST_PLAN.md section 6, C3).
 
 Requirement: `draped` (18 tasks) and `overlaid` (21 tasks). The cloth must come to rest in a stable draped shape and
