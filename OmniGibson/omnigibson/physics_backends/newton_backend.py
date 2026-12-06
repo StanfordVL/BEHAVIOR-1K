@@ -5,6 +5,7 @@ import torch as th
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
+from omnigibson.physics_backends import newton_raycast
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
@@ -4215,7 +4216,6 @@ class NewtonBackend(PhysicsBackend):
         return self._raycast_closest_rays(origins, dirs, distances)
 
     def _raycast_closest_rays(self, origins, dirs, distances):
-        import newton
         import warp as wp
 
         n_rays = len(origins)
@@ -4227,7 +4227,7 @@ class NewtonBackend(PhysicsBackend):
         out_dist = wp.zeros(n_rays, dtype=wp.float32, device=dev)
         out_shape_id = wp.full(n_rays, -1, dtype=wp.int32, device=dev)
         out_normal = wp.zeros(n_rays, dtype=wp.vec3, device=dev)
-        newton.intersect_ray(
+        newton_raycast.intersect_ray(
             self._model,
             ray_origins=wp.array(origins, dtype=wp.vec3, device=dev),
             ray_directions=wp.array(dirs, dtype=wp.vec3, device=dev),
@@ -4266,7 +4266,6 @@ class NewtonBackend(PhysicsBackend):
         return results
 
     def raycast_all(self, origin, dir, distance, reportFn):
-        import newton
         import warp as wp
 
         if self._model is None or self._model.shape_count == 0:
@@ -4286,7 +4285,7 @@ class NewtonBackend(PhysicsBackend):
             out_dist = wp.zeros(1, dtype=wp.float32, device=dev)
             out_shape_id = wp.full(1, -1, dtype=wp.int32, device=dev)
             out_normal = wp.zeros(1, dtype=wp.vec3, device=dev)
-            newton.intersect_ray(
+            newton_raycast.intersect_ray(
                 self._model,
                 ray_origins=wp.array([cur_origin], dtype=wp.vec3, device=dev),
                 ray_directions=wp.array([dir], dtype=wp.vec3, device=dev),
