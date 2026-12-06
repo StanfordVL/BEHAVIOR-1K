@@ -11,7 +11,8 @@ How a test works:
 2. A **plan** (`plans/<case>.yaml`) lists the configurations to run: backend, parameters, expected outcome.
 3. The measurements are judged against the rules in **`thresholds.yaml`** (each rule: metric, threshold, why).
 
-Every configuration runs in its own subprocess, so a crash or hang in one cannot affect the others.
+Every configuration runs in its own subprocess, so a crash or hang in one cannot affect the others (with
+`--physics-batch`, configurations of one case may share one; see "Running faster").
 
 ## Quick start
 
@@ -41,6 +42,8 @@ Test ids are `<backend>-<param>=<value>-...` (`newton-default` when the plan set
 | `--physics-mode regression` / `full` | default `regression`: the backend under test only, repeats only when a run is not decisive. `full`: also the PhysX reference, negative controls and information configurations (see below) |
 | `--physics-video` | also run the rendered-video configurations (they never gate) |
 | `--physics-out <dir>` | where the run outputs go (default: a pytest tmp dir, printed at the end) |
+| `--physics-jobs N` | run up to N simulations at once (see "Running faster") |
+| `--physics-batch K` | up to K configurations of one case in one simulator process (see "Running faster") |
 | `--physics-sync warn\|fail\|off` | compare this copy with `physics_suite/` when that checkout sits next to the repo (default `warn`) |
 
 Useful case parameters for `--physics-param` (each case lists all of its parameters in its `@case(defaults=...)`):
@@ -63,8 +66,35 @@ pytest tests/physics/test_physics_robot.py -k b2_robot_grasp --physics-backends 
 
 The slowest cases on Newton (one RTX 4090) are `b2_robot_grasp` (about 25-30 min per configuration),
 `i2_task_init` (up to 35 min for `sorting_vegetables`) and `f1_static_container` (about 6 min per configuration).
-pytest runs one simulation at a time. `physics_suite/run_suite.py` (outside this repo, see the last section) can run
-several simulations at once (`--jobs`) and several configurations in one process (`--batch`).
+By default pytest runs one simulation at a time.
+
+## Running faster (`--physics-jobs`, `--physics-batch`)
+
+```bash
+pytest tests/physics --physics-jobs 4 --physics-batch 8      # what the daily Newton run on a 24 GB RTX 4090 uses
+```
+
+With either option above 1, every configuration of the selected tests (after `-k`, `--physics-backends`, the mode's
+skips) runs first, through `_lib/scheduler.py` (the same scheduler as `physics_suite/run_suite.py --jobs / --batch`);
+then each test checks its results exactly as in the default mode. The runs, their parameters, the repeat rule and the
+verdicts are the same; only when and where they run changes:
+
+- `--physics-jobs N`: up to N simulator processes at once, the longest expected first. Each gets its own 1/N of 90%
+  of the CPU cores and of the free memory (minus 20% of the total). A run starts only while the GPU stays under 85%
+  of its memory, using `perf_hints.json` (past GPU memory and wall time per configuration, updated with what each
+  configuration really used during the session; it never affects a result). A run that still fails on a CUDA
+  allocation is queued again once, to start when the GPU is free enough; a run that times out next to other jobs is
+  queued again once to run with the machine to itself (the other jobs finish first, nothing else starts meanwhile).
+  The session holds the GPU lock throughout.
+- `--physics-batch K`: up to K configurations of one case share one simulator process, which saves the simulator
+  start-up for each of them. Between configurations the runner clears the scene and restores what a case may change
+  and a fresh process would have at its default (every macro, `gm` included, NewtonBackend class attributes, the RNG
+  states); the cases that load a full house, a robot or cuRobo, or that keep state the runner cannot restore,
+  always run alone (`NO_BATCH_CASES` in `_lib/suite_policy.py`), and so does every rendered-video configuration. A
+  configuration left without a result in a shared process runs again alone.
+- The scheduler's timing report (wall time, per-run seconds, GPU memory peak) is written to `_timing.json` in the
+  outputs and summarised at the end of the pytest output.
+- `-x` / `--maxfail` stop the checks early, not the up-front runs.
 
 ## What each file tests
 
@@ -179,8 +209,9 @@ and the verdict. The end of the pytest output lists every run and its verdict ("
 
 ## GPU, memory and CPU
 
-- Runs never overlap on the GPU: every run takes a file lock (`~/.cache/omnigibson/physics_gpu.lock`, or
-  `$OMNIGIBSON_PHYSICS_GPU_LOCK`), so a test may wait for another physics run to finish.
+- Runs of different sessions never overlap on the GPU: every run takes a file lock
+  (`~/.cache/omnigibson/physics_gpu.lock`, or `$OMNIGIBSON_PHYSICS_GPU_LOCK`), so a test may wait for another physics
+  run to finish. With `--physics-jobs N` the session holds the lock and runs up to N simulations itself.
 - Each run is capped at the available memory minus 20% of the total, with no swap, on 90% of the CPU cores, at
   `nice 10` (through `systemd-run --user --scope`; set `OMNIGIBSON_PHYSICS_LIMITS=0` where that is not available).
 - A run does not start below a memory floor (7 GB when Kit renders, 6 GB otherwise; heavy plan entries set
@@ -191,7 +222,7 @@ and the verdict. The end of the pytest output lists every run and its verdict ("
 
 ## Where the code comes from
 
-`_lib/`, `cases/`, `plans/` and `thresholds.yaml` are generated from `physics_suite/` (a working directory outside
+`_lib/`, `cases/`, `plans/`, `thresholds.yaml` and `perf_hints.json` are generated from `physics_suite/` (a working directory outside
 this repo that also holds `run_suite.py` and the results dashboard) by `physics_suite/tools/sync_to_repo.py`. Do not
 edit them here; edit the source and sync. `conftest.py`, `physics_utils.py`, the `test_*.py` files and this README are
 maintained here.

@@ -1,0 +1,1697 @@
+{
+ "b1_robot_stand/newton/controldrop": {
+  "wall_s": 51.8,
+  "gpu_mb": 922
+ },
+ "b1_robot_stand/newton/controlnone": {
+  "wall_s": 94.1,
+  "gpu_mb": 994
+ },
+ "b1_robot_stand/newton/controlnone_renderkit": {
+  "wall_s": 107.1,
+  "gpu_mb": 4505
+ },
+ "b1_robot_stand/newton/controloverdrive": {
+  "wall_s": 53.2,
+  "gpu_mb": 922
+ },
+ "b1_robot_stand/physx/controldrop": {
+  "wall_s": 151.8,
+  "gpu_mb": 5686
+ },
+ "b1_robot_stand/physx/controlnone": {
+  "wall_s": 156.9,
+  "gpu_mb": 5698
+ },
+ "b1_robot_stand/physx/controloverdrive": {
+  "wall_s": 158.9,
+  "gpu_mb": 5590
+ },
+ "b2_robot_grasp/newton/controldrop": {
+  "wall_s": 385.0,
+  "gpu_mb": 4954
+ },
+ "b2_robot_grasp/newton/controldrop_grasping_modephysical": {
+  "wall_s": 574.1,
+  "gpu_mb": 4730
+ },
+ "b2_robot_grasp/newton/controlnone": {
+  "wall_s": 1841.4,
+  "gpu_mb": 5058
+ },
+ "b2_robot_grasp/newton/controlnone_grasping_modephysical": {
+  "wall_s": 1825.6,
+  "gpu_mb": 4802
+ },
+ "b2_robot_grasp/newton/controlnone_rendergl": {
+  "wall_s": 394.5,
+  "gpu_mb": 6206
+ },
+ "b2_robot_grasp/physx/controldrop": {
+  "wall_s": 495.9,
+  "gpu_mb": 9639
+ },
+ "b2_robot_grasp/physx/controldrop_grasping_modephysical": {
+  "wall_s": 210.5,
+  "gpu_mb": 9595
+ },
+ "b2_robot_grasp/physx/controlnone": {
+  "wall_s": 1386.9,
+  "gpu_mb": 9687
+ },
+ "b2_robot_grasp/physx/controlnone_grasping_modephysical": {
+  "wall_s": 674.3,
+  "gpu_mb": 9663
+ },
+ "c1_rest/newton/cloth_tri_ke10": {
+  "wall_s": 22.7
+ },
+ "c1_rest/newton/clothcarpet": {
+  "wall_s": 243.9
+ },
+ "c1_rest/newton/clothcarpet_rendernone": {
+  "wall_s": 140.3,
+  "gpu_mb": 818
+ },
+ "c1_rest/newton/clothdishtowel": {
+  "wall_s": 196.6
+ },
+ "c1_rest/newton/clothdishtowel_kit_cloth_syncFalse": {
+  "wall_s": 44.8
+ },
+ "c1_rest/newton/clothdishtowel_renderkit": {
+  "wall_s": 195.3
+ },
+ "c1_rest/newton/clothdishtowel_renderkit_kit_cloth_syncFalse": {
+  "wall_s": 173.4
+ },
+ "c1_rest/newton/clothdishtowel_renderkit_kit_cloth_syncTrue": {
+  "wall_s": 193.3
+ },
+ "c1_rest/newton/clothdishtowel_rendernone": {
+  "wall_s": 108.4,
+  "gpu_mb": 818
+ },
+ "c1_rest/newton/clothdishtowel_rendernone_cloth_tri_ke10": {
+  "wall_s": 81.2,
+  "gpu_mb": 818
+ },
+ "c1_rest/newton/default": {
+  "wall_s": 40.5
+ },
+ "c2_hang/newton/default": {
+  "wall_s": 16.1
+ },
+ "c2_hang/newton/renderkit": {
+  "wall_s": 100.4
+ },
+ "c2_hang/newton/renderkit_kit_cloth_syncFalse": {
+  "wall_s": 95.4
+ },
+ "c2_hang/newton/renderkit_kit_cloth_syncTrue": {
+  "wall_s": 99.9
+ },
+ "c2_hang/newton/rendernone": {
+  "wall_s": 57.9,
+  "gpu_mb": 630
+ },
+ "c2_hang/newton/rendernone_cloth_tri_ke10": {
+  "wall_s": 38.7,
+  "gpu_mb": 630
+ },
+ "c2_hang/newton/rendernone_pin_modehold": {
+  "wall_s": 6.5
+ },
+ "c3_drape/newton/default": {
+  "wall_s": 55.2
+ },
+ "c3_drape/newton/supportbox_x_offset0.0_rendernone": {
+  "wall_s": 170.4,
+  "gpu_mb": 882
+ },
+ "c3_drape/newton/supporttable_x_offset0.0": {
+  "wall_s": 179.0
+ },
+ "c3_drape/newton/supporttable_x_offset0.0_renderkit": {
+  "wall_s": 203.7
+ },
+ "c3_drape/newton/supporttable_x_offset0.0_rendernone": {
+  "wall_s": 270.6,
+  "gpu_mb": 882
+ },
+ "c3_drape/newton/supporttable_x_offset0.2_rendernone": {
+  "wall_s": 167.1,
+  "gpu_mb": 882
+ },
+ "c3_drape/newton/supporttable_x_offset0.7_rendernone": {
+  "wall_s": 133.0,
+  "gpu_mb": 882
+ },
+ "c3_drape/newton/x_offset0.0": {
+  "wall_s": 58.1
+ },
+ "c3_drape/newton/x_offset0.7": {
+  "wall_s": 53.0
+ },
+ "c4_fold/newton/clothcarpet_renderkit": {
+  "wall_s": 122.1
+ },
+ "c4_fold/newton/clothcarpet_rendernone": {
+  "wall_s": 87.0,
+  "gpu_mb": 624
+ },
+ "c4_fold/newton/clothcarpet_rendernone_fold_frac0.0": {
+  "wall_s": 90.7,
+  "gpu_mb": 624
+ },
+ "c4_fold/newton/default": {
+  "wall_s": 28.1
+ },
+ "c4_fold/newton/grab_modehold": {
+  "wall_s": 34.5
+ },
+ "c4_fold/newton/grab_modemass0": {
+  "wall_s": 34.6
+ },
+ "c4_fold/newton/grab_modemass0_fold_frac0.0": {
+  "wall_s": 35.1
+ },
+ "c5_grasp/newton/clothdishtowel_renderkit": {
+  "wall_s": 117.3
+ },
+ "c5_grasp/newton/clothdishtowel_rendernone": {
+  "wall_s": 68.0,
+  "gpu_mb": 816
+ },
+ "c5_grasp/newton/clothdishtowel_rendernone_close_gap0.06": {
+  "wall_s": 56.3,
+  "gpu_mb": 816
+ },
+ "c5_grasp/newton/default": {
+  "wall_s": 61.5
+ },
+ "c6_inside/newton/default": {
+  "wall_s": 62.6
+ },
+ "c6_inside/newton/towelFalse": {
+  "wall_s": 7.3
+ },
+ "c6_inside/newton/towelFalse_rendernone": {
+  "wall_s": 16.3,
+  "gpu_mb": 924
+ },
+ "c6_inside/newton/towelTrue": {
+  "wall_s": 39.6
+ },
+ "c6_inside/newton/towelTrue_renderkit": {
+  "wall_s": 81.8
+ },
+ "c6_inside/newton/towelTrue_rendernone": {
+  "wall_s": 44.8,
+  "gpu_mb": 924
+ },
+ "c6_inside/newton/towelTrue_rendernone_close_speed0.0": {
+  "wall_s": 45.7,
+  "gpu_mb": 924
+ },
+ "d1_dust_follow/newton/motionservo": {
+  "wall_s": 12.1,
+  "gpu_mb": 824
+ },
+ "d1_dust_follow/newton/motionservo_controlfreeze": {
+  "wall_s": 16.8
+ },
+ "d1_dust_follow/newton/motionservo_controlnone": {
+  "wall_s": 12.0
+ },
+ "d1_dust_follow/newton/motionteleport": {
+  "wall_s": 26.7,
+  "gpu_mb": 824
+ },
+ "d1_dust_follow/newton/motionteleport_controlfreeze": {
+  "wall_s": 14.7,
+  "gpu_mb": 784
+ },
+ "d1_dust_follow/newton/motionteleport_renderkit": {
+  "wall_s": 28.9
+ },
+ "d1_dust_follow/physx/motionservo": {
+  "wall_s": 25.4,
+  "gpu_mb": 4644
+ },
+ "d1_dust_follow/physx/motionteleport": {
+  "wall_s": 34.1,
+  "gpu_mb": 4644
+ },
+ "d1_dust_follow/physx/motionteleport_controlfreeze": {
+  "wall_s": 31.9,
+  "gpu_mb": 4634
+ },
+ "d1_dust_follow/physx/motionteleport_renderkit": {
+  "wall_s": 25.7
+ },
+ "d2_dust_wipe/newton/hover0.0": {
+  "wall_s": 49.2,
+  "gpu_mb": 748
+ },
+ "d2_dust_wipe/newton/hover0.015": {
+  "wall_s": 25.2
+ },
+ "d2_dust_wipe/newton/hover0.03": {
+  "wall_s": 9.7,
+  "gpu_mb": 684
+ },
+ "d2_dust_wipe/newton/hover0.0_renderkit": {
+  "wall_s": 37.4
+ },
+ "d2_dust_wipe/physx/hover0.0": {
+  "wall_s": 26.2,
+  "gpu_mb": 4493
+ },
+ "d2_dust_wipe/physx/hover0.015": {
+  "wall_s": 23.1
+ },
+ "d2_dust_wipe/physx/hover0.03": {
+  "wall_s": 21.4,
+  "gpu_mb": 4493
+ },
+ "d2_dust_wipe/physx/hover0.0_renderkit": {
+  "wall_s": 24.4
+ },
+ "d3_covered_threshold/newton/expect_offset1": {
+  "wall_s": 9.2,
+  "gpu_mb": 784
+ },
+ "d3_covered_threshold/newton/renderkit": {
+  "wall_s": 22.7
+ },
+ "d3_covered_threshold/newton/threshold3": {
+  "wall_s": 10.3,
+  "gpu_mb": 816
+ },
+ "d3_covered_threshold/newton/thresholddefault": {
+  "wall_s": 15.8,
+  "gpu_mb": 816
+ },
+ "d3_covered_threshold/physx/expect_offset1": {
+  "wall_s": 17.4,
+  "gpu_mb": 4634
+ },
+ "d3_covered_threshold/physx/threshold3": {
+  "wall_s": 18.4,
+  "gpu_mb": 4634
+ },
+ "d3_covered_threshold/physx/thresholddefault": {
+  "wall_s": 17.7,
+  "gpu_mb": 4634
+ },
+ "f0_slab_penetration/newton/default_p31acaa": {
+  "wall_s": 29.0
+ },
+ "f0_slab_penetration/newton/default_p66ffb8": {
+  "wall_s": 52.7
+ },
+ "f0_slab_penetration/newton/default_p7b07d4": {
+  "wall_s": 29.1,
+  "gpu_mb": 3048
+ },
+ "f0_slab_penetration/newton/default_pca310a": {
+  "wall_s": 64.6,
+  "gpu_mb": 3112
+ },
+ "f0_slab_penetration/newton/t0.005": {
+  "wall_s": 45.4
+ },
+ "f0_slab_penetration/newton/t0.005_voxel0.025_h0.03": {
+  "wall_s": 44.6
+ },
+ "f0_slab_penetration/newton/t0.005_voxel0.025_h0.1": {
+  "wall_s": 51.4
+ },
+ "f0_slab_penetration/newton/t0.005_voxel0.05_h0.03": {
+  "wall_s": 45.0
+ },
+ "f0_slab_penetration/newton/t0.005_voxel0.05_h0.1": {
+  "wall_s": 47.5
+ },
+ "f0_slab_penetration/newton/t0.00625": {
+  "wall_s": 53.0
+ },
+ "f0_slab_penetration/newton/t0.0075": {
+  "wall_s": 53.3
+ },
+ "f0_slab_penetration/newton/t0.00875": {
+  "wall_s": 54.9
+ },
+ "f0_slab_penetration/newton/t0.01": {
+  "wall_s": 63.2
+ },
+ "f0_slab_penetration/newton/t0.0125": {
+  "wall_s": 49.2
+ },
+ "f0_slab_penetration/newton/t0.015": {
+  "wall_s": 49.0
+ },
+ "f0_slab_penetration/newton/t0.0175": {
+  "wall_s": 50.6
+ },
+ "f0_slab_penetration/newton/t0.01_slab_bottom_z0.3": {
+  "wall_s": 41.3
+ },
+ "f0_slab_penetration/newton/t0.01_slab_bottom_z0.3125": {
+  "wall_s": 44.1
+ },
+ "f0_slab_penetration/newton/t0.01_slab_bottom_z0.325": {
+  "wall_s": 43.0
+ },
+ "f0_slab_penetration/newton/t0.01_slab_bottom_z0.3375": {
+  "wall_s": 42.7
+ },
+ "f0_slab_penetration/newton/t0.01_voxel0.025_h0.03": {
+  "wall_s": 45.3
+ },
+ "f0_slab_penetration/newton/t0.01_voxel0.025_h0.1": {
+  "wall_s": 53.2
+ },
+ "f0_slab_penetration/newton/t0.01_voxel0.05_h0.03": {
+  "wall_s": 42.1
+ },
+ "f0_slab_penetration/newton/t0.01_voxel0.05_h0.1": {
+  "wall_s": 47.3
+ },
+ "f0_slab_penetration/newton/t0.02_slab_bottom_z0.3": {
+  "wall_s": 42.8
+ },
+ "f0_slab_penetration/newton/t0.02_slab_bottom_z0.3125": {
+  "wall_s": 43.7
+ },
+ "f0_slab_penetration/newton/t0.02_slab_bottom_z0.325": {
+  "wall_s": 44.1
+ },
+ "f0_slab_penetration/newton/t0.02_slab_bottom_z0.3375": {
+  "wall_s": 44.5
+ },
+ "f0_slab_penetration/newton/t0.02_voxel0.025_h0.03": {
+  "wall_s": 46.6
+ },
+ "f0_slab_penetration/newton/t0.02_voxel0.025_h0.1": {
+  "wall_s": 53.2
+ },
+ "f0_slab_penetration/newton/t0.02_voxel0.05_h0.03": {
+  "wall_s": 42.1
+ },
+ "f0_slab_penetration/newton/t0.02_voxel0.05_h0.1": {
+  "wall_s": 49.5
+ },
+ "f0_slab_penetration/newton/t0.03_slab_bottom_z0.3": {
+  "wall_s": 42.7
+ },
+ "f0_slab_penetration/newton/t0.03_slab_bottom_z0.3125": {
+  "wall_s": 44.2
+ },
+ "f0_slab_penetration/newton/t0.03_slab_bottom_z0.325": {
+  "wall_s": 43.1
+ },
+ "f0_slab_penetration/newton/t0.03_slab_bottom_z0.3375": {
+  "wall_s": 43.7
+ },
+ "f0_slab_penetration/newton/t0.05_slab_bottom_z0.3": {
+  "wall_s": 42.9
+ },
+ "f0_slab_penetration/newton/t0.05_slab_bottom_z0.3125": {
+  "wall_s": 42.7
+ },
+ "f0_slab_penetration/newton/t0.05_slab_bottom_z0.325": {
+  "wall_s": 42.6
+ },
+ "f0_slab_penetration/newton/t0.05_slab_bottom_z0.3375": {
+  "wall_s": 43.0
+ },
+ "f0_slab_penetration/newton/t0.05_voxel0.025_h0.03": {
+  "wall_s": 46.4
+ },
+ "f0_slab_penetration/newton/t0.05_voxel0.025_h0.1": {
+  "wall_s": 54.3
+ },
+ "f0_slab_penetration/newton/t0.05_voxel0.05_h0.03": {
+  "wall_s": 42.9
+ },
+ "f0_slab_penetration/newton/t0.05_voxel0.05_h0.1": {
+  "wall_s": 51.4
+ },
+ "f0_slab_penetration/newton/t0.1": {
+  "wall_s": 70.6
+ },
+ "f0_slab_penetration/newton/t0.1_voxel0.025_h0.03": {
+  "wall_s": 44.9
+ },
+ "f0_slab_penetration/newton/t0.1_voxel0.025_h0.1": {
+  "wall_s": 54.6
+ },
+ "f0_slab_penetration/newton/t0.1_voxel0.05_h0.03": {
+  "wall_s": 42.5
+ },
+ "f0_slab_penetration/newton/t0.1_voxel0.05_h0.1": {
+  "wall_s": 48.7
+ },
+ "f0_slab_penetration/physx/default": {
+  "wall_s": 24.8
+ },
+ "f0_slab_penetration/physx/default_p31acaa": {
+  "wall_s": 30.2
+ },
+ "f0_slab_penetration/physx/default_p68815e": {
+  "wall_s": 43.3
+ },
+ "f0_slab_penetration/physx/default_p7b07d4": {
+  "wall_s": 29.7,
+  "gpu_mb": 6897
+ },
+ "f0_slab_penetration/physx/default_pca310a": {
+  "wall_s": 42.9,
+  "gpu_mb": 6897
+ },
+ "f1_static_container/newton/containerbowl_fill0.3": {
+  "wall_s": 288.7
+ },
+ "f1_static_container/newton/containerbowl_fill0.6": {
+  "wall_s": 287.9
+ },
+ "f1_static_container/newton/containerbowl_fill0.9": {
+  "wall_s": 286.9
+ },
+ "f1_static_container/newton/containerbowl_fillfull": {
+  "wall_s": 289.9,
+  "gpu_mb": 5604
+ },
+ "f1_static_container/newton/containerbowl_supportpedestal_fill0.9": {
+  "wall_s": 145.9
+ },
+ "f1_static_container/newton/containerstockpot_fill0.3": {
+  "wall_s": 357.3,
+  "gpu_mb": 5604
+ },
+ "f1_static_container/newton/containerstockpot_fill0.3_supportfloor": {
+  "wall_s": 84.1
+ },
+ "f1_static_container/newton/containerstockpot_fill0.3_supporttable": {
+  "wall_s": 94.2
+ },
+ "f1_static_container/newton/containerstockpot_fill0.3_voxel0.025": {
+  "wall_s": 175.9
+ },
+ "f1_static_container/newton/containerstockpot_fill0.3_voxel0.05": {
+  "wall_s": 151.7
+ },
+ "f1_static_container/newton/containerstockpot_fill0.6": {
+  "wall_s": 373.2,
+  "gpu_mb": 5604
+ },
+ "f1_static_container/newton/containerstockpot_fill0.9": {
+  "wall_s": 349.4
+ },
+ "f1_static_container/newton/containerstockpot_fill0.9_rgb_tintFalse": {
+  "wall_s": 62.4
+ },
+ "f1_static_container/newton/containerstockpot_fill0.9_supportfloor": {
+  "wall_s": 90.9
+ },
+ "f1_static_container/newton/containerstockpot_fill0.9_supporttable": {
+  "wall_s": 112.2
+ },
+ "f1_static_container/newton/containerstockpot_fill0.9_voxel0.025": {
+  "wall_s": 186.8
+ },
+ "f1_static_container/newton/containerstockpot_fill0.9_voxel0.05": {
+  "wall_s": 162.0
+ },
+ "f1_static_container/newton/containerstockpot_fillfull": {
+  "wall_s": 383.6,
+  "gpu_mb": 5604
+ },
+ "f1_static_container/newton/containerstockpot_supportpedestal_fill0.3": {
+  "wall_s": 168.1
+ },
+ "f1_static_container/newton/containerstockpot_supportpedestal_fill0.9": {
+  "wall_s": 186.0
+ },
+ "f1_static_container/newton/containerstockpot_supporttable_fill0.3": {
+  "wall_s": 161.8
+ },
+ "f1_static_container/newton/containerstockpot_supporttable_fill0.9": {
+  "wall_s": 182.3
+ },
+ "f1_static_container/newton/default": {
+  "wall_s": 6.7
+ },
+ "f1_static_container/newton/default_p0bd551": {
+  "wall_s": 563.3
+ },
+ "f1_static_container/newton/default_p8ee572": {
+  "wall_s": 76.6,
+  "gpu_mb": 5604
+ },
+ "f1_static_container/newton/default_pb6806e": {
+  "wall_s": 578.5
+ },
+ "f1_static_container/newton/default_pb9bc36": {
+  "wall_s": 74.9,
+  "gpu_mb": 5604
+ },
+ "f1_static_container/newton/supportfloor": {
+  "wall_s": 178.9
+ },
+ "f1_static_container/newton/supportpedestal": {
+  "wall_s": 203.5
+ },
+ "f1_static_container/physx/containerbowl_fill0.3": {
+  "wall_s": 167.8
+ },
+ "f1_static_container/physx/containerbowl_fill0.6": {
+  "wall_s": 167.0
+ },
+ "f1_static_container/physx/containerbowl_fill0.9": {
+  "wall_s": 173.5
+ },
+ "f1_static_container/physx/containerbowl_fillfull": {
+  "wall_s": 168.5,
+  "gpu_mb": 6699
+ },
+ "f1_static_container/physx/containerstockpot_fill0.3": {
+  "wall_s": 186.3,
+  "gpu_mb": 6699
+ },
+ "f1_static_container/physx/containerstockpot_fill0.6": {
+  "wall_s": 203.9,
+  "gpu_mb": 6699
+ },
+ "f1_static_container/physx/containerstockpot_fill0.9": {
+  "wall_s": 195.7
+ },
+ "f1_static_container/physx/containerstockpot_fillfull": {
+  "wall_s": 215.5,
+  "gpu_mb": 6699
+ },
+ "f1_static_container/physx/default": {
+  "wall_s": 41.4
+ },
+ "f1_static_container/physx/default_p8ee572": {
+  "wall_s": 54.4,
+  "gpu_mb": 6647
+ },
+ "f1_static_container/physx/default_pb9bc36": {
+  "wall_s": 54.8,
+  "gpu_mb": 6647
+ },
+ "f3_pour/newton/default": {
+  "wall_s": 101.5
+ },
+ "f3_pour/newton/speed0.3_supportair": {
+  "wall_s": 105.8,
+  "gpu_mb": 4576
+ },
+ "f3_pour/newton/speed0.3_supportair_nozzle_offset_m0.25": {
+  "wall_s": 57.8,
+  "gpu_mb": 4576
+ },
+ "f3_pour/newton/speed0.3_supporttable": {
+  "wall_s": 117.5,
+  "gpu_mb": 4576
+ },
+ "f3_pour/newton/speed1.0_supportair": {
+  "wall_s": 92.3
+ },
+ "f3_pour/newton/speed1.0_supporttable": {
+  "wall_s": 80.6
+ },
+ "f3_pour/newton/speed2.0_supportair": {
+  "wall_s": 107.4,
+  "gpu_mb": 4576
+ },
+ "f3_pour/newton/speed2.0_supporttable": {
+  "wall_s": 81.7
+ },
+ "f3_pour/physx/n400_settle_s1.0": {
+  "wall_s": 19.2
+ },
+ "f3_pour/physx/speed0.3_supportair": {
+  "wall_s": 42.4,
+  "gpu_mb": 6699
+ },
+ "f3_pour/physx/speed0.3_supportair_nozzle_offset_m0.25": {
+  "wall_s": 39.0,
+  "gpu_mb": 6699
+ },
+ "f3_pour/physx/speed0.3_supporttable": {
+  "wall_s": 41.2,
+  "gpu_mb": 6699
+ },
+ "f3_pour/physx/speed2.0_supportair": {
+  "wall_s": 47.0,
+  "gpu_mb": 6699
+ },
+ "f4_tilt_pour/newton/default": {
+  "wall_s": 302.0
+ },
+ "f4_tilt_pour/newton/fill0.7": {
+  "wall_s": 187.1,
+  "gpu_mb": 5982
+ },
+ "f4_tilt_pour/newton/fill0.7_kick_m_s1.5": {
+  "wall_s": 183.1,
+  "gpu_mb": 5982
+ },
+ "f4_tilt_pour/newton/fill0.85": {
+  "wall_s": 46.1
+ },
+ "f4_tilt_pour/physx/fill0.7": {
+  "wall_s": 160.7,
+  "gpu_mb": 6697
+ },
+ "f4_tilt_pour/physx/fill0.7_kick_m_s1.5": {
+  "wall_s": 161.5,
+  "gpu_mb": 6697
+ },
+ "f4_tilt_pour/physx/rate_deg_s8.0_rest_s1.0": {
+  "wall_s": 29.3
+ },
+ "f4b_carry/newton/a0.0": {
+  "wall_s": 47.4,
+  "gpu_mb": 5438
+ },
+ "f4b_carry/newton/a0.5": {
+  "wall_s": 31.2
+ },
+ "f4b_carry/newton/a1.0": {
+  "wall_s": 37.2,
+  "gpu_mb": 5438
+ },
+ "f4b_carry/newton/a2.0_controlstatic": {
+  "wall_s": 28.2,
+  "gpu_mb": 5406
+ },
+ "f4b_carry/newton/a4.0": {
+  "wall_s": 27.3,
+  "gpu_mb": 5438
+ },
+ "f4b_carry/newton/default": {
+  "wall_s": 57.7
+ },
+ "f4b_carry/physx/a0.0": {
+  "wall_s": 35.5,
+  "gpu_mb": 6111
+ },
+ "f4b_carry/physx/a1.0": {
+  "wall_s": 32.3,
+  "gpu_mb": 6111
+ },
+ "f4b_carry/physx/a1.0_rest_s1.0": {
+  "wall_s": 25.8
+ },
+ "f4b_carry/physx/a2.0_controlstatic": {
+  "wall_s": 28.9,
+  "gpu_mb": 6045
+ },
+ "f4b_carry/physx/a4.0": {
+  "wall_s": 27.3,
+  "gpu_mb": 6111
+ },
+ "f5_water_weight/newton/default": {
+  "wall_s": 93.8
+ },
+ "f5_water_weight/newton/fill0.3": {
+  "wall_s": 40.9
+ },
+ "f5_water_weight/newton/fill0.5": {
+  "wall_s": 65.3,
+  "gpu_mb": 4798
+ },
+ "f5_water_weight/newton/fill0.5_water_placefloor": {
+  "wall_s": 56.1,
+  "gpu_mb": 4798
+ },
+ "f5_water_weight/newton/fill0.6": {
+  "wall_s": 42.4
+ },
+ "f5_water_weight/physx/fill0.5": {
+  "wall_s": 39.8,
+  "gpu_mb": 6697
+ },
+ "f5_water_weight/physx/fill0.5_water_placefloor": {
+  "wall_s": 38.2,
+  "gpu_mb": 6697
+ },
+ "f5_water_weight/physx/settle_s2.0_window_s1.0_pre_s0.5": {
+  "wall_s": 22.6
+ },
+ "f6_transfer/newton/default": {
+  "wall_s": 82.6
+ },
+ "f6_transfer/newton/tilt_s3.0": {
+  "wall_s": 42.7
+ },
+ "f6_transfer/newton/tilt_s3.0_target_offset_m0.5": {
+  "wall_s": 41.5
+ },
+ "f6_transfer/newton/tilt_s4.0": {
+  "wall_s": 97.3,
+  "gpu_mb": 3550
+ },
+ "f6_transfer/newton/tilt_s4.0_target_offset_m0.5": {
+  "wall_s": 51.2,
+  "gpu_mb": 3518
+ },
+ "f6_transfer/physx/tilt_s1.5_hold_s1.0_settle_s1.0": {
+  "wall_s": 24.2
+ },
+ "f6_transfer/physx/tilt_s3.0": {
+  "wall_s": 37.4
+ },
+ "f6_transfer/physx/tilt_s3.0_target_offset_m0.5": {
+  "wall_s": 38.0
+ },
+ "f6_transfer/physx/tilt_s4.0": {
+  "wall_s": 45.9,
+  "gpu_mb": 6709
+ },
+ "f6_transfer/physx/tilt_s4.0_target_offset_m0.5": {
+  "wall_s": 42.7,
+  "gpu_mb": 6709
+ },
+ "f7_faucet/newton/catchbowl_shallow": {
+  "wall_s": 180.2,
+  "gpu_mb": 3626
+ },
+ "f7_faucet/newton/catchbowl_shallow_catch_offset_m0.15": {
+  "wall_s": 84.9,
+  "gpu_mb": 3626
+ },
+ "f7_faucet/newton/catchbowl_shallow_faucet_onFalse": {
+  "wall_s": 11.2,
+  "gpu_mb": 3626
+ },
+ "f7_faucet/newton/default": {
+  "wall_s": 121.1
+ },
+ "f7_faucet/newton/flow_s3.0_settle_s1.0": {
+  "wall_s": 34.7
+ },
+ "f7_faucet/newton/flow_s3.0_settle_s1.0_faucet_onFalse": {
+  "wall_s": 7.4
+ },
+ "f7_faucet/physx/catchbowl_shallow": {
+  "wall_s": 125.5,
+  "gpu_mb": 6150
+ },
+ "f7_faucet/physx/catchbowl_shallow_catch_offset_m0.15": {
+  "wall_s": 39.7,
+  "gpu_mb": 6150
+ },
+ "f7_faucet/physx/catchbowl_shallow_faucet_onFalse": {
+  "wall_s": 25.2,
+  "gpu_mb": 6150
+ },
+ "f7_faucet/physx/flow_s3.0_settle_s1.0": {
+  "wall_s": 25.4
+ },
+ "g1_repose/newton/negative_controlfrictionless": {
+  "wall_s": 94.0,
+  "gpu_mb": 9296
+ },
+ "g1_repose/newton/renderkit": {
+  "wall_s": 123.5
+ },
+ "g1_repose/newton/systemwhite_rice": {
+  "wall_s": 93.8,
+  "gpu_mb": 9296
+ },
+ "g1_repose/newton/voxel0.025": {
+  "wall_s": 98.7
+ },
+ "g1_repose/physx/systemwhite_rice": {
+  "wall_s": 38.1
+ },
+ "g1_static_container/newton/negative_controloutside": {
+  "wall_s": 58.6,
+  "gpu_mb": 4610
+ },
+ "g1_static_container/newton/renderkit": {
+  "wall_s": 92.3
+ },
+ "g1_static_container/newton/systemwhite_rice": {
+  "wall_s": 168.5,
+  "gpu_mb": 4610
+ },
+ "g1_static_container/physx/systemwhite_rice": {
+  "wall_s": 84.1,
+  "gpu_mb": 4962
+ },
+ "i1_scene_rest/newton/controllift": {
+  "wall_s": 106.7,
+  "gpu_mb": 1160
+ },
+ "i1_scene_rest/newton/controlnone": {
+  "wall_s": 245.6,
+  "gpu_mb": 1160
+ },
+ "i1_scene_rest/newton/controlnone_rendergl": {
+  "wall_s": 117.6,
+  "gpu_mb": 2209
+ },
+ "i1_scene_rest/newton/controlnone_renderkit": {
+  "wall_s": 189.4,
+  "gpu_mb": 6111
+ },
+ "i1_scene_rest/physx/controllift": {
+  "wall_s": 157.6,
+  "gpu_mb": 7896
+ },
+ "i1_scene_rest/physx/controlnone": {
+  "wall_s": 160.2,
+  "gpu_mb": 7964
+ },
+ "i2_task_init/newton/taskmake_gift_bags_for_baby_showers_controlnone": {
+  "wall_s": 226.7,
+  "gpu_mb": 1328
+ },
+ "i2_task_init/newton/taskmake_gift_bags_for_baby_showers_controlnone_rendergl": {
+  "wall_s": 149.9,
+  "gpu_mb": 2788
+ },
+ "i2_task_init/newton/taskmake_gift_bags_for_baby_showers_controlnone_renderkit": {
+  "wall_s": 248.9,
+  "gpu_mb": 6112
+ },
+ "i2_task_init/newton/taskmake_gift_bags_for_baby_showers_controlperturb": {
+  "wall_s": 143.9,
+  "gpu_mb": 1256
+ },
+ "i2_task_init/newton/taskputting_dirty_dishes_in_sink_controlnone": {
+  "wall_s": 312.7,
+  "gpu_mb": 1778
+ },
+ "i2_task_init/newton/tasksorting_books_on_shelf_controlnone": {
+  "wall_s": 95.3,
+  "gpu_mb": 1056
+ },
+ "i2_task_init/newton/tasksorting_vegetables_controlnone": {
+  "wall_s": 2083.8,
+  "gpu_mb": 2940
+ },
+ "i2_task_init/physx/taskmake_gift_bags_for_baby_showers_controlnone": {
+  "wall_s": 51.1,
+  "gpu_mb": 2229
+ },
+ "i2_task_init/physx/taskmake_gift_bags_for_baby_showers_controlperturb": {
+  "wall_s": 50.4,
+  "gpu_mb": 2229
+ },
+ "i2_task_init/physx/taskputting_dirty_dishes_in_sink_controlnone": {
+  "wall_s": 71.2,
+  "gpu_mb": 2231
+ },
+ "i2_task_init/physx/tasksorting_books_on_shelf_controlnone": {
+  "wall_s": 32.2,
+  "gpu_mb": 2209
+ },
+ "i2_task_init/physx/tasksorting_vegetables_controlnone": {
+  "wall_s": 133.6,
+  "gpu_mb": 2329
+ },
+ "m1_diced/newton/containerbig_bowl": {
+  "wall_s": 55.9,
+  "gpu_mb": 812
+ },
+ "m1_diced/newton/negative_controlnegative_density": {
+  "wall_s": 16.0,
+  "gpu_mb": 806
+ },
+ "m1_diced/newton/renderkit": {
+  "wall_s": 39.5
+ },
+ "m1_diced/physx/containerbig_bowl": {
+  "wall_s": 59.5,
+  "gpu_mb": 4939
+ },
+ "m1_diced/physx/negative_controlnegative_density": {
+  "wall_s": 44.7,
+  "gpu_mb": 4939
+ },
+ "p1_particle_add_remove/newton/default_p0b26f1": {
+  "wall_s": 16.1
+ },
+ "p1_particle_add_remove/newton/default_pbf21a9": {
+  "wall_s": 7.6,
+  "gpu_mb": 2374
+ },
+ "p1_particle_add_remove/newton/default_pef776d": {
+  "wall_s": 6.6,
+  "gpu_mb": 2374
+ },
+ "p1_particle_add_remove/physx/default": {
+  "wall_s": 15.0,
+  "gpu_mb": 4167
+ },
+ "r1_rest/newton/supportfloor": {
+  "wall_s": 14.9
+ },
+ "r1_rest/newton/supportfloor_renderkit": {
+  "wall_s": 47.5
+ },
+ "r1_rest/newton/supporttable": {
+  "wall_s": 28.4,
+  "gpu_mb": 788
+ },
+ "r1_rest/newton/supporttable_controlkick": {
+  "wall_s": 16.3,
+  "gpu_mb": 788
+ },
+ "r1_rest/newton/supporttable_renderkit": {
+  "wall_s": 50.3
+ },
+ "r1_rest/physx/supportfloor": {
+  "wall_s": 78.7
+ },
+ "r1_rest/physx/supporttable": {
+  "wall_s": 57.5,
+  "gpu_mb": 4592
+ },
+ "r1_rest/physx/supporttable_controlkick": {
+  "wall_s": 56.6,
+  "gpu_mb": 4592
+ },
+ "r1_rest/physx/supporttable_physx_sleepTrue": {
+  "wall_s": 40.2
+ },
+ "r2_stack/newton/kindbowls_bowl_modelajzltc": {
+  "wall_s": 21.8,
+  "gpu_mb": 824
+ },
+ "r2_stack/newton/kindbowls_bowl_modelajzltc_renderkit": {
+  "wall_s": 54.2
+ },
+ "r2_stack/newton/kindboxes_n3": {
+  "wall_s": 13.1
+ },
+ "r2_stack/newton/kindboxes_n5": {
+  "wall_s": 47.7,
+  "gpu_mb": 824
+ },
+ "r2_stack/newton/kindboxes_n5_offset_step0.04": {
+  "wall_s": 13.4,
+  "gpu_mb": 824
+ },
+ "r2_stack/newton/kindboxes_n5_renderkit": {
+  "wall_s": 46.0
+ },
+ "r2_stack/newton/kindboxes_n8": {
+  "wall_s": 23.4,
+  "gpu_mb": 824
+ },
+ "r2_stack/physx/kindbowls_bowl_modelajzltc": {
+  "wall_s": 95.6,
+  "gpu_mb": 4804
+ },
+ "r2_stack/physx/kindboxes_n3": {
+  "wall_s": 33.9
+ },
+ "r2_stack/physx/kindboxes_n5": {
+  "wall_s": 44.2,
+  "gpu_mb": 4804
+ },
+ "r2_stack/physx/kindboxes_n5_offset_step0.04": {
+  "wall_s": 41.8,
+  "gpu_mb": 4804
+ },
+ "r2_stack/physx/kindboxes_n8": {
+  "wall_s": 44.4,
+  "gpu_mb": 4804
+ },
+ "r3_friction/newton/mu0.3": {
+  "wall_s": 54.4,
+  "gpu_mb": 890
+ },
+ "r3_friction/newton/mu0.3_ref_mu_stored0.6": {
+  "wall_s": 10.8,
+  "gpu_mb": 890
+ },
+ "r3_friction/newton/mu0.6": {
+  "wall_s": 8.7
+ },
+ "r3_friction/newton/mu0.6_ref_mu_override0.3": {
+  "wall_s": 13.5
+ },
+ "r3_friction/newton/mu0.6_renderkit": {
+  "wall_s": 45.8
+ },
+ "r3_friction/newton/mu1.0": {
+  "wall_s": 26.2,
+  "gpu_mb": 890
+ },
+ "r3_friction/newton/mu1.0_hold_s4.0": {
+  "wall_s": 16.7,
+  "gpu_mb": 890
+ },
+ "r3_friction/newton/munative": {
+  "wall_s": 32.0,
+  "gpu_mb": 890
+ },
+ "r3_friction/physx/mu0.3": {
+  "wall_s": 47.0,
+  "gpu_mb": 4500
+ },
+ "r3_friction/physx/mu0.3_ref_mu_stored0.6": {
+  "wall_s": 40.5,
+  "gpu_mb": 4488
+ },
+ "r3_friction/physx/mu0.6": {
+  "wall_s": 21.1
+ },
+ "r3_friction/physx/mu0.6_ref_mu_override0.3": {
+  "wall_s": 38.9
+ },
+ "r3_friction/physx/mu1.0": {
+  "wall_s": 46.7,
+  "gpu_mb": 4500
+ },
+ "r4_drop/newton/default": {
+  "wall_s": 8.8
+ },
+ "r4_drop/newton/drop_m0.5": {
+  "wall_s": 41.2,
+  "gpu_mb": 982
+ },
+ "r4_drop/newton/drop_m0.5065": {
+  "wall_s": 24.7,
+  "gpu_mb": 982
+ },
+ "r4_drop/newton/drop_m0.513": {
+  "wall_s": 13.7,
+  "gpu_mb": 982
+ },
+ "r4_drop/newton/drop_m0.5195": {
+  "wall_s": 48.9,
+  "gpu_mb": 982
+ },
+ "r4_drop/newton/objects['bowl']_renderkit": {
+  "wall_s": 31.6
+ },
+ "r4_drop/newton/support_rest_offset_m-0.004": {
+  "wall_s": 11.5,
+  "gpu_mb": 982
+ },
+ "r4_drop/newton/supportno_collision": {
+  "wall_s": 10.8,
+  "gpu_mb": 982
+ },
+ "r4_drop/physx/default": {
+  "wall_s": 24.1
+ },
+ "r4_drop/physx/drop_m0.5": {
+  "wall_s": 30.8,
+  "gpu_mb": 4702
+ },
+ "r4_drop/physx/drop_m0.5065": {
+  "wall_s": 31.2,
+  "gpu_mb": 4702
+ },
+ "r4_drop/physx/drop_m0.513": {
+  "wall_s": 31.2,
+  "gpu_mb": 4702
+ },
+ "r4_drop/physx/drop_m0.5195": {
+  "wall_s": 31.3,
+  "gpu_mb": 4702
+ },
+ "r4_drop/physx/supportno_collision": {
+  "wall_s": 31.7,
+  "gpu_mb": 4702
+ },
+ "r5_articulation/newton/joint_typeprismatic": {
+  "wall_s": 173.0,
+  "gpu_mb": 816
+ },
+ "r5_articulation/newton/joint_typeprismatic_controllimit_extend": {
+  "wall_s": 13.8,
+  "gpu_mb": 816
+ },
+ "r5_articulation/newton/joint_typeprismatic_renderkit": {
+  "wall_s": 43.4
+ },
+ "r5_articulation/newton/joint_typerevolute": {
+  "wall_s": 190.6,
+  "gpu_mb": 816
+ },
+ "r5_articulation/newton/joint_typerevolute_controllimit_extend": {
+  "wall_s": 22.2,
+  "gpu_mb": 816
+ },
+ "r5_articulation/newton/joint_typerevolute_renderkit": {
+  "wall_s": 73.2
+ },
+ "r5_articulation/physx/joint_typeprismatic": {
+  "wall_s": 312.0,
+  "gpu_mb": 4830
+ },
+ "r5_articulation/physx/joint_typeprismatic_controllimit_extend": {
+  "wall_s": 88.4,
+  "gpu_mb": 4820
+ },
+ "r5_articulation/physx/joint_typerevolute": {
+  "wall_s": 633.2,
+  "gpu_mb": 4830
+ },
+ "r5_articulation/physx/joint_typerevolute_controllimit_extend": {
+  "wall_s": 170.7,
+  "gpu_mb": 4820
+ },
+ "r6_inside/newton/default": {
+  "wall_s": 20.0,
+  "gpu_mb": 820
+ },
+ "r6_inside/newton/placeon_top": {
+  "wall_s": 7.5,
+  "gpu_mb": 820
+ },
+ "r6_inside/newton/renderkit": {
+  "wall_s": 21.6
+ },
+ "r6_inside/physx/default": {
+  "wall_s": 16.2,
+  "gpu_mb": 4806
+ },
+ "r6_inside/physx/placeon_top": {
+  "wall_s": 15.8,
+  "gpu_mb": 4806
+ },
+ "r7_grasp_hold/newton/objectbottle": {
+  "wall_s": 22.8,
+  "gpu_mb": 816
+ },
+ "r7_grasp_hold/newton/objectbottle_mu0.05": {
+  "wall_s": 11.5,
+  "gpu_mb": 816
+ },
+ "r7_grasp_hold/newton/objectcube": {
+  "wall_s": 25.7,
+  "gpu_mb": 816
+ },
+ "r7_grasp_hold/newton/objectcube_renderkit": {
+  "wall_s": 62.9
+ },
+ "r7_grasp_hold/physx/objectbottle": {
+  "wall_s": 62.0,
+  "gpu_mb": 4704
+ },
+ "r7_grasp_hold/physx/objectbottle_mu0.05": {
+  "wall_s": 54.3,
+  "gpu_mb": 4704
+ },
+ "r7_grasp_hold/physx/objectcube": {
+  "wall_s": 60.6,
+  "gpu_mb": 4704
+ },
+ "r8_attached/newton/controlunattached": {
+  "wall_s": 10.5,
+  "gpu_mb": 912
+ },
+ "r8_attached/newton/controlweak_break": {
+  "wall_s": 10.9,
+  "gpu_mb": 912
+ },
+ "r8_attached/newton/force_factor0.01": {
+  "wall_s": 12.3
+ },
+ "r8_attached/newton/force_factor0.5": {
+  "wall_s": 7.8
+ },
+ "r8_attached/newton/force_factor0.5_p146fb9": {
+  "wall_s": 12.8
+ },
+ "r8_attached/newton/force_factor0.5_pcf5666": {
+  "wall_s": 14.8,
+  "gpu_mb": 912
+ },
+ "r8_attached/newton/force_factor2.0": {
+  "wall_s": 8.6
+ },
+ "r8_attached/newton/force_factor2.0_p27c344": {
+  "wall_s": 15.1
+ },
+ "r8_attached/newton/force_factor2.0_p91e180": {
+  "wall_s": 22.1,
+  "gpu_mb": 912
+ },
+ "r8_attached/newton/force_factor2.0_renderkit": {
+  "wall_s": 57.9
+ },
+ "r8_attached/newton/lens_collisionsTrue": {
+  "wall_s": 8.5
+ },
+ "r8_attached/physx/controlunattached": {
+  "wall_s": 25.5,
+  "gpu_mb": 4722
+ },
+ "r8_attached/physx/controlweak_break": {
+  "wall_s": 26.3,
+  "gpu_mb": 4722
+ },
+ "r8_attached/physx/force_factor0.01": {
+  "wall_s": 26.9
+ },
+ "r8_attached/physx/force_factor0.5": {
+  "wall_s": 21.1
+ },
+ "r8_attached/physx/force_factor0.5_p146fb9": {
+  "wall_s": 29.9
+ },
+ "r8_attached/physx/force_factor0.5_pcf5666": {
+  "wall_s": 31.2,
+  "gpu_mb": 4722
+ },
+ "r8_attached/physx/force_factor2.0": {
+  "wall_s": 22.8
+ },
+ "r8_attached/physx/force_factor2.0_p27c344": {
+  "wall_s": 29.8
+ },
+ "r8_attached/physx/force_factor2.0_p91e180": {
+  "wall_s": 111.4,
+  "gpu_mb": 4722
+ },
+ "r8_attached/physx/lens_collisionsTrue": {
+  "wall_s": 21.3
+ },
+ "r9_soft_tagged/newton/supporttable": {
+  "wall_s": 27.2,
+  "gpu_mb": 788
+ },
+ "r9_soft_tagged/newton/supporttable_controlkick": {
+  "wall_s": 14.7,
+  "gpu_mb": 788
+ },
+ "r9_soft_tagged/newton/supporttable_renderkit": {
+  "wall_s": 49.0
+ },
+ "r9_soft_tagged/physx/supporttable": {
+  "wall_s": 44.8,
+  "gpu_mb": 4496
+ },
+ "r9_soft_tagged/physx/supporttable_controlkick": {
+  "wall_s": 45.3,
+  "gpu_mb": 4496
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.0": {
+  "wall_s": 5.6
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.1": {
+  "wall_s": 23.6
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.15": {
+  "wall_s": 23.7,
+  "gpu_mb": 5210
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.18": {
+  "wall_s": 23.3
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.22": {
+  "wall_s": 23.4
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.25": {
+  "wall_s": 23.5
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.3": {
+  "wall_s": 24.0,
+  "gpu_mb": 5210
+ },
+ "s1_filled_calibration/newton/containerbowl_true_fill0.5": {
+  "wall_s": 23.5
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.0": {
+  "wall_s": 5.9
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.1": {
+  "wall_s": 24.1
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.15": {
+  "wall_s": 30.9,
+  "gpu_mb": 5210
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.18": {
+  "wall_s": 24.9
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.22": {
+  "wall_s": 24.6
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.25": {
+  "wall_s": 24.8
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.25_neg_controlnone": {
+  "wall_s": 8.2
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.25_neg_controlthreshold_0.3": {
+  "wall_s": 28.1,
+  "gpu_mb": 5146
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.25_neg_controlvolume_x1.5": {
+  "wall_s": 28.0,
+  "gpu_mb": 5146
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.3": {
+  "wall_s": 28.5,
+  "gpu_mb": 5210
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.3_outside_fraction0.4_outside_wherebeside": {
+  "wall_s": 24.4
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.3_renderkit": {
+  "wall_s": 47.7
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.5": {
+  "wall_s": 25.3
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.5_outside_fraction0.4_outside_wherebeside": {
+  "wall_s": 25.4
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.5_outside_fraction0.4_outside_wherebeside_renderkit": {
+  "wall_s": 42.4
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.5_outside_fraction0.4_outside_whereunder": {
+  "wall_s": 28.5,
+  "gpu_mb": 5210
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.5_outside_fraction0.8_outside_wherebeside": {
+  "wall_s": 24.5
+ },
+ "s1_filled_calibration/newton/containerstockpot_true_fill0.5_outside_fraction0.8_outside_whereunder": {
+  "wall_s": 29.9,
+  "gpu_mb": 5210
+ },
+ "s1_filled_calibration/physx/containerbowl_true_fill0.15": {
+  "wall_s": 24.7,
+  "gpu_mb": 6711
+ },
+ "s1_filled_calibration/physx/containerbowl_true_fill0.3": {
+  "wall_s": 24.6,
+  "gpu_mb": 6711
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.15": {
+  "wall_s": 28.7,
+  "gpu_mb": 6711
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.25_neg_controlnone": {
+  "wall_s": 13.9
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.25_neg_controlthreshold_0.3": {
+  "wall_s": 28.7,
+  "gpu_mb": 6699
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.25_neg_controlvolume_x1.5": {
+  "wall_s": 28.7,
+  "gpu_mb": 6699
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.3": {
+  "wall_s": 29.3,
+  "gpu_mb": 6711
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.5_outside_fraction0.4_outside_whereunder": {
+  "wall_s": 30.3,
+  "gpu_mb": 6711
+ },
+ "s1_filled_calibration/physx/containerstockpot_true_fill0.5_outside_fraction0.8_outside_whereunder": {
+  "wall_s": 29.8,
+  "gpu_mb": 6711
+ },
+ "s2_count_threshold/newton/count0": {
+  "wall_s": 8.0,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count0_surfaceplate": {
+  "wall_s": 7.1
+ },
+ "s2_count_threshold/newton/count0_surfaceslab": {
+  "wall_s": 6.7
+ },
+ "s2_count_threshold/newton/count1_pb790f0": {
+  "wall_s": 28.9,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count1_pf8f397": {
+  "wall_s": 43.5,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count1_surfaceplate": {
+  "wall_s": 29.6
+ },
+ "s2_count_threshold/newton/count1_surfaceslab": {
+  "wall_s": 28.7
+ },
+ "s2_count_threshold/newton/count5": {
+  "wall_s": 30.6
+ },
+ "s2_count_threshold/newton/count50": {
+  "wall_s": 40.6
+ },
+ "s2_count_threshold/newton/count50_p85116f": {
+  "wall_s": 55.5,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count50_pfdb902": {
+  "wall_s": 126.2,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count50_surfaceplate": {
+  "wall_s": 40.4
+ },
+ "s2_count_threshold/newton/count50_surfaceslab": {
+  "wall_s": 40.0
+ },
+ "s2_count_threshold/newton/count5_p9c7516": {
+  "wall_s": 34.4,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count5_pccc679": {
+  "wall_s": 72.7,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/count5_surfaceplate": {
+  "wall_s": 30.5
+ },
+ "s2_count_threshold/newton/count5_surfaceslab": {
+  "wall_s": 30.1
+ },
+ "s2_count_threshold/newton/default": {
+  "wall_s": 78.3
+ },
+ "s2_count_threshold/newton/negative_controlcovered_threshold_count5": {
+  "wall_s": 30.1,
+  "gpu_mb": 3990
+ },
+ "s2_count_threshold/newton/negative_controlunder_plate": {
+  "wall_s": 40.4
+ },
+ "s2_count_threshold/newton/negative_controlunder_plate_count5": {
+  "wall_s": 30.8
+ },
+ "s2_count_threshold/newton/negative_controlunder_plate_count50": {
+  "wall_s": 41.9
+ },
+ "s2_count_threshold/physx/count0": {
+  "wall_s": 24.2,
+  "gpu_mb": 6945
+ },
+ "s2_count_threshold/physx/count1": {
+  "wall_s": 30.7,
+  "gpu_mb": 6972
+ },
+ "s2_count_threshold/physx/count5": {
+  "wall_s": 31.0,
+  "gpu_mb": 6972
+ },
+ "s2_count_threshold/physx/count50": {
+  "wall_s": 31.4,
+  "gpu_mb": 6972
+ },
+ "s2_count_threshold/physx/negative_controlcovered_threshold_count5": {
+  "wall_s": 29.0,
+  "gpu_mb": 6945
+ },
+ "s2_count_threshold/physx/negative_controlunder_plate": {
+  "wall_s": 30.8
+ },
+ "s2_count_threshold/physx/negative_controlunder_plate_count5": {
+  "wall_s": 30.7
+ },
+ "s2_count_threshold/physx/negative_controlunder_plate_count50": {
+  "wall_s": 31.3
+ },
+ "s3_flicker/newton/scenebowl_in_cabinet": {
+  "wall_s": 38.9,
+  "gpu_mb": 4234
+ },
+ "s3_flicker/newton/scenebowl_in_cabinet_place_after_playTrue": {
+  "wall_s": 7.2
+ },
+ "s3_flicker/newton/scenebowl_in_cabinet_renderkit": {
+  "wall_s": 34.3
+ },
+ "s3_flicker/newton/sceneobjects_on_table": {
+  "wall_s": 9.2
+ },
+ "s3_flicker/newton/sceneobjects_on_table_layoutfar_nudge_speed0.02": {
+  "wall_s": 20.5,
+  "gpu_mb": 4234
+ },
+ "s3_flicker/newton/sceneobjects_on_table_layoutnear": {
+  "wall_s": 15.5,
+  "gpu_mb": 4234
+ },
+ "s3_flicker/newton/sceneobjects_on_table_layoutnear_jitter_mm1.0": {
+  "wall_s": 10.0,
+  "gpu_mb": 4170
+ },
+ "s3_flicker/newton/sceneobjects_on_table_layoutnear_renderkit": {
+  "wall_s": 27.4
+ },
+ "s3_flicker/newton/sceneobjects_on_table_nudge_speed0.02": {
+  "wall_s": 7.6
+ },
+ "s3_flicker/newton/sceneobjects_on_table_renderkit": {
+  "wall_s": 27.3
+ },
+ "s3_flicker/newton/scenepot_water": {
+  "wall_s": 67.4,
+  "gpu_mb": 4234
+ },
+ "s3_flicker/newton/scenepot_water_fill0.21": {
+  "wall_s": 68.8,
+  "gpu_mb": 4234
+ },
+ "s3_flicker/newton/scenepot_water_renderkit": {
+  "wall_s": 70.1
+ },
+ "s3_flicker/physx/scenebowl_in_cabinet": {
+  "wall_s": 21.2,
+  "gpu_mb": 6959
+ },
+ "s3_flicker/physx/scenebowl_in_cabinet_place_after_playTrue": {
+  "wall_s": 12.2
+ },
+ "s3_flicker/physx/scenebowl_in_cabinet_refresh_handlesTrue": {
+  "wall_s": 22.2
+ },
+ "s3_flicker/physx/sceneobjects_on_table_layoutfar_nudge_speed0.02": {
+  "wall_s": 22.5,
+  "gpu_mb": 6959
+ },
+ "s3_flicker/physx/sceneobjects_on_table_layoutnear": {
+  "wall_s": 22.6,
+  "gpu_mb": 6959
+ },
+ "s3_flicker/physx/sceneobjects_on_table_layoutnear_jitter_mm1.0": {
+  "wall_s": 25.5,
+  "gpu_mb": 6893
+ },
+ "s3_flicker/physx/sceneobjects_on_table_layoutnear_jitter_mm1.0_refresh_handlesTrue": {
+  "wall_s": 26.8
+ },
+ "s3_flicker/physx/scenepot_water": {
+  "wall_s": 34.8,
+  "gpu_mb": 6959
+ },
+ "s3_flicker/physx/scenepot_water_fill0.21": {
+  "wall_s": 36.0,
+  "gpu_mb": 6959
+ },
+ "x1_soak/newton/default": {
+  "wall_s": 65.4
+ },
+ "x1_soak/newton/watercontact_absorbTrue_rendernone": {
+  "wall_s": 42.2,
+  "gpu_mb": 3486
+ },
+ "x1_soak/newton/waterheld": {
+  "wall_s": 22.7
+ },
+ "x1_soak/newton/waterheld_absorbTrue_rendernone": {
+  "wall_s": 36.9,
+  "gpu_mb": 2558
+ },
+ "x1_soak/newton/watertop_absorbFalse": {
+  "wall_s": 30.5
+ },
+ "x1_soak/newton/watertop_absorbFalse_rendernone": {
+  "wall_s": 45.4,
+  "gpu_mb": 3486
+ },
+ "x1_soak/newton/watertop_absorbTrue": {
+  "wall_s": 28.9
+ },
+ "x1_soak/newton/watertop_absorbTrue_renderkit": {
+  "wall_s": 64.6
+ },
+ "x1_soak/newton/watertop_absorbTrue_rendernone": {
+  "wall_s": 50.6,
+  "gpu_mb": 3486
+ },
+ "x2_wipe/newton/press-0.05": {
+  "wall_s": 33.8
+ },
+ "x2_wipe/newton/press0.0": {
+  "wall_s": 32.9
+ },
+ "x2_wipe/newton/renderkit": {
+  "wall_s": 103.4
+ },
+ "x2_wipe/newton/rendernone": {
+  "wall_s": 72.5,
+  "gpu_mb": 3966
+ },
+ "x2_wipe/newton/rendernone_press-0.05": {
+  "wall_s": 60.2,
+  "gpu_mb": 3966
+ },
+ "x2_wipe/newton/rendernone_press-0.05_removerFalse": {
+  "wall_s": 59.4,
+  "gpu_mb": 3966
+ },
+ "x2_wipe/newton/rendernone_removerFalse": {
+  "wall_s": 65.9,
+  "gpu_mb": 3966
+ },
+ "x2_wipe/newton/rendernone_speed0.0": {
+  "wall_s": 59.0,
+  "gpu_mb": 3966
+ },
+ "x3_water_rice/newton/modeboth": {
+  "wall_s": 104.2
+ },
+ "x3_water_rice/newton/moderice_only": {
+  "wall_s": 100.6
+ },
+ "x3_water_rice/newton/modetrio": {
+  "wall_s": 184.5,
+  "gpu_mb": 5636
+ },
+ "x3_water_rice/newton/modewater_only": {
+  "wall_s": 94.9
+ },
+ "x3_water_rice/newton/negative_controllaunch": {
+  "wall_s": 50.6,
+  "gpu_mb": 5636
+ },
+ "x3_water_rice/newton/negative_controlleak_inject": {
+  "wall_s": 48.3,
+  "gpu_mb": 5636
+ },
+ "x3_water_rice/newton/renderkit": {
+  "wall_s": 98.4
+ },
+ "x3_water_rice/physx/modeboth": {
+  "wall_s": 63.6
+ },
+ "x3_water_rice/physx/modetrio": {
+  "wall_s": 107.9,
+  "gpu_mb": 6829
+ }
+}

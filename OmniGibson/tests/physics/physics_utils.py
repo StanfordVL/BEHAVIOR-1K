@@ -3,6 +3,12 @@ limits, as physics_suite/run_suite.py), and the check of the judged verdict. See
 
 A configuration is one (case, backend, params) of plans/<case>.yaml. Its runs are numbered like run_suite's (the
 `run_id`s of _lib.suite_policy.expand), so the output directories have run_suite's layout.
+
+Two ways to run the configurations, with the same runs, params, repeat policy and verdicts:
+  run_config(...)   one configuration at a time, one process per run (the default)
+  prefetch(...)     every selected configuration up front through _lib.scheduler (pytest --physics-jobs N /
+                    --physics-batch K): up to N simulator processes at once, up to K configurations of one case per
+                    process; the tests then read their records (run_config returns them)
 """
 
 import fcntl
@@ -21,6 +27,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from _lib import scheduler as SCH
 from _lib import suite_policy as SP
 
 PHYSICS_DIR = Path(__file__).resolve().parent
@@ -36,6 +43,10 @@ CLOTH_SKIP_REASON = (
     f"which is not in {NEWTON_BACKEND_SRC}; update this checkout"
 )
 REPORT = []  # one line per configuration that ran; conftest prints them at the end of the session
+# Past wall time / GPU memory per configuration (physics_suite/tools/perf_hints.py): only orders and admits the runs
+# of --physics-jobs (longest first, GPU memory kept under _lib.scheduler.GPU_LIMIT); never affects a result
+HINTS_PATH = PHYSICS_DIR / "perf_hints.json"
+PREFETCHED = {}  # config_key -> run records, filled by prefetch() (--physics-jobs / --physics-batch)
 
 
 def cloth_backend_available():
@@ -291,10 +302,65 @@ def _append_summary(batch, config, rep, run_id, params, rec):
     path.write_text(json.dumps(rows, indent=2, default=str))
 
 
+def config_key(config):
+    return (config.case, config.backend, json.dumps(config.params, sort_keys=True))
+
+
+def prefetch(configs, out_root, overrides=None, jobs=1, batch=1, log=None):
+    """Run every run of @configs now through _lib.scheduler (up to @jobs processes at once, up to @batch configurations
+    of one case per process), with the same runs, params and repeat policy as run_config, into the same directories.
+    run_config then returns these records instead of running. Returns the scheduler's timing report."""
+    overrides = overrides or {}
+    plans = {}
+    for c in configs:
+        batch_dir = _batch_dir(out_root, c, overrides)
+        mine = set(c.run_ids)
+        runs = [r for r in SP.expand(c.plan) if r["run_id"] in mine]
+        if batch_dir not in plans:
+            plans[batch_dir] = SCH.PlanRuns(batch_dir.name, [], batch_dir, overrides, c.plan.get("timeout_s", 3600))
+        plans[batch_dir].runs += runs
+    for pl in plans.values():  # plan order, as run_config would visit them
+        pl.order = {r["run_id"]: i for i, r in enumerate(pl.runs)}
+    launcher = SCH.Launcher(
+        cwd=PHYSICS_DIR,
+        env_for=lambda r: run_env(r["backend"]),
+        lock_path=gpu_lock_path(),
+        limits=limits_available(),
+        label_for=lambda r: f"pytest/{r['backend']}",
+    )
+    report = SCH.execute(
+        list(plans.values()), launcher, jobs=jobs, batch=batch, hints=SCH.load_hints(HINTS_PATH), log=log or _notify
+    )
+    for c in configs:
+        pl = plans[_batch_dir(out_root, c, overrides)]
+        by_id = {x["run_id"]: x for x in pl.records}
+        records = [
+            {
+                "verdict": x["verdict"],
+                "result": x["result"],
+                "rc": x["rc"],
+                "dir": pl.out_root / x["run_id"],
+                "wall_s": x["wall_s"] or 0.0,
+                "lock_wait_s": 0.0,
+                "memory_max_mb": x["memory_max_mb"],
+            }
+            for rid in c.run_ids
+            if (x := by_id.get(rid))
+        ]
+        group = f"{c.case}|{c.checkout}|{c.backend}|{json.dumps(c.params, sort_keys=True)}"
+        if records and group in pl.skipped:
+            records[0]["repeats_skipped"] = pl.skipped[group]
+        PREFETCHED[config_key(c)] = records
+    (Path(out_root) / "_timing.json").write_text(json.dumps(report, indent=1, default=str))
+    return report
+
+
 def run_config(config, out_root, overrides=None):
     """All runs of one configuration with run_suite's repeat policy: up to _n_repeats runs; a repeat runs only when
     suite_policy.more_repeats says so (first run not decisive; stop at bitwise-identical repeats) or the plan says
-    repeat_policy: always."""
+    repeat_policy: always. After prefetch(): the records it produced for this configuration."""
+    if config_key(config) in PREFETCHED:
+        return PREFETCHED[config_key(config)]
     batch = _batch_dir(out_root, config, overrides)
     params = {**config.params, **(overrides or {})}
     timeout_s = config.plan.get("timeout_s", 3600)

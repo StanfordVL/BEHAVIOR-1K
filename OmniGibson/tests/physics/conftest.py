@@ -24,6 +24,7 @@ MARKERS = [
     "physics_cloth: needs the Newton VBD cloth backend (on main since #2400)",
 ]
 _OUT_KEY = pytest.StashKey[Path]()
+_PREFETCH_KEY = pytest.StashKey[dict]()
 
 
 def pytest_addoption(parser):
@@ -60,6 +61,26 @@ def pytest_addoption(parser):
         default="warn",
         help="at session start, compare this copy with physics_suite/ (tools/sync_to_repo.py --check) when that "
         "checkout is next to the repo: warn (default) or fail if the copy is stale",
+    )
+    group.addoption(
+        "--physics-jobs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="run up to N simulator processes at once (default 1). With N > 1 or --physics-batch > 1, every selected "
+        "configuration runs up front through _lib.scheduler (as physics_suite/run_suite.py --jobs / --batch) and the "
+        "tests then check their results; the runs, params, repeats and verdicts are those of the default mode. Each "
+        "process gets 1/N of 90%% of the cores and of the free RAM (minus 20%% of the total); a run starts only while "
+        "the GPU stays under 85%% of its memory (perf_hints.json estimates)",
+    )
+    group.addoption(
+        "--physics-batch",
+        type=int,
+        default=1,
+        metavar="K",
+        help="up to K configurations of one case share one simulator process (default 1: one process per run). "
+        "Saves the simulator start-up per configuration; cases that must run alone (_lib/suite_policy.py "
+        "NO_BATCH_CASES, rendered videos) always do, and a configuration left without a result runs again alone",
     )
     group.addoption(
         "--physics-param",
@@ -179,9 +200,57 @@ def run_case(physics_out):
     return _run
 
 
+def _skipped(item):
+    """The item is skipped by a mark (negative controls / info configs in regression mode, videos, cloth without
+    the VBD backend): its configuration is not prefetched."""
+    for m in item.iter_markers():
+        if m.name == "skip":
+            return True
+        if m.name == "skipif":
+            conds = list(m.args) + ([m.kwargs["condition"]] if "condition" in m.kwargs else [])
+            if any(isinstance(c, bool) and c for c in conds):
+                return True
+    return False
+
+
+@pytest.fixture(scope="session")
+def physics_prefetch(request, physics_out, physics_overrides):
+    """--physics-jobs N / --physics-batch K: run every configuration of the selected, not skipped tests up front
+    through _lib.scheduler (PU.prefetch). Returns its timing report, or None in the default mode."""
+    jobs = request.config.getoption("--physics-jobs", default=1)
+    batch = request.config.getoption("--physics-batch", default=1)
+    if jobs <= 1 and batch <= 1:
+        return None
+    configs, seen = [], set()
+    for item in request.session.items:
+        callspec = getattr(item, "callspec", None)
+        config = callspec.params.get("physics_config") if callspec else None
+        if config is None or _skipped(item) or PU.config_key(config) in seen:
+            continue
+        seen.add(PU.config_key(config))
+        configs.append(config)
+    if not configs:
+        return None
+    capman = request.config.pluginmanager.getplugin("capturemanager")
+    tr = request.config.pluginmanager.getplugin("terminalreporter")
+
+    def log(msg):  # progress on the terminal while pytest captures output (the scheduler serialises the calls)
+        if capman is None or tr is None:
+            return PU._notify(msg)
+        with capman.global_and_fixture_disabled():
+            tr.write_line(f"[physics] {msg}")
+            tr.flush()  # also when the output goes to a file
+
+    log(f"running {len(configs)} configurations up front: --physics-jobs {jobs} --physics-batch {batch}")
+    report = PU.prefetch(configs, physics_out, physics_overrides, jobs=jobs, batch=batch, log=log)
+    request.config.stash[_PREFETCH_KEY] = report
+    return report
+
+
 @pytest.fixture
-def run_config(physics_out, physics_overrides):
-    """run_config(physics_config) -> run records of that configuration (repeat policy of run_suite)."""
+def run_config(physics_out, physics_overrides, physics_prefetch):
+    """run_config(physics_config) -> run records of that configuration (repeat policy of run_suite); with
+    --physics-jobs / --physics-batch, the records the up-front run produced."""
     return lambda config: PU.run_config(config, physics_out, physics_overrides)
 
 
@@ -194,3 +263,10 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     for r in PU.REPORT:
         tr.line(f"{r['test']:{width}s}  expect {r['expect']:4s}  verdicts {','.join(r['verdicts'])}")
     tr.line(f"outputs: {config.stash.get(_OUT_KEY, None)}")
+    rep = config.stash.get(_PREFETCH_KEY, None)
+    if rep:
+        tr.line(
+            f"up-front run (--physics-jobs {rep['jobs']} --physics-batch {rep['batch']}): {rep['n_runs']} runs in "
+            f"{rep['wall_s'] / 60:.1f} min wall time (sum of process times {rep['sum_process_s'] / 60:.1f} min); "
+            f"GPU memory peak {rep['gpu_used_peak_mb']} of {rep['gpu_total_mb']} MB; timing: _timing.json in the outputs"
+        )
