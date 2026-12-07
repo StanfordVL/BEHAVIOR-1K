@@ -1187,6 +1187,8 @@ class RigidContactAPIImpl:
         # Accumulated impulse matrices and transforms from individual physics steps,
         # collected between consecutive update calls.
         self._PENDING_STEPS = 0
+        # Pending steps whose data the physics backend holds as snapshots, not yet in the pending buffers
+        self._SNAPSHOT_STEPS = []
         self._PENDING_IMPULSES = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
@@ -1440,6 +1442,7 @@ class RigidContactAPIImpl:
                 # This TODO can be accomplished after the follow-up PR removes RigidContactAPI use in assisted grasping.
                 n_physics_steps = og.sim.n_physics_timesteps_per_render
                 self._PENDING_STEPS = 0
+                self._SNAPSHOT_STEPS = []
                 self._PENDING_IMPULSES[scene_idx] = th.zeros(
                     n_physics_steps,
                     self._CONTACT_MATRIX[scene_idx].shape[0],
@@ -1481,6 +1484,16 @@ class RigidContactAPIImpl:
         assert self._PENDING_STEPS < og.sim.n_physics_timesteps_per_render, "Pending steps buffer is full"
 
         scene_idx_list = list(self._CONTACT_VIEW.keys())
+        backend = og.sim.physics_backend
+        if scene_idx_list and hasattr(backend, "snapshot_contacts"):
+            # The backend keeps this step's raw contacts and poses; process_snapshots() fills the pending buffers
+            # from them before they are read, for all scenes and steps at once
+            backend.snapshot_contacts(self._PENDING_STEPS, og.sim.n_physics_timesteps_per_render)
+            self._SNAPSHOT_STEPS.append(self._PENDING_STEPS)
+            self._PENDING_STEPS += 1
+            self._N_STEPS_TORCH.fill_(self._PENDING_STEPS)
+            return
+
         dt = og.sim.get_physics_dt()
         for scene_idx in scene_idx_list:
             try:
@@ -1517,6 +1530,33 @@ class RigidContactAPIImpl:
         if scene_idx_list:
             self._PENDING_STEPS += 1
             self._N_STEPS_TORCH.fill_(self._PENDING_STEPS)
+        # Wait for the copies above (snapshots need no wait: they are processed later, after one sync)
+        wp.synchronize_stream(wp.get_stream())
+
+    def process_snapshots(self):
+        """
+        Fills the pending buffers of the physics steps read as backend snapshots (see read_from_physx) with their
+        contact force matrices, net contact forces and body transforms: the same values the per-step reads give, with
+        one GPU sync for all steps. Must run before the pending buffers are read (update()) and before the physics
+        backend's model changes.
+        """
+        slots = self._SNAPSHOT_STEPS
+        if not slots:
+            return
+        self._SNAPSHOT_STEPS = []
+        backend = og.sim.physics_backend
+        backend.read_snapshot_counts()
+        scene_ids = list(self._CONTACT_VIEW.keys())
+        views = [self._CONTACT_VIEW[i] for i in scene_ids]
+        matrices = backend.snapshot_contact_results(slots, views, "matrix")
+        net_forces = backend.snapshot_contact_results(slots, views, "net")
+        idx = slice(slots[0], slots[-1] + 1) if slots == list(range(slots[0], slots[-1] + 1)) else slots
+        for scene_idx, view in zip(scene_ids, views):
+            self._PENDING_IMPULSES[scene_idx][idx] = matrices[id(view)]
+            self._PENDING_NET_FORCES[scene_idx][idx] = net_forces[id(view)]
+            self._PENDING_TRANSFORMS[scene_idx][idx] = backend.snapshot_body_transforms(
+                slots, self._RIGID_BODY_VIEW[scene_idx]
+            )
 
     def update(self):
         """
@@ -1955,6 +1995,8 @@ class RigidContactAPIImpl:
         self._BODY_TRANSFORMS = dict()
         self._BODY_TRANSFORMS_WP = dict()
         self._PENDING_STEPS = 0
+        # Pending steps whose data the physics backend holds as snapshots, not yet in the pending buffers
+        self._SNAPSHOT_STEPS = []
         self._PENDING_IMPULSES = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()

@@ -1378,6 +1378,8 @@ class NewtonBackend(PhysicsBackend):
         self._contact_batch_now = {"matrix": [], "net": []}
         self._contact_batch_prev = {"matrix": [], "net": []}
         self._contact_group_cache = {}
+        # Per-physics-step snapshots of the contact report and body poses (see snapshot_contacts)
+        self._contact_snaps = None
         self._rebuilding = False
         self._path_joint_map = {}
         self._path_cloth_particle_map = {}  # cloth entity prim_path -> (particle_start, particle_end)
@@ -2116,6 +2118,10 @@ class NewtonBackend(PhysicsBackend):
         # every target after a free joint (7 coords, 6 DOFs) by one slot.
         newton.use_coord_layout_targets = False
 
+        # Contact snapshots of this render step index the current model: process them before it changes
+        from omnigibson.utils.usd_utils import RigidContactAPI
+
+        RigidContactAPI.process_snapshots()
         self._flush_model_notifications()
         self._joints_dirty = False
         self._step_graphs = {}
@@ -4335,6 +4341,108 @@ class NewtonBackend(PhysicsBackend):
         if len(shape0) == 0:
             return None
         return body0, body1, force
+
+    # ---- Per-physics-step snapshots for RigidContactAPI ----
+    #
+    # RigidContactAPI needs every physics step's contact force matrices, net contact forces and body transforms, but
+    # only reads them once per render step. Computing them at each physics step waits for the GPU (the contact count
+    # sizes the result) and runs per scene; instead each physics step copies the raw contact report and the body poses
+    # into a snapshot slot on the GPU (no wait), and snapshot_contact_results / snapshot_body_transforms compute every
+    # slot's results at once later, exactly as the per-step getters would have then (same contacts, same lookups, same
+    # summation order per cell).
+
+    def snapshot_contacts(self, slot, n_slots):
+        """Copies this physics step's contact report and body poses into snapshot slot @slot (of @n_slots)."""
+        self._ensure_contacts_fresh()
+        body_q = _wp_to_torch(self._state_0.body_q)
+        contacts = self._contact_report_contacts
+        cap = contacts.rigid_contact_max if contacts is not None else 0
+        snap = self._contact_snaps
+        if (
+            snap is None
+            or snap["n_slots"] != n_slots
+            or snap["body_q"].shape[1:] != body_q.shape
+            or snap["shape0"].shape[1] != cap
+            or snap["generation"] != self._model_generation
+        ):
+            device = body_q.device
+            snap = self._contact_snaps = {
+                "n_slots": n_slots,
+                "generation": self._model_generation,
+                "body_q": th.empty((n_slots, *body_q.shape), dtype=body_q.dtype, device=device),
+                "count": th.zeros(n_slots, dtype=th.int32, device=device),
+                "shape0": th.empty((n_slots, cap), dtype=th.int32, device=device),
+                "shape1": th.empty((n_slots, cap), dtype=th.int32, device=device),
+                "force": th.empty((n_slots, cap, 3), dtype=th.float32, device=device),
+                "counts_host": None,
+            }
+        snap["body_q"][slot].copy_(body_q)
+        if contacts is None:
+            snap["count"][slot] = 0
+            return
+        snap["count"][slot : slot + 1].copy_(_wp_to_torch(contacts.rigid_contact_count).reshape(-1)[:1])
+        snap["shape0"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape0))
+        snap["shape1"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape1))
+        snap["force"][slot].copy_(_wp_to_torch(contacts.force)[:, :3])
+
+    def read_snapshot_counts(self):
+        """Fetches the snapshots' contact counts to the host (the one GPU sync of snapshot processing)."""
+        snap = self._contact_snaps
+        snap["counts_host"] = snap["count"].tolist() if snap is not None else None
+
+    def snapshot_contact_results(self, slots, views, kind):
+        """
+        {id(view): result} for every contact view in @views: its contact force matrix (@kind "matrix", (S, R, C, 3))
+        or net contact forces ("net", (S, R, 3)) at each of the S snapshot @slots (read_snapshot_counts first). Same
+        values as _batched_contact_result at each step: the steps' contacts go through one accumulation with the
+        steps' outputs side by side, and a cell still takes only its own step's contacts, in contact order.
+        """
+        snap = self._contact_snaps
+        S = len(slots)
+        device = self.sim.device
+        out = {}
+        group = []
+        for v in views:
+            R, C = v.sensor_count, v.filter_count
+            if R == 0 or (kind == "matrix" and C == 0):
+                out[id(v)] = th.zeros((S, R, C, 3) if kind == "matrix" else (S, R, 3), device=device)
+            else:
+                group.append(v)
+        if not group:
+            return out
+        layout = self._contact_group_layout(group, kind)
+        rows, offsets_list, total = layout[0], layout[4], layout[5]
+        flat = th.zeros((S * total + 1, 3), device=rows.device, dtype=th.float32)
+        counts = snap["counts_host"] if snap is not None else None
+        segs = [(k, slot, counts[slot]) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0]
+        if segs:
+            shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segs]).long()
+            shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segs]).long()
+            force = th.cat([snap["force"][slot, :n] for _, slot, n in segs])
+            base = th.cat([th.full((n,), k * total, dtype=th.long, device=force.device) for k, _, n in segs]).unsqueeze(
+                0
+            )
+            shape_body = _wp_to_torch(self._model.shape_body)
+            # As _compute_contact_batch, each contact offset by its step's block
+            self._accumulate_contact_cells(
+                flat, layout, kind, shape_body[shape0], shape_body[shape1], force, base=base, spare=S * total
+            )
+        steps = flat[: S * total].view(S, total, 3)
+        for v, start in zip(group, offsets_list):
+            if kind == "matrix":
+                out[id(v)] = steps[:, start : start + v.sensor_count * v.filter_count].view(
+                    S, v.sensor_count, v.filter_count, 3
+                )
+            else:
+                out[id(v)] = steps[:, start : start + v.sensor_count]
+        return out
+
+    def snapshot_body_transforms(self, slots, view):
+        """(S, B, 7) poses of @view's bodies at each of the S snapshot @slots, as view.get_transforms() then."""
+        view._refresh_if_stale()
+        if view.count == 0:
+            return th.zeros((len(slots), 0, 7), device=self.sim.device)
+        return self._contact_snaps["body_q"][slots][:, view._body_indices]
 
     def _body_scale(self, prim_path):
         from pxr import Gf
