@@ -3210,8 +3210,9 @@ class Robot(USDObject, GymObservable):
         arm = self.default_arm if arm == "default" else arm
 
         candidates_set, robot_contact_links = self._find_gripper_contacts(arm=arm)
-        # If we're using assisted grasping, we further filter candidates via ray-casting
-        if self.grasping_mode == "assisted":
+        # If we're using assisted grasping, we further filter candidates via ray-casting (when there are any: an empty
+        # set stays empty, so the raycasts are skipped then)
+        if self.grasping_mode == "assisted" and len(candidates_set) > 0:
             candidates_set_raycast = self._find_gripper_raycast_collisions(arm=arm)
             candidates_set = candidates_set.intersection(candidates_set_raycast)
 
