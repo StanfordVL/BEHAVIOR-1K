@@ -2891,9 +2891,18 @@ class NewtonBackend(PhysicsBackend):
 
     def _make_collision_pipeline(self, newton, rigid_contact_max):
         """Rigid shape contacts for MuJoCo; MPM resolves particle-collider contact itself."""
+        self._prepare_collision_kernels()
         return newton.CollisionPipeline(
             self._model, broad_phase="explicit", rigid_contact_max=rigid_contact_max, soft_contact_max=0
         )
+
+    @staticmethod
+    def _prepare_collision_kernels():
+        """Workarounds that must be in place before Newton builds its collision kernels."""
+        if gm.NEWTON_CONVEX_MANIFOLD_WORKAROUND:
+            from omnigibson.physics_backends import newton_convex_manifold_fix
+
+            newton_convex_manifold_fix.apply()
 
     def _make_mpm_solver(self, model, config, cloth_particles=None):
         """
