@@ -2210,6 +2210,57 @@ def get_local_pose_with_scale(prim_path):
     return th.tensor(_get_local_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
 
 
+class _DeferredHostCache(dict):
+    """
+    Read cache whose entries may still be pending as private CUDA tensors. The numpy compute backend copies every
+    cached tensor to the host (a GPU sync each); pending entries are copied only when one is first read, and then
+    all of them in a single transfer. The values are the same, only copied later (each pending tensor is a private
+    clone, so nothing changes it in between).
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._pending = {}
+
+    def defer(self, key, tensor):
+        dict.pop(self, key, None)
+        self._pending[key] = tensor.clone()
+
+    def take_pending(self, key):
+        """Moves @key's pending tensor out of this cache, or returns None if it is not pending."""
+        return self._pending.pop(key, None)
+
+    def _materialize(self):
+        pending, self._pending = self._pending, {}
+        by_dtype = collections.defaultdict(list)
+        for key, tensor in pending.items():
+            by_dtype[tensor.dtype].append((key, tensor))
+        for items in by_dtype.values():
+            flat = th.cat([tensor.reshape(-1) for _, tensor in items]).cpu().numpy()
+            offset = 0
+            for key, tensor in items:
+                n = tensor.numel()
+                dict.__setitem__(self, key, flat[offset : offset + n].reshape(tuple(tensor.shape)))
+                offset += n
+
+    def __contains__(self, key):
+        return key in self._pending or dict.__contains__(self, key)
+
+    def __getitem__(self, key):
+        if key in self._pending:
+            self._materialize()
+        return dict.__getitem__(self, key)
+
+    def __setitem__(self, key, value):
+        self._pending.pop(key, None)
+        dict.__setitem__(self, key, value)
+
+
+def _defers_host_copies(tensor):
+    """Whether caching @tensor through the compute backend would copy it from the GPU to the host."""
+    return tensor.is_cuda and cb.arr_type is np.ndarray
+
+
 class BatchControlViewAPIImpl:
     """
     A centralized view that allows for reading and writing to an ArticulationView that covers multiple
@@ -2231,7 +2282,7 @@ class BatchControlViewAPIImpl:
 
         # Cache for all of the view functions' return values within the same simulation step.
         # Keyed by function name without get_, the value is the return value of the function.
-        self._read_cache = {}
+        self._read_cache = _DeferredHostCache()
 
         # Cache for all of the view functions' write values within the same simulation step.
         # Keyed by the function name without set_, the value is the set of indices that need to be updated.
@@ -2258,11 +2309,15 @@ class BatchControlViewAPIImpl:
             and "link_transforms" in self._read_cache
             and "dof_positions" in self._read_cache
         ):
-            self._last_state = {
-                "root_transforms": cb.copy(self._read_cache["root_transforms"]),
-                "link_transforms": cb.copy(self._read_cache["link_transforms"]),
-                "dof_positions": cb.copy(self._read_cache["dof_positions"]),
-            }
+            # Entries still pending on the GPU move over as they are (private clones nobody has read); the rest are
+            # copied
+            self._last_state = _DeferredHostCache()
+            for key in ("root_transforms", "link_transforms", "dof_positions"):
+                tensor = self._read_cache.take_pending(key)
+                if tensor is not None:
+                    self._last_state._pending[key] = tensor
+                else:
+                    self._last_state[key] = cb.copy(self._read_cache[key])
         else:
             # We don't have enough info to populate the history, so simply clear it instead
             self._last_state = None
@@ -2271,7 +2326,7 @@ class BatchControlViewAPIImpl:
         self.clear(keep_last_pose=True)
 
     def clear(self, keep_last_pose=False):
-        self._read_cache = {}
+        self._read_cache = _DeferredHostCache()
         self._write_idx_cache = collections.defaultdict(set)
 
         # Clear our last timestep's cached values by default
@@ -2279,11 +2334,19 @@ class BatchControlViewAPIImpl:
             self._last_state = None
 
         # Cache the (now current) transforms so that they're guaranteed to exist throughout the duration of this
-        # timestep, and available for caching during the next timestep's post_physics_step() call
+        # timestep, and available for caching during the next timestep's post_physics_step() call. GPU tensors
+        # bound for the host are snapshotted on the GPU and copied over only when read (see _DeferredHostCache).
         if og.sim.is_playing():
-            self._read_cache["root_transforms"] = cb.from_torch(self._view.get_root_transforms())
-            self._read_cache["link_transforms"] = cb.from_torch(self._view.get_link_transforms())
-            self._read_cache["dof_positions"] = cb.from_torch(self._view.get_dof_positions())
+            for key, getter in (
+                ("root_transforms", self._view.get_root_transforms),
+                ("link_transforms", self._view.get_link_transforms),
+                ("dof_positions", self._view.get_dof_positions),
+            ):
+                tensor = getter()
+                if _defers_host_copies(tensor):
+                    self._read_cache.defer(key, tensor)
+                else:
+                    self._read_cache[key] = cb.from_torch(tensor)
 
     def flush_control(self):
         if "dof_position_targets" in self._write_idx_cache:
