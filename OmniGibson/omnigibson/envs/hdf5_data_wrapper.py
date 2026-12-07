@@ -451,8 +451,10 @@ class HDF5CollectionWrapper(HDF5DataWrapper):
 
         # Disable all render products to save on speed
         # See https://forums.developer.nvidia.com/t/speeding-up-simulation-2023-1-1/300072/6
-        for sensor in VisionSensor.SENSORS.values():
-            sensor.render_product.hydra_texture.set_updates_enabled(False)
+        # (this writes the render products' USD prims, so it goes through editing_usd like any USD edit)
+        with og.sim.editing_usd():
+            for sensor in VisionSensor.SENSORS.values():
+                sensor.render_product.hydra_texture.set_updates_enabled(False)
 
         # Use asynchronous rendering for faster performance
         # We have to do a super hacky workaround to avoid the GUI freezing, which is

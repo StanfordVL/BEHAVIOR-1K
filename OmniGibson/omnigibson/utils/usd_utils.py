@@ -711,7 +711,8 @@ class RigidBodyViewAPI:
             for abs_path in list(cls._RIGID_BODY_VIEW.prim_paths):
                 cls._PATH_TO_IDX[abs_path] = len(cls._PATH_TO_IDX)
                 cls._IDX_TO_PATH.append(abs_path)
-            poses_list.append(cls._RIGID_BODY_VIEW.get_transforms().clone())
+            # (on the GPU pipeline PhysX returns CUDA tensors; the poses here only seed the pinned CPU buffer below)
+            poses_list.append(cls._RIGID_BODY_VIEW.get_transforms().cpu().clone())
 
         # Add physx_untracked kinematic links and remember each registered link object so
         # we can pull its wp.Mesh after _PATH_TO_IDX is finalized below.
@@ -742,7 +743,7 @@ class RigidBodyViewAPI:
                         else:
                             pos, quat_xyzw = link.get_position_orientation()
                             pose = th.cat([pos, quat_xyzw]).unsqueeze(0)
-                        poses_list.append(pose)
+                        poses_list.append(pose.cpu())
 
                     if abs_path in cls._PATH_TO_IDX:
                         link_by_idx[cls._PATH_TO_IDX[abs_path]] = link
