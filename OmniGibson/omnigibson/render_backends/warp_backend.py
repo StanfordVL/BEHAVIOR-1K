@@ -6,6 +6,7 @@ rebuilt. Registered toggle markers also track their authored display colors duri
 
 import math
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numpy as np
@@ -57,6 +58,8 @@ class WarpRenderBackend(NullRenderBackend):
         self._body_q = None
         self._water_surface_revision = None
         self._water_body_q = None
+        self._water_spans = ()
+        self._camera_labels = None
         self._marker_colors = {}
 
     def setup_viewer_camera(self, viewer_width, viewer_height):
@@ -85,12 +88,12 @@ class WarpRenderBackend(NullRenderBackend):
     def _ensure_renderer(self):
         from omnigibson.object_states.toggle import ToggledOn
         from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
-        from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser
         from omnigibson.render_backends.warp_renderer.ray_tracer import WarpRenderer
 
         physics = self.sim.physics_backend
         model = physics._model
-        if model is None or model.body_count == 0:
+        state = physics._state_0
+        if model is None or state is None:
             return False
         if model is not self._model:
             if self._denoiser is not None:
@@ -98,6 +101,7 @@ class WarpRenderBackend(NullRenderBackend):
             self._renderer = self._denoiser = None
             self._selection = None
             self._selection_bounds = None
+            self._camera_labels = None
             labels = [""] * model.body_count
             for path, index in physics._path_body_map.items():
                 labels[index] = path
@@ -106,7 +110,7 @@ class WarpRenderBackend(NullRenderBackend):
             }
             scene = extract_scene(self.sim.stage, labels, marker_paths=marker_paths)
             # Rendering stays on CUDA even if an example runs its physics on the CPU.
-            device = physics._state_0.body_q.device
+            device = model.device
             device = device if device.is_cuda else "cuda:0"
             self._renderer = WarpRenderer(
                 scene,
@@ -122,12 +126,12 @@ class WarpRenderBackend(NullRenderBackend):
                 )
                 for path, index in scene.marker_materials.items()
             }
-            self._denoiser = Denoiser(device=device, quality=m.OIDN_QUALITY)
             self._model = model
             self._water_surface_revision = None
             self._water_body_q = None
+            self._water_spans = ()
             self._history_epoch += 1
-        self._body_q = physics._state_0.body_q.numpy()
+        self._body_q = state.body_q.numpy() if state.body_q is not None else np.empty((0, 7), dtype=np.float32)
         self._renderer.set_body_q(self._body_q)
         self._sync_marker_colors()
         return True
@@ -139,17 +143,23 @@ class WarpRenderBackend(NullRenderBackend):
         if not physics._mpm_in_place and self._renderer.w_mesh is None:
             return
         revision = physics._fluid_surface_revision
+        spans = ()
         if water_mesh is None:
             # Newton also clips the isosurface against moving rigid colliders.
             if revision == self._water_surface_revision and np.array_equal(self._body_q, self._water_body_q):
                 return
-            surfaces = [mesh for mesh in physics.get_fluid_surface_meshes(system="water").values() if mesh is not None]
+            surfaces = {
+                path: mesh
+                for path, mesh in physics.get_fluid_surface_meshes(system="water").items()
+                if mesh is not None
+            }
+            spans = tuple((path, mesh[1].size // 3) for path, mesh in surfaces.items())
             if len(surfaces) == 1:
-                water_mesh = surfaces[0]
+                water_mesh = next(iter(surfaces.values()))
             elif surfaces:
                 points, indices, normals = [], [], []
                 offset = 0
-                for vertices, triangles, vertex_normals in surfaces:
+                for vertices, triangles, vertex_normals in surfaces.values():
                     points.append(vertices.numpy())
                     indices.append(triangles.numpy().ravel() + offset)
                     normals.append(vertex_normals.numpy())
@@ -162,6 +172,7 @@ class WarpRenderBackend(NullRenderBackend):
             self._renderer.set_water(None, None)
         if had_water != (self._renderer.w_mesh is not None):
             self._history_epoch += 1
+        self._water_spans = (spans or ((None, len(self._renderer.geo.w_idx) // 3),)) if self._renderer.w_mesh else ()
         self._water_surface_revision = revision
         self._water_body_q = self._body_q.copy()
 
@@ -201,12 +212,24 @@ class WarpRenderBackend(NullRenderBackend):
         pixels = self._render_pixels(camera, width, height, resource=self._viewer_resource, water_mesh=water_mesh)
         return np.zeros((height, width, 3), dtype=np.uint8) if pixels is None else pixels.numpy()[0]
 
-    def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
-        from omnigibson.render_backends.warp_renderer.oidn_denoising import warp_with_oidn
+    def _prepare_camera_geometry(self, resource, water_mesh=None):
+        observation = getattr(resource, "observation", None)
+        if observation is not None and observation.ready is not None:
+            return observation.ready
+        ready = self._ensure_renderer()
+        if ready:
+            self._sync_water_surface(water_mesh)
+        if observation is not None:
+            observation.ready = ready
+        return ready
 
-        if not self._ensure_renderer():
+    def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
+        from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser, warp_with_oidn
+
+        if not self._prepare_camera_geometry(resource, water_mesh):
             return None
-        self._sync_water_surface(water_mesh)
+        if self._denoiser is None:
+            self._denoiser = Denoiser(device=self._renderer.device, quality=m.OIDN_QUALITY)
         # Match Kit's measured default diffuse ambient in Warp's light units.
         options = {
             "ambient_fill": m.AMBIENT_FILL,
@@ -437,15 +460,42 @@ class WarpRenderBackend(NullRenderBackend):
         viewer.draw(frame, fps, self.sim.physics_backend._model, selection)
 
     def create_camera_resource(self, prim_path, resolution, force_new=False):
-        return SimpleNamespace(prim_path=prim_path, resolution=resolution, history=None)
+        return SimpleNamespace(prim_path=prim_path, resolution=resolution, history=None, observation=None)
 
     def destroy_camera_resource(self, camera_resource):
         camera_resource.history = None
 
     def create_annotator(self, raw_modality_name):
         if raw_modality_name != "rgb":
-            raise NotImplementedError(f"Warp currently supports only RGB camera capture, not {raw_modality_name!r}.")
-        return SimpleNamespace(camera_resource=None)
+            from omnigibson.render_backends.warp_renderer.camera_geometry import MODALITIES
+
+            if raw_modality_name not in MODALITIES:
+                raise NotImplementedError(f"Warp camera capture does not support {raw_modality_name!r}.")
+        return SimpleNamespace(camera_resource=None, modality=raw_modality_name)
+
+    def add_semantic_labels(self, prim, label, instance_name="class"):
+        from omnigibson import lazy
+
+        api = lazy.pxr.UsdSemantics.LabelsAPI.Apply(prim, instance_name)
+        attribute = api.CreateLabelsAttr()
+        labels = attribute.Get() or ()
+        if label not in labels:
+            attribute.Set([*labels, label])
+
+    @contextmanager
+    def camera_observation(self, camera_resource, raw_modalities):
+        from omnigibson.render_backends.warp_renderer.camera_geometry import MODALITIES
+
+        modalities = MODALITIES.intersection(raw_modalities)
+        if not modalities:
+            yield
+            return
+        previous = camera_resource.observation
+        camera_resource.observation = SimpleNamespace(modalities=modalities, ready=None, geometry=None, labels=None)
+        try:
+            yield
+        finally:
+            camera_resource.observation = previous
 
     def attach_modality(self, annotator, camera_resource):
         annotator.camera_resource = camera_resource
@@ -453,34 +503,87 @@ class WarpRenderBackend(NullRenderBackend):
     def detach_modality(self, annotator, camera_resource):
         annotator.camera_resource = None
 
+    def _get_camera_geometry(self, resource, modality, device):
+        from omnigibson import lazy
+        from omnigibson.render_backends.warp_renderer.camera_geometry import (
+            SEGMENTATION,
+            SEMANTIC,
+            CameraLabels,
+            capture_geometry,
+        )
+        from omnigibson.sensors.vision_sensor import VisionSensor
+
+        if resource.observation is None:
+            with self.camera_observation(resource, (modality,)):
+                return self._get_camera_geometry(resource, modality, device)
+
+        observation = resource.observation
+        if observation.geometry is None:
+            stage = self.sim.stage
+            prim = stage.GetPrimAtPath(resource.prim_path)
+            camera = self._camera_parameters(resource.prim_path, *resource.resolution)
+            ready = self._prepare_camera_geometry(resource)
+            labels = None
+            if ready and observation.modalities.intersection(SEGMENTATION):
+                water_paths = tuple(path for path, _ in self._water_spans)
+                key = (VisionSensor._SEMANTIC_LABELS_VERSION, water_paths)
+                if self._camera_labels is None or self._camera_labels[0] != key:
+                    self._camera_labels = (key, CameraLabels(self.sim, self._renderer, water_paths))
+                labels = self._camera_labels[1]
+                labels.update_water(self._water_spans)
+            observation.labels = labels
+            observation.geometry = capture_geometry(
+                self._renderer if ready else None,
+                camera,
+                resource.resolution,
+                observation.modalities,
+                tuple(prim.GetAttribute("clippingRange").Get()),
+                lazy.pxr.UsdGeom.GetStageMetersPerUnit(stage),
+                labels.faces if labels is not None else None,
+            )
+        data = self._read_camera_buffer(observation.geometry[modality], device)
+        if modality in SEGMENTATION:
+            if observation.labels is not None:
+                mapping = observation.labels.info[modality].copy()
+            else:
+                mapping = {"0": {"class": "background"}} if modality == SEMANTIC else {"0": "BACKGROUND"}
+            return {"data": data, "info": {"idToLabels": mapping}}
+        return data
+
     def get_modality_data(self, annotator, device=None):
         resource = annotator.camera_resource
         if resource is None:
             raise RuntimeError("Camera annotator is not attached.")
+        if annotator.modality != "rgb":
+            return self._get_camera_geometry(resource, annotator.modality, device)
         width, height = resource.resolution
         camera = self._camera_parameters(resource.prim_path, width, height)
         if not self.reflection_history:
             resource.history = None
         pixels = self._render_pixels(camera, width, height, rgba=True, resource=resource)
-        if device is None or str(device) == "cpu":
-            if pixels is not None:
-                return pixels.numpy()[0]
-            rgba = np.zeros((height, width, 4), dtype=np.uint8)
-            rgba[..., 3] = 255
-            return rgba
-
-        import warp as wp
-
         if pixels is None:
             rgba = np.zeros((height, width, 4), dtype=np.uint8)
             rgba[..., 3] = 255
+            if device is None or str(device) == "cpu":
+                return rgba
+            import warp as wp
+
             return wp.array(rgba, dtype=wp.uint8, device=device)
+        return self._read_camera_buffer(pixels[0], device)
+
+    @staticmethod
+    def _read_camera_buffer(pixels, device):
+        import warp as wp
+
+        if device is None or str(device) == "cpu":
+            return pixels.numpy()
         # PyTorch may consume the observation on a different CUDA stream.
-        wp.synchronize_stream(pixels.device)
+        if pixels.device.is_cuda:
+            wp.synchronize_stream(pixels.device)
         if pixels.device != wp.get_device(device):
             pixels = pixels.to(device)
             wp.synchronize_stream(device)
-        return pixels[0]
+        return pixels
 
     def close(self):
         self._closed = True
@@ -495,4 +598,6 @@ class WarpRenderBackend(NullRenderBackend):
         self._selection = self._selected_path = None
         self._selection_bounds = None
         self._water_body_q = self._water_surface_revision = None
+        self._water_spans = ()
+        self._camera_labels = None
         self._marker_colors.clear()

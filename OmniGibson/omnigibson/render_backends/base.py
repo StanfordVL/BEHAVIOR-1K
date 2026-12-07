@@ -207,6 +207,10 @@ class RenderBackend(ABC):
 
     # ---- Camera capture pipeline ----
 
+    def camera_observation(self, camera_resource, raw_modalities):
+        """Scope work shared by the annotators of one camera observation."""
+        return contextlib.nullcontext()
+
     @abstractmethod
     def create_camera_resource(self, prim_path, resolution, force_new=False):
         """
