@@ -748,6 +748,7 @@ class _NewtonBatchArticulationView:
             self._body_idx_per_robot.append([idx for _, idx in items])
         self._body_idx_matrix = None
         self._dof_idx_cache = {}
+        self._rows_tensor_cache = {}
 
     @property
     def prim_paths(self):
@@ -880,14 +881,27 @@ class _NewtonBatchArticulationView:
 
     def _scatter_dof(self, target, data, indices):
         """target[robot's dofs] = data[row] for each row in @indices, as one scatter when the dof counts match."""
-        rows = indices.tolist() if hasattr(indices, "tolist") else list(indices)
+        # Index arrays from BatchControlViewAPI carry their rows as a list (reading a device array back waits for the GPU)
+        rows = getattr(indices, "_host_rows", None)
+        if rows is None:
+            rows = indices.tolist() if hasattr(indices, "tolist") else list(indices)
         mat = self._dof_index_matrix("_global_qd_idx")
         if mat is None or not rows or data.dim() != 2 or data.shape[1] != mat.shape[1]:
             for row in rows:
                 target[self._handles[row]._global_qd_idx] = data[row]
             return
-        rows_t = th.as_tensor(rows, dtype=th.long)
-        target[mat[rows_t.to(mat.device)]] = data[rows_t.to(data.device)]
+        target[mat[self._rows_tensor(rows, mat.device)]] = data[self._rows_tensor(rows, data.device)]
+
+    def _rows_tensor(self, rows, device):
+        """@rows (list of int) as a long tensor on @device, cached (copying it to the device waits for the GPU)."""
+        key = (tuple(rows), str(device))
+        rows_t = self._rows_tensor_cache.get(key)
+        if rows_t is None:
+            if len(self._rows_tensor_cache) > 64:
+                self._rows_tensor_cache.clear()
+            rows_t = th.as_tensor(rows, dtype=th.long).to(device)
+            self._rows_tensor_cache[key] = rows_t
+        return rows_t
 
     def set_dof_position_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_q)

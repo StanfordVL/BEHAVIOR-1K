@@ -2330,6 +2330,12 @@ class BatchControlViewAPIImpl:
         # Keyed by the function name without set_, the value is the set of indices that need to be updated.
         self._write_idx_cache = collections.defaultdict(set)
 
+        # Per written attribute: (sorted written rows, their compute-backend index array), reused while the rows stay the
+        # same (see _written_rows)
+        self._written_rows_cache = dict()
+        # Index arrays of written view rows, keyed by the rows (see _row_index)
+        self._row_index_cache = dict()
+
         # Mapping from prim path to index in the view.
         self._idx = {}
 
@@ -2390,23 +2396,43 @@ class BatchControlViewAPIImpl:
                 else:
                     self._read_cache[key] = cb.from_torch(tensor)
 
+    def _written_rows(self, key):
+        """
+        Args:
+            key (str): written attribute, e.g. "dof_position_targets"
+
+        Returns:
+            cb.arr_type: sorted rows written for @key this step, as a compute-backend int array. Reused while the rows
+                stay the same: creating it copies it to the device, which waits for the GPU. A torch array also carries
+                the rows as a list (_host_rows) for backends that need them on the host.
+        """
+        rows = tuple(sorted(self._write_idx_cache[key]))
+        cached = self._written_rows_cache.get(key)
+        if cached is None or cached[0] != rows:
+            arr = cb.int_array(list(rows))
+            if isinstance(arr, th.Tensor):
+                arr._host_rows = list(rows)
+            cached = (rows, arr)
+            self._written_rows_cache[key] = cached
+        return cached[1]
+
     def flush_control(self):
         if "dof_position_targets" in self._write_idx_cache:
-            pos_indices = cb.int_array(sorted(self._write_idx_cache["dof_position_targets"]))
+            pos_indices = self._written_rows("dof_position_targets")
             pos_targets = self._read_cache["dof_position_targets"]
             og.sim.physics_backend.set_dof_position_targets(
                 self._view, cb.to_torch(pos_targets), cb.to_torch(pos_indices)
             )
 
         if "dof_velocity_targets" in self._write_idx_cache:
-            vel_indices = cb.int_array(sorted(self._write_idx_cache["dof_velocity_targets"]))
+            vel_indices = self._written_rows("dof_velocity_targets")
             vel_targets = self._read_cache["dof_velocity_targets"]
             og.sim.physics_backend.set_dof_velocity_targets(
                 self._view, cb.to_torch(vel_targets), cb.to_torch(vel_indices)
             )
 
         if "dof_actuation_forces" in self._write_idx_cache:
-            eff_indices = cb.int_array(sorted(self._write_idx_cache["dof_actuation_forces"]))
+            eff_indices = self._written_rows("dof_actuation_forces")
             eff_targets = self._read_cache["dof_actuation_forces"]
             og.sim.physics_backend.set_dof_actuation_forces(
                 self._view, cb.to_torch(eff_targets), cb.to_torch(eff_indices)
@@ -2499,6 +2525,24 @@ class BatchControlViewAPIImpl:
         """Return view row index for each prim_path (in input order)."""
         return [self._idx[p] for p in prim_paths]
 
+    def _row_index(self, rows):
+        """
+        Args:
+            rows (list of int): view rows
+
+        Returns:
+            cb.arr_type: @rows as a (len(rows), 1) compute-backend int array, cached (creating it copies it to the
+                device, which waits for the GPU)
+        """
+        key = tuple(rows)
+        row_idx = self._row_index_cache.get(key)
+        if row_idx is None:
+            if len(self._row_index_cache) > 64:
+                self._row_index_cache.clear()
+            row_idx = cb.int_array(list(key)).reshape(-1, 1)
+            self._row_index_cache[key] = row_idx
+        return row_idx
+
     def set_all_joint_position_targets(self, enabled_rows, controls, dof_idx):
         """
         Args:
@@ -2509,7 +2553,7 @@ class BatchControlViewAPIImpl:
         if "dof_position_targets" not in self._read_cache:
             self._read_cache["dof_position_targets"] = cb.from_torch(self._view.get_dof_position_targets())
         targets = self._read_cache["dof_position_targets"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = controls
         self._write_idx_cache["dof_position_targets"].update(enabled_rows)
 
@@ -2517,7 +2561,7 @@ class BatchControlViewAPIImpl:
         if "dof_velocity_targets" not in self._read_cache:
             self._read_cache["dof_velocity_targets"] = cb.from_torch(self._view.get_dof_velocity_targets())
         targets = self._read_cache["dof_velocity_targets"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = velocities
         self._write_idx_cache["dof_velocity_targets"].update(enabled_rows)
 
@@ -2525,7 +2569,7 @@ class BatchControlViewAPIImpl:
         if "dof_actuation_forces" not in self._read_cache:
             self._read_cache["dof_actuation_forces"] = cb.from_torch(self._view.get_dof_actuation_forces())
         targets = self._read_cache["dof_actuation_forces"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = efforts
         self._write_idx_cache["dof_actuation_forces"].update(enabled_rows)
 

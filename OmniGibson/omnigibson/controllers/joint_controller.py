@@ -312,7 +312,7 @@ class JointController(LocomotionController, ManipulationController, GripperContr
 
         # Convert control into efforts
         if self._use_impedances:
-            rows = self.view_row_indices
+            rows = self._view_rows()
             # Joint indices are defined over actuated joints; generalized dynamics tensors may include extra base DoFs.
             all_joint_positions = ControllableObjectViewAPI.get_all_joint_positions(self.routing_path)[rows, :]
 
