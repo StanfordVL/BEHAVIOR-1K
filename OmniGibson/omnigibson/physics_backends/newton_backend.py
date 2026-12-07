@@ -2986,13 +2986,40 @@ class NewtonBackend(PhysicsBackend):
             use_mujoco_contacts=False,
             njmax=32_768,
             nconmax=self._RIGID_CONTACT_MAX,
+            **self._deterministic_kwargs(),
         )
+
+    @staticmethod
+    def _deterministic_kwargs():
+        """SolverMuJoCo kwargs for gm.NEWTON_DETERMINISTIC (applies the exact-sum patches first; they refuse to patch
+        any Warp / Newton / MuJoCo Warp version they were not checked against)."""
+        if not gm.NEWTON_DETERMINISTIC:
+            return {}
+        import warp as wp
+
+        from omnigibson.physics_backends import newton_det
+
+        newton_det.apply()
+        return dict(deterministic=wp.DeterministicMode.RUN_TO_RUN)
+
+    @staticmethod
+    def _collision_deterministic_kwargs():
+        """CollisionPipeline kwargs for gm.NEWTON_DETERMINISTIC (Newton's deterministic contact order)."""
+        if not gm.NEWTON_DETERMINISTIC:
+            return {}
+        import warp as wp
+
+        return dict(deterministic=wp.DeterministicMode.RUN_TO_RUN)
 
     def _make_collision_pipeline(self, newton, rigid_contact_max):
         """Rigid shape contacts for MuJoCo; MPM resolves particle-collider contact itself."""
         self._prepare_collision_kernels()
         return newton.CollisionPipeline(
-            self._model, broad_phase="explicit", rigid_contact_max=rigid_contact_max, soft_contact_max=0
+            self._model,
+            broad_phase="explicit",
+            rigid_contact_max=rigid_contact_max,
+            soft_contact_max=0,
+            **self._collision_deterministic_kwargs(),
         )
 
     @staticmethod
