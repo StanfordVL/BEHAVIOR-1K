@@ -197,6 +197,11 @@ del _convex_fix
 # Whether the Newton backend replays its physics substep from a captured CUDA graph (GPU only)
 gm.USE_NEWTON_STEP_GRAPH = os.getenv("OMNIGIBSON_NEWTON_STEP_GRAPH", "True").lower() in ("true", "1", "t")
 
+# Whether the Newton backend runs run-to-run deterministic (same inputs -> bitwise same trajectory): MuJoCo Warp's and
+# Newton's deterministic modes, with their hot float atomics replaced by exact sums (physics_backends/newton_det).
+# Rigid bodies and articulations only (particle systems are not covered); costs ~10-15% per env.step.
+gm.NEWTON_DETERMINISTIC = os.getenv("OMNIGIBSON_NEWTON_DETERMINISTIC", "False").lower() in ("true", "1", "t")
+
 # Whether to use omni's GPU dynamics
 # This is necessary for certain features; e.g. particles (fluids / cloth)
 gm.USE_GPU_DYNAMICS = False
