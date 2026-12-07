@@ -1108,7 +1108,7 @@ class _NewtonRigidBodyBatchView:
         self._refresh_if_stale()
         if self.count == 0:
             return th.zeros((0, 7), device=self._backend.sim.device)
-        return _wp_to_torch(self._backend._state_0.body_q)[self._body_indices].clone()
+        return _wp_to_torch(self._backend._state_0.body_q)[self._body_indices]  # an index tensor: already a copy
 
     def set_transforms(self, data, indices=None):
         if self.count == 0:
@@ -1133,7 +1133,7 @@ class _NewtonRigidBodyBatchView:
     def get_velocities(self):
         if self.count == 0:
             return th.zeros((0, 6), device=self._backend.sim.device)
-        return _wp_to_torch(self._backend._state_0.body_qd)[self._body_indices].clone()
+        return _wp_to_torch(self._backend._state_0.body_qd)[self._body_indices]  # an index tensor: already a copy
 
     def set_velocities(self, data, indices=None):
         if self.count == 0:
@@ -1413,6 +1413,8 @@ class NewtonBackend(PhysicsBackend):
         self._step_graph_substeps = 0
         self._step_graph_disabled = False
         self._rigid_collide_graph_disabled = False
+        # A JOINT_DOF_PROPERTIES notification owed to the solver (see _notify_dof_properties_changed)
+        self._dof_notify_pending = False
         self._breakable_joints = {}
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
@@ -1716,6 +1718,7 @@ class NewtonBackend(PhysicsBackend):
         if self._pre_step_cb is not None:
             self._pre_step_cb()
 
+        self._flush_model_notifications()
         if self._solver is not None:
             if self._mpm_in_place:
                 self._keep_fluid_grid_around_particles()
@@ -2050,6 +2053,7 @@ class NewtonBackend(PhysicsBackend):
         joint_X_p[list(joint_idx), :3] = pos + v + 2.0 * (w * uv + th.linalg.cross(u, uv))
         joint_X_p[list(joint_idx), 3:] = T.quat_multiply(quat.T, joint_X_c[:, 3:].T).T
         _wp_to_torch(self._state_0.body_q)[body_idx] = th.cat([pos, quat], dim=1)
+        self._flush_model_notifications()
         self._solver.notify_model_changed(newton.ModelFlags.JOINT_PROPERTIES)
         self._bvh_dirty = True
 
@@ -2099,6 +2103,7 @@ class NewtonBackend(PhysicsBackend):
                 moved_fixed_root = True
 
         if moved_fixed_root and self._solver is not None:
+            self._flush_model_notifications()
             self._solver.notify_model_changed(newton.ModelFlags.JOINT_PROPERTIES)
         self._step_graphs = {}
         self._sync_fk()
@@ -2111,6 +2116,7 @@ class NewtonBackend(PhysicsBackend):
         # every target after a free joint (7 coords, 6 DOFs) by one slot.
         newton.use_coord_layout_targets = False
 
+        self._flush_model_notifications()
         self._joints_dirty = False
         self._step_graphs = {}
         self._step_graph_substeps = 0
@@ -3715,6 +3721,7 @@ class NewtonBackend(PhysicsBackend):
         """Lets @mpm pick up changed particle flags; with @grid_changed, also reallocates its grid."""
         import newton
 
+        self._flush_model_notifications()
         mpm.notify_model_changed(newton.ModelFlags.MODEL_PROPERTIES)
         if grid_changed:
             # A "fixed" grid is allocated once around the active particles, so new particles may fall outside it
@@ -3938,6 +3945,7 @@ class NewtonBackend(PhysicsBackend):
         self._notify_inertial_properties_changed()
 
     def _notify_inertial_properties_changed(self):
+        self._flush_model_notifications()
         if self._solver is not None:
             import newton
 
@@ -3970,6 +3978,20 @@ class NewtonBackend(PhysicsBackend):
         _assign(model.joint_effort_limit, idx, th.where(is_robot, limit, current))
 
     def _notify_dof_properties_changed(self):
+        # Owed, not sent: setting gains / limits / friction joint by joint (as robots and controllers do on load) sent
+        # one notification each, and each recomputes the solver's constants for the whole model (~0.3 s in a house
+        # scene). A notification only reads the model as it is when sent, so the last of a run of them gives the
+        # result of all; _flush_model_notifications sends the owed one before anything uses the solver (a step, a read
+        # of its data, another notification, a rebuild).
+        if self._solver is not None:
+            self._dof_notify_pending = True
+            self._step_graphs = {}
+
+    def _flush_model_notifications(self):
+        """Sends the solver the JOINT_DOF_PROPERTIES notification owed since the last one, if any."""
+        if not self._dof_notify_pending:
+            return
+        self._dof_notify_pending = False
         if self._solver is not None:
             import newton
 
@@ -4160,6 +4182,7 @@ class NewtonBackend(PhysicsBackend):
         """The live SolverMuJoCo instance backing this model's rigid dynamics, or None if there's no
         rigid content at all (fluid-only scenes).
         """
+        self._flush_model_notifications()
         if self._solver is None:
             return None
         import newton
