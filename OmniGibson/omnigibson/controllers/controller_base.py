@@ -1,3 +1,4 @@
+import itertools
 import math
 from collections.abc import Iterable
 from enum import IntEnum
@@ -24,6 +25,10 @@ REGISTERED_CONTROLLERS = dict()
 REGISTERED_LOCOMOTION_CONTROLLERS = dict()
 REGISTERED_MANIPULATION_CONTROLLERS = dict()
 REGISTERED_GRIPPER_CONTROLLERS = dict()
+
+
+# Control tokens (see BaseController.control_token), unique across all controllers of the process
+_CONTROL_TOKENS = itertools.count(1)
 
 
 def register_locomotion_controller(cls):
@@ -176,6 +181,11 @@ class BaseController(Serializable, Registerable, Recreatable):
         self._active_idx_cache = None
         self._rows_cache = None
         self._no_limit_cols = None
+        # Host bookkeeping for control_token(): per member, a version bumped whenever its goal changes, the token of its
+        # last written control and the goal version that control was computed from
+        self._goal_version = []
+        self._control_token = []
+        self._control_goal_version = []
 
         # Cached control limits for this controller's dof_idx — used by clip_control every step
         self._clip_lo = cb.array(self._control_limits[self.control_type][0][self.dof_idx])
@@ -272,6 +282,8 @@ class BaseController(Serializable, Registerable, Recreatable):
             self._unregistered_host[controller_idx] = False
             for key, shape in self._goal_shapes.items():
                 self._goals[key][controller_idx] = cb.zeros(shape)
+            self._goal_changed(controller_idx)
+            self._new_control_token(controller_idx)
         else:
             # No tombstone available — append a new slot
             controller_idx = len(self._articulation_root_paths)
@@ -283,6 +295,10 @@ class BaseController(Serializable, Registerable, Recreatable):
             self._goal_set_host.append(False)
             self._control_enabled_host.append(bool(control_enabled))
             self._unregistered_host.append(False)
+            self._goal_version.append(0)
+            self._control_token.append(None)
+            self._control_goal_version.append(None)
+            self._new_control_token(controller_idx)
             for key, shape in self._goal_shapes.items():
                 new_row = cb.zeros((1, *shape))
                 if key in self._goals:
@@ -411,6 +427,37 @@ class BaseController(Serializable, Registerable, Recreatable):
 
         self._goal_set[controller_idx] = True
         self._goal_set_host[controller_idx] = True
+        self._goal_changed(controller_idx)
+
+    def _goal_changed(self, controller_idx):
+        """Records that the goal of the member at @controller_idx changed (see control_token)."""
+        self._goal_version[controller_idx] += 1
+
+    def _new_control_token(self, controller_idx):
+        """Gives the member at @controller_idx's control a new token: its value may differ from before."""
+        self._control_token[controller_idx] = next(_CONTROL_TOKENS)
+        self._control_goal_version[controller_idx] = None
+
+    @property
+    def control_depends_on_state(self):
+        """
+        Returns:
+            bool: whether compute_control's output depends on more than the goal (e.g. on the joint states, or on
+                earlier steps through a filter). If not, a member's control is the same as long as its goal is.
+        """
+        return True
+
+    def control_token(self, controller_idx):
+        """
+        Args:
+            controller_idx (int): index of the controller in this controller group
+
+        Returns:
+            None or int: None if the control depends on the state; otherwise a token that stays the same exactly as
+                long as the member's last deployed control (get_control) does, so a value derived from it can be reused
+                without reading the control back from the device
+        """
+        return None if self.control_depends_on_state else self._control_token[controller_idx]
 
     def _update_goal(self, controller_idx, command):
         """
@@ -514,6 +561,7 @@ class BaseController(Serializable, Registerable, Recreatable):
                     self._goals[k][i] = cb.copy(v)
                 self._goal_set[i] = True
                 self._goal_set_host[i] = True
+                self._goal_changed(i)
 
         # Compute batched control: (N, control_dim)
         control_output = self.compute_control(self._goals)
@@ -527,6 +575,12 @@ class BaseController(Serializable, Registerable, Recreatable):
         # without reading the mask back from the device)
         active_idx = self._active_indices(active)
         self._controls[active_idx] = control_output[active_idx]
+        # A control computed from the goal alone is the same as long as the goal is: keep its token then
+        for i in active:
+            if self.control_depends_on_state or self._control_goal_version[i] != self._goal_version[i]:
+                self._new_control_token(i)
+                if not self.control_depends_on_state:
+                    self._control_goal_version[i] = self._goal_version[i]
 
         # Write batched control signals to Isaac (view layer converts to sim torch tensors on flush). The view rows of
         # the active members are passed as a list (the view caches their index array).
@@ -563,6 +617,8 @@ class BaseController(Serializable, Registerable, Recreatable):
         self._controls[controller_idx] = cb.zeros(self.control_dim)
         for k in self._goals:
             self._goals[k][controller_idx] = cb.zeros(self._goal_shapes[k])
+        self._goal_changed(controller_idx)
+        self._new_control_token(controller_idx)
 
     def unregister_member(self, controller_idx):
         """Mark member at controller_idx as a tombstone (can be reused by new member)."""
@@ -604,6 +660,7 @@ class BaseController(Serializable, Registerable, Recreatable):
             no_op_goal = self.compute_no_op_goal(controller_idx)
             for k, v in no_op_goal.items():
                 self._goals[k][controller_idx] = cb.copy(v)
+            self._goal_changed(controller_idx)
         command = self._compute_no_op_command(controller_idx)
         return self._reverse_preprocess_command(cb.as_float32(command))
 
@@ -651,6 +708,8 @@ class BaseController(Serializable, Registerable, Recreatable):
         for name, val in state["goals"].items():
             if name in self._goals:
                 self._goals[name][controller_idx] = cb.from_torch(val)
+        self._goal_changed(controller_idx)
+        self._new_control_token(controller_idx)
 
     def load_state(self, controller_idx: int, state, serialized: bool = False):
         """

@@ -334,6 +334,10 @@ class Robot(USDObject, GymObservable):
         self._controllers = None
         self.dof_names_ordered = None
         self._control_enabled = True
+        # {arm: ((group key, controller idx, control token), applying_grasp)}: whether the gripper's last control
+        # applies a grasp, reused while the gripper controller's control token is unchanged (see
+        # _handle_assisted_grasping)
+        self._ag_applying_grasp = dict()
 
         relative_prim_path = f"/controllable__{self.robot_type.lower()}__{name}"
 
@@ -869,6 +873,42 @@ class Robot(USDObject, GymObservable):
             if self.grasping_mode != "physical" and not self._disable_grasp_handling:
                 self._handle_assisted_grasping()
 
+    def _compute_applying_grasp(self, group_key, controller_idx):
+        """
+        Args:
+            group_key (str): gripper controller group
+            controller_idx (int): this robot's member index in the group
+
+        Returns:
+            bool: whether the gripper's last control applies a grasp (moves the fingers away from their open limit)
+        """
+        controlled_joints = ControllerView.get_dof_idx(group_key)
+        control = ControllerView.get_control(group_key, controller_idx)
+        if control is None:
+            return False
+        # gm.USE_NUMPY_CONTROLLER_BACKEND (set by e.g. JoyLo's teleop config) makes
+        # ControllerView.get_control() always return a plain numpy array, regardless of what
+        # device physics runs on (see backend_utils.py's _ComputeNumpyBackend.from_torch,
+        # which unconditionally does `.cpu().numpy()`). Comparing that directly against a
+        # joint_lower_limits/joint_upper_limits tensor living on a non-CPU og.sim.device
+        # (e.g. Newton on CUDA) crashes with a device-mismatch error -- torch auto-converts
+        # the numpy array to a CPU tensor for the comparison, which then can't mix with a CUDA
+        # tensor. A no-op when control is already a th.Tensor on the right device.
+        control = th.as_tensor(control, device=self.joint_upper_limits.device)
+        if self._grasping_direction == "lower":
+            applying_grasp = (
+                th.any(control < self.joint_upper_limits[controlled_joints])
+                if ControllerView.get_control_type(group_key) == ControlType.POSITION
+                else th.any(control < 0)
+            )
+        else:
+            applying_grasp = (
+                th.any(control > self.joint_lower_limits[controlled_joints])
+                if ControllerView.get_control_type(group_key) == ControlType.POSITION
+                else th.any(control > 0)
+            )
+        return bool(applying_grasp)
+
     def _handle_assisted_grasping(self):
         """
         Handles assisted grasping by creating or removing constraints.
@@ -880,32 +920,16 @@ class Robot(USDObject, GymObservable):
             # stays the same across different controllers and control modes (absolute / delta). This way,
             # a zero action will actually keep the AG setting where it already is.
             group_key, controller_idx = self._controllers[f"gripper_{arm}"]
-            controlled_joints = ControllerView.get_dof_idx(group_key)
-            control = ControllerView.get_control(group_key, controller_idx)
-            if control is None:
-                applying_grasp = False
+            # The result only changes with the control: while the controller's control token is the same, reuse it
+            # (computing it reads the control back from the device, which waits for the GPU)
+            token = ControllerView.get_control_token(group_key, controller_idx)
+            cached = self._ag_applying_grasp.get(arm)
+            key = (group_key, controller_idx, token)
+            if token is not None and cached is not None and cached[0] == key:
+                applying_grasp = cached[1]
             else:
-                # gm.USE_NUMPY_CONTROLLER_BACKEND (set by e.g. JoyLo's teleop config) makes
-                # ControllerView.get_control() always return a plain numpy array, regardless of what
-                # device physics runs on (see backend_utils.py's _ComputeNumpyBackend.from_torch,
-                # which unconditionally does `.cpu().numpy()`). Comparing that directly against a
-                # joint_lower_limits/joint_upper_limits tensor living on a non-CPU og.sim.device
-                # (e.g. Newton on CUDA) crashes with a device-mismatch error -- torch auto-converts
-                # the numpy array to a CPU tensor for the comparison, which then can't mix with a CUDA
-                # tensor. A no-op when control is already a th.Tensor on the right device.
-                control = th.as_tensor(control, device=self.joint_upper_limits.device)
-                if self._grasping_direction == "lower":
-                    applying_grasp = (
-                        th.any(control < self.joint_upper_limits[controlled_joints])
-                        if ControllerView.get_control_type(group_key) == ControlType.POSITION
-                        else th.any(control < 0)
-                    )
-                else:
-                    applying_grasp = (
-                        th.any(control > self.joint_lower_limits[controlled_joints])
-                        if ControllerView.get_control_type(group_key) == ControlType.POSITION
-                        else th.any(control > 0)
-                    )
+                applying_grasp = self._compute_applying_grasp(group_key, controller_idx)
+                self._ag_applying_grasp[arm] = (key, applying_grasp)
             # Execute gradual release of object
             if self._ag_obj_in_hand[arm]:
                 if self._ag_release_counter[arm] is not None:

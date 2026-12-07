@@ -290,6 +290,11 @@ class JointController(LocomotionController, ManipulationController, GripperContr
 
         return dict(target=target)
 
+    @property
+    def control_depends_on_state(self):
+        # Without impedances and the smoothing filter, the control is the goal's target
+        return self._use_impedances or self._control_filter is not None
+
     def compute_control(self, goals):
         """
         Converts the (already preprocessed) batched goals into deployable (non-clipped!) joint control signals

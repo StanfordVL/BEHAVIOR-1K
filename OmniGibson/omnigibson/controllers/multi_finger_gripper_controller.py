@@ -204,6 +204,11 @@ class MultiFingerGripperController(GripperController):
         # Directly store command as the goal (compute-backend array)
         return dict(target=command)
 
+    @property
+    def control_depends_on_state(self):
+        # Velocity / effort controls are zeroed near the joint limits; position controls come from the goal alone
+        return self._motor_type != "position"
+
     def compute_control(self, goals):
         """
         Converts the (already preprocessed) batched goals into deployable (non-clipped!) gripper
