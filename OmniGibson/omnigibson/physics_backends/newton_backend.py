@@ -744,6 +744,8 @@ class _NewtonBatchArticulationView:
             )
             self._link_paths_per_robot.append([p for p, _ in items])
             self._body_idx_per_robot.append([idx for _, idx in items])
+        self._body_idx_matrix = None
+        self._dof_idx_cache = {}
 
     @property
     def prim_paths(self):
@@ -759,43 +761,103 @@ class _NewtonBatchArticulationView:
         padded = [t if t.numel() == max_dof else th.cat([t, t.new_zeros(max_dof - t.numel())]) for t in per_handle]
         return th.stack(padded, dim=0)
 
+    def _dof_index_matrix(self, attr):
+        """
+        (n_robots, n_dof) index of every handle's @attr ("_global_q_idx" / "_global_qd_idx"), for one gather instead
+        of one indexing op per robot; None when the robots' dof counts differ. Rebuilt whenever a handle's index
+        tensor is replaced (handles re-resolve their indices on a model rebuild).
+        """
+        idxs = [getattr(h, attr) for h in self._handles]
+        cached = self._dof_idx_cache.get(attr)
+        if cached is not None and len(cached[0]) == len(idxs) and all(a is b for a, b in zip(cached[0], idxs)):
+            return cached[1]
+        if not idxs or any(i is None for i in idxs) or len({int(i.numel()) for i in idxs}) != 1:
+            mat = None
+        else:
+            mat = th.stack(idxs, dim=0)
+        self._dof_idx_cache[attr] = (idxs, mat)
+        return mat
+
+    def _padded_dof_index_matrix(self, attr):
+        """
+        (n_robots, max_dof) index of every handle's @attr padded with 0, and the (n_robots, max_dof) mask of the real
+        entries (None when every robot has max_dof dofs); None if a handle has no index. Cached like
+        _dof_index_matrix.
+        """
+        idxs = [getattr(h, attr) for h in self._handles]
+        key = ("padded", attr)
+        cached = self._dof_idx_cache.get(key)
+        if cached is not None and len(cached[0]) == len(idxs) and all(a is b for a, b in zip(cached[0], idxs)):
+            return cached[1]
+        if not idxs or any(i is None for i in idxs):
+            result = None
+        else:
+            counts = [int(i.numel()) for i in idxs]
+            max_dof = max(counts)
+            if len(set(counts)) == 1:
+                result = (th.stack(idxs, dim=0), None)
+            else:
+                device = idxs[0].device
+                mat = th.zeros((len(idxs), max_dof), dtype=th.long, device=device)
+                mask = th.zeros((len(idxs), max_dof), dtype=th.bool, device=device)
+                for row, (i, n) in enumerate(zip(idxs, counts)):
+                    mat[row, :n] = i
+                    mask[row, :n] = True
+                result = (mat, mask)
+        self._dof_idx_cache[key] = (idxs, result)
+        return result
+
+    def _gather_dof(self, source, attr, getter):
+        """Same as _stack_dof(@getter) (zero-padded to the largest dof count), as one gather from @source."""
+        padded = self._padded_dof_index_matrix(attr)
+        if padded is None:
+            return self._stack_dof(getter)
+        mat, mask = padded
+        values = _wp_to_torch(source)[mat]
+        return (
+            values if mask is None else th.where(mask, values, th.zeros((), dtype=values.dtype, device=values.device))
+        )
+
     def get_dof_positions(self):
-        return self._stack_dof(lambda h: h.get_joint_positions())
+        return self._gather_dof(self._backend._state_0.joint_q, "_global_q_idx", lambda h: h.get_joint_positions())
 
     def get_dof_velocities(self):
-        return self._stack_dof(lambda h: h.get_joint_velocities())
+        return self._gather_dof(self._backend._state_0.joint_qd, "_global_qd_idx", lambda h: h.get_joint_velocities())
 
     def get_dof_position_targets(self):
-        return self._stack_dof(lambda h: h.get_joint_position_targets())
+        return self._gather_dof(
+            self._backend._control.joint_target_q, "_global_qd_idx", lambda h: h.get_joint_position_targets()
+        )
 
     def get_dof_velocity_targets(self):
-        return self._stack_dof(lambda h: h.get_joint_velocity_targets())
+        return self._gather_dof(
+            self._backend._control.joint_target_qd, "_global_qd_idx", lambda h: h.get_joint_velocity_targets()
+        )
 
     def get_dof_actuation_forces(self):
         return self._stack_dof(lambda h: h.get_measured_joint_efforts())
 
+    def _body_index_matrix(self, device):
+        """(n_robots, n_links) body indices on @device (one gather for all robots and links), cached."""
+        if self._body_idx_matrix is None or self._body_idx_matrix.device != device:
+            self._body_idx_matrix = th.tensor(self._body_idx_per_robot, dtype=th.long, device=device)
+        return self._body_idx_matrix
+
     def get_root_transforms(self):
         body_q = _wp_to_torch(self._backend._state_0.body_q)
-        transforms = []
-        for idxs in self._body_idx_per_robot:
-            root_idx = idxs[0]
-            transforms.append(body_q[root_idx, :7].clone())
-        return th.stack(transforms, dim=0)
+        return body_q[self._body_index_matrix(body_q.device)[:, 0], :7]
 
     def get_root_velocities(self):
         body_qd = _wp_to_torch(self._backend._state_0.body_qd)
-        return th.stack([body_qd[idxs[0]] for idxs in self._body_idx_per_robot], dim=0)
+        return body_qd[self._body_index_matrix(body_qd.device)[:, 0]]
 
     def get_link_transforms(self):
         body_q = _wp_to_torch(self._backend._state_0.body_q)
-        result = []
-        for idxs in self._body_idx_per_robot:
-            result.append(th.stack([body_q[idx, :7] for idx in idxs], dim=0))
-        return th.stack(result, dim=0)
+        return body_q[self._body_index_matrix(body_q.device), :7]
 
     def get_link_velocities(self):
         body_qd = _wp_to_torch(self._backend._state_0.body_qd)
-        return th.stack([th.stack([body_qd[idx] for idx in idxs], dim=0) for idxs in self._body_idx_per_robot], dim=0)
+        return body_qd[self._body_index_matrix(body_qd.device)]
 
     def get_generalized_mass_matrices(self):
         return th.stack([self._backend._compute_mass_matrix(h) for h in self._handles], dim=0)
@@ -814,23 +876,31 @@ class _NewtonBatchArticulationView:
     def get_dof_projected_joint_forces(self):
         raise NotImplementedError("Projected joint forces are not implemented for the Newton backend.")
 
+    def _scatter_dof(self, target, data, indices):
+        """target[robot's dofs] = data[row] for each row in @indices, as one scatter when the dof counts match."""
+        rows = indices.tolist() if hasattr(indices, "tolist") else list(indices)
+        mat = self._dof_index_matrix("_global_qd_idx")
+        if mat is None or not rows or data.dim() != 2 or data.shape[1] != mat.shape[1]:
+            for row in rows:
+                target[self._handles[row]._global_qd_idx] = data[row]
+            return
+        rows_t = th.as_tensor(rows, dtype=th.long)
+        target[mat[rows_t.to(mat.device)]] = data[rows_t.to(data.device)]
+
     def set_dof_position_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_q)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._scatter_dof(target, data, indices)
 
     def set_dof_velocity_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_qd)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._scatter_dof(target, data, indices)
 
     def set_dof_actuation_forces_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_f)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._scatter_dof(target, data, indices)
 
 
 class NewtonParticleInstancer(ParticleInstancer):
