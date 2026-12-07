@@ -334,6 +334,9 @@ class Robot(USDObject, GymObservable):
         self._controllers = None
         self.dof_names_ordered = None
         self._control_enabled = True
+        # {arm: (pos, quat)} eef poses relative to the base, precomputed for a batch of robots while the env gathers
+        # their proprioception (see batched_relative_eef_poses); None otherwise
+        self._proprio_eef_poses = None
         # {arm: ((group key, controller idx, control token), applying_grasp)}: whether the gripper's last control
         # applies a grasp, reused while the gripper controller's control token is unchanged (see
         # _handle_assisted_grasping)
@@ -1679,7 +1682,14 @@ class Robot(USDObject, GymObservable):
                 dic["arm_{}_qvel".format(arm)] = idx(arm_idx, joint_velocities)
 
                 # Add eef and grasping info (relative to articulation root / robot base frame)
-                eef_pose = once("eef_{}".format(arm), lambda arm=arm: self.get_relative_eef_pose(arm=arm))
+                eef_pose = once(
+                    "eef_{}".format(arm),
+                    lambda arm=arm: (
+                        self._proprio_eef_poses[arm]
+                        if self._proprio_eef_poses is not None
+                        else self.get_relative_eef_pose(arm=arm)
+                    ),
+                )
                 dic["eef_{}_pos".format(arm)] = lambda eef_pose=eef_pose: eef_pose()[0]
                 dic["eef_{}_quat".format(arm)] = lambda eef_pose=eef_pose: eef_pose()[1]
                 dic["grasp_{}".format(arm)] = lambda arm=arm: th.tensor([self.is_grasping(arm)], device=og.sim.device)
@@ -3173,6 +3183,38 @@ class Robot(USDObject, GymObservable):
         base_link_pose = self.get_position_orientation()
         pose = T.relative_pose_transform(*eef_link_pose, *base_link_pose)
         return T.pose2mat(pose) if mat else pose
+
+    @staticmethod
+    def batched_relative_eef_poses(robots):
+        """
+        Every arm's eef pose relative to its robot's base, for all manipulation robots in @robots, from one batched
+        transform instead of one torch.compile'd call per arm (each ~0.5 ms of launch overhead).
+
+        Args:
+            robots (list of Robot): robots to compute for
+
+        Returns:
+            None or list: per robot in @robots, {arm: (pos, quat)} (None for a robot without arms), or None when
+                there are fewer than two arms in total (then the per-arm path is used, as before)
+        """
+        rows = [(i, arm) for i, robot in enumerate(robots) if robot.is_manipulation for arm in robot.arm_names]
+        if len(rows) < 2:
+            return None
+        eef = [robots[i].eef_links[arm].get_position_orientation() for i, arm in rows]
+        base = {i: robots[i].get_position_orientation() for i in {i for i, _ in rows}}
+        device = eef[0][0].device
+        pos, quat = T.relative_pose_transform_batched(
+            th.stack([p for p, _ in eef]).to(device),
+            th.stack([q for _, q in eef]).to(device),
+            th.stack([base[i][0] for i, _ in rows]).to(device),
+            th.stack([base[i][1] for i, _ in rows]).to(device),
+        )
+        out = [None] * len(robots)
+        for k, (i, arm) in enumerate(rows):
+            if out[i] is None:
+                out[i] = {}
+            out[i][arm] = (pos[k], quat[k])
+        return out
 
     def get_relative_eef_position(self, arm="default"):
         """
