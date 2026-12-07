@@ -621,7 +621,9 @@ class NewtonRigidBodyHandle:
             return pos.unsqueeze(0), T.convert_quat(quat_wxyz_from_xyzw, to="wxyz").unsqueeze(0)
         body_q = _wp_to_torch(self._backend._state_0.body_q)
         pos = body_q[self._body_idx, :3].unsqueeze(0)
-        quat_wxyz = T.convert_quat(body_q[self._body_idx, 3:7], to="wxyz").unsqueeze(0)
+        # body_q stores (x, y, z, w); reorder to (w, x, y, z) with one gather (same values as T.convert_quat, without
+        # its torch.compile dispatch, which costs more than the copy for a single pose)
+        quat_wxyz = body_q[self._body_idx, [6, 3, 4, 5]].unsqueeze(0)
         # Always copy: an int index gives a live view of body_q, and callers rely on fresh tensors like PhysX's.
         return pos.clone(), quat_wxyz.clone()
 
