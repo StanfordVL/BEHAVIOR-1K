@@ -2584,7 +2584,8 @@ class NewtonBackend(PhysicsBackend):
         _wp_to_torch(self._model.joint_target_q).copy_(default_target_q)
 
         if self._model.joint_dof_count > 0:
-            self._model.request_state_attributes("mujoco:qfrc_actuator")
+            if hasattr(self._model, "request_state_attributes"):  # removed in Newton 1.9 (solver observables)
+                self._model.request_state_attributes("mujoco:qfrc_actuator")
         self._state_0 = self._model.state()
         self._state_1 = self._model.state()
         mpm_state = getattr(self._state_0, "mpm", None)
@@ -2599,7 +2600,15 @@ class NewtonBackend(PhysicsBackend):
         )
         self._control = self._model.control()
         self._model.rigid_contact_max = self._RIGID_CONTACT_MAX
-        self._contacts = self._model.contacts()
+        # Model.contacts() was removed in Newton 1.9
+        if hasattr(self._model, "contacts"):
+            self._contacts = self._model.contacts()
+        else:
+            self._contacts = newton.Contacts(
+                self._model.rigid_contact_max,
+                getattr(self._model, "soft_contact_max", 0) or 0,
+                device=self._model.device,
+            )
 
         if self._model.joint_count > 0:
             _wp_to_torch(self._state_0.joint_q).copy_(joint_q)
@@ -2777,12 +2786,18 @@ class NewtonBackend(PhysicsBackend):
 
         self._contact_report_contacts = None
         if has_rigid:
-            self._contact_report_contacts = newton.Contacts(
-                self._RIGID_CONTACT_MAX,
-                0,
-                device=self._model.device,
-                requested_attributes={"force"},
-            )
+            try:
+                self._contact_report_contacts = newton.Contacts(
+                    self._RIGID_CONTACT_MAX,
+                    0,
+                    device=self._model.device,
+                    requested_attributes={"force"},
+                )
+            except TypeError:  # Newton 1.9: Contacts has no force attribute; the force array is allocated here
+                self._contact_report_contacts = newton.Contacts(self._RIGID_CONTACT_MAX, 0, device=self._model.device)
+                self._contact_report_contacts.force = wp.zeros(
+                    self._RIGID_CONTACT_MAX, dtype=wp.spatial_vector, device=self._model.device
+                )
         self._contacts_dirty = True
 
         self._known_object_paths = frozenset(obj.prim_path for obj in objects)
@@ -4083,7 +4098,12 @@ class NewtonBackend(PhysicsBackend):
             return
         solver = self._get_mujoco_solver()
         if solver is not None and self._contact_report_contacts is not None:
-            solver.update_contacts(self._contact_report_contacts, self._state_0)
+            # Newton 1.9 removed update_contacts; its public replacement (solver observables) is marked experimental,
+            # so the method behind it fills the contact geometry and forces here
+            if hasattr(solver, "_populate_contact_observables"):
+                solver._populate_contact_observables(self._contact_report_contacts, self._contact_report_contacts.force)
+            else:
+                solver.update_contacts(self._contact_report_contacts, self._state_0)
         self._contacts_dirty = False
 
     def _contact_matrix_data(self):
