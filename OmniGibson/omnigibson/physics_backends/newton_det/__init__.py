@@ -7,7 +7,9 @@ costs ~2.7x per step, almost all in the recorded float atomics of a few hot solv
 
 newton_det keeps the native mode (so every path stays covered) and replaces only those hot reductions with exact
 fixed-point sums (sa.py), which are order-independent without records or sorting. Each replacement only acts when the
-model's ATOMICS flag is set; otherwise MJW's own code runs.
+model's ATOMICS flag is set; otherwise MJW's own code runs. MJW's canonical sorts, which only run in its
+deterministic modes, are replaced by a parallel counting rank on a window sized to the counts (sortfast.py); a stable
+sort under a total order is unique, so the permutation is MJW's.
 
 Usage (before the solver is created; OmniGibson does this when gm.NEWTON_DETERMINISTIC is set):
     from omnigibson.physics_backends import newton_det; newton_det.apply()
@@ -51,6 +53,15 @@ _SHAS = {
     "derivative._qderiv_actuator_passive_actuation_sparse": "aaecb986f773fcc07ecbe01d932531ac34aa2597f39ce3cbd469d9c28fccefbf",
     "derivative._qderiv_actuator_passive": "f25d7f7e4f26e7a39a559e5de71272f2f8cf4c2ebdf4fffb63815527db937e22",
     "derivative.deriv_smooth_vel": "cead7e1cf56dfc3d0e50b20740f1bdaf8335ba063c10ac6128628cb02adb08b1",
+    "sort.permutation": "ac9d3221cb997ae22e98dc05c240ae2d0f8169ed30a6136e6732c54fc49ed674",
+    "sort._rank": "5d2eff08461f1a52426c0f6efa72e0655f2ba5c54abe08c5ea202ae4a30fb1d9",
+    "sort._merge": "61c6a94501f87556093f791fcb0236f925dcd648b1eb2b04d7601a28eab4eb55",
+    "sort._rank_width": "34e759899435a8261ff499a168a4575a1edbf2d95a45831da2d91cf6915a6fa2",
+    "sort.constraints": "2a7f0952f425d7137d6cd25fd444f6ad070b77abf1eb4804efd6db19948a66f9",
+    "sort._contact_less": "91449ea71b8ff04ae038ec26200fe0f0fe555073f8be2b76003e3c8a9424db58",
+    "sort._constraint_less": "4ee8a705cc20fff2aac1f7fad761135e80bd3e7993c8f28dc0c6f2f712c4f9a3",
+    "sort._block_less": "3177c924cd44c65c5a3304a15693c3895c96df33925397fc6ea5e01d64b6cb43",
+    "sort.contact_permutation": "e2717a1076d2b43e05651512148700f4773d0d916892000f7a4c540848855779",
     "kernels.convert_newton_contacts_to_mjwarp_kernel": "3ed45bc51816cc84ef98261e2f022c313a242732829cda14ac1add00c763be9c",
     "kernels._sync_nacon_count": "7345de941d62af4de451cb33e7d269ef074fd30ccfb3b7cccd7a46669ca92f0a",
     "solver_mujoco.SolverMuJoCo._convert_contacts_to_mjwarp": "c0ffc2bddec62da133774381b027792190ec796640b2b3fe1184f08be10ef6c4",
@@ -80,6 +91,7 @@ def _resolve(name):
     from mujoco_warp._src import forward as FWD
     from mujoco_warp._src import support as SUP
 
+    from mujoco_warp._src import sort as SORT
     from newton._src.solvers.mujoco import kernels as NK
     from newton._src.solvers.mujoco import solver_mujoco as SM
 
@@ -92,6 +104,7 @@ def _resolve(name):
         "derivative": DER,
         "kernels": NK,
         "solver_mujoco": SM,
+        "sort": SORT,
     }[mod].__dict__[attr]
     for a in rest:
         obj = obj.__dict__[a]
@@ -143,6 +156,12 @@ def apply() -> list[str]:
     done += act.patch(FWD, DER, T)
     done += ft.patch(SUP, T)
     done += jac.patch(C, T, _SHAS["constraint._efc_contact_jac_sparse"], _src_obj)
+
+    from mujoco_warp._src import sort as SORT
+
+    from . import sortfast
+
+    done += sortfast.patch(SORT)
 
     from newton._src.solvers.mujoco import kernels as NK
     from newton._src.solvers.mujoco import solver_mujoco as SM
