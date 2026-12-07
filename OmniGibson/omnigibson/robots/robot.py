@@ -1586,90 +1586,104 @@ class Robot(USDObject, GymObservable):
             n-array: numpy array of all robot-specific proprioceptive observations.
             dict: empty dictionary, a placeholder for additional info
         """
-        proprio_dict = self._get_proprioception_dict()
+        proprio_dict = self._get_proprioception_dict(keys=self._proprio_obs)
         dic = th.cat([proprio_dict[obs] for obs in self._proprio_obs]), {}
 
         return dic
 
-    def _get_proprioception_dict(self):
+    def _get_proprioception_dict(self, keys=None):
         """
+        Args:
+            keys (None or list of str): if given, only these observations are computed (and returned)
+
         Returns:
             dict: keyword-mapped proprioception observations available for this robot.
         """
-        joint_positions = self.get_joint_positions()
-        joint_velocities = self.get_joint_velocities()
-        joint_efforts = self.get_joint_efforts()
-        pos, quat = self.get_position_orientation()
-        ori = T.quat2euler(quat)
+        getters = self._proprioception_getters()
+        return {key: getters[key]() for key in (getters if keys is None else keys)}
 
-        ori_2d = T.z_angle_from_quat(quat).unsqueeze(0)  # Convert to 1D tensor
+    def _proprioception_getters(self):
+        """
+        Returns:
+            dict: keyword-mapped functions, each computing one proprioception observation. Quantities shared by
+                several observations (joint states, the root pose) are read at most once.
+        """
+        cache = dict()
+
+        def once(name, fn):
+            def get():
+                if name not in cache:
+                    cache[name] = fn()
+                return cache[name]
+
+            return get
+
+        joint_positions = once("joint_positions", self.get_joint_positions)
+        joint_velocities = once("joint_velocities", self.get_joint_velocities)
+        pose = once("pose", self.get_position_orientation)
+        ori = once("ori", lambda: T.quat2euler(pose()[1]))
+        ori_2d = once("ori_2d", lambda: T.z_angle_from_quat(pose()[1]).unsqueeze(0))  # Convert to 1D tensor
 
         # Pack everything together
         dic = dict(
             joint_qpos=joint_positions,
-            joint_qpos_sin=th.sin(joint_positions),
-            joint_qpos_cos=th.cos(joint_positions),
+            joint_qpos_sin=lambda: th.sin(joint_positions()),
+            joint_qpos_cos=lambda: th.cos(joint_positions()),
             joint_qvel=joint_velocities,
-            joint_qeffort=joint_efforts,
-            robot_pos=pos,
-            robot_ori_cos=th.cos(ori),
-            robot_ori_sin=th.sin(ori),
+            joint_qeffort=self.get_joint_efforts,
+            robot_pos=lambda: pose()[0],
+            robot_ori_cos=lambda: th.cos(ori()),
+            robot_ori_sin=lambda: th.sin(ori()),
             robot_2d_ori=ori_2d,
-            robot_2d_ori_cos=th.cos(ori_2d),
-            robot_2d_ori_sin=th.sin(ori_2d),
-            robot_lin_vel=self.get_linear_velocity(),
-            robot_ang_vel=self.get_angular_velocity(),
+            robot_2d_ori_cos=lambda: th.cos(ori_2d()),
+            robot_2d_ori_sin=lambda: th.sin(ori_2d()),
+            robot_lin_vel=self.get_linear_velocity,
+            robot_ang_vel=self.get_angular_velocity,
         )
+
+        def idx(control_idx, values):
+            return lambda: values()[control_idx]
 
         if self.is_manipulation:
             # Loop over all arms to grab proprio info
-            joint_positions = dic["joint_qpos"]
-            joint_velocities = dic["joint_qvel"]
             for arm in self.arm_names:
                 # Add arm info
-                dic["arm_{}_qpos".format(arm)] = joint_positions[self.arm_control_idx[arm]]
-                dic["arm_{}_qpos_sin".format(arm)] = th.sin(joint_positions[self.arm_control_idx[arm]])
-                dic["arm_{}_qpos_cos".format(arm)] = th.cos(joint_positions[self.arm_control_idx[arm]])
-                dic["arm_{}_qvel".format(arm)] = joint_velocities[self.arm_control_idx[arm]]
+                arm_idx = self.arm_control_idx[arm]
+                dic["arm_{}_qpos".format(arm)] = idx(arm_idx, joint_positions)
+                dic["arm_{}_qpos_sin".format(arm)] = lambda arm_idx=arm_idx: th.sin(joint_positions()[arm_idx])
+                dic["arm_{}_qpos_cos".format(arm)] = lambda arm_idx=arm_idx: th.cos(joint_positions()[arm_idx])
+                dic["arm_{}_qvel".format(arm)] = idx(arm_idx, joint_velocities)
 
                 # Add eef and grasping info (relative to articulation root / robot base frame)
-                eef_pos, eef_quat = self.get_relative_eef_pose(arm=arm)
-                dic["eef_{}_pos".format(arm)], dic["eef_{}_quat".format(arm)] = eef_pos, eef_quat
-                dic["grasp_{}".format(arm)] = th.tensor([self.is_grasping(arm)], device=og.sim.device)
-                dic["gripper_{}_qpos".format(arm)] = joint_positions[self.gripper_control_idx[arm]]
-                dic["gripper_{}_qvel".format(arm)] = joint_velocities[self.gripper_control_idx[arm]]
+                eef_pose = once("eef_{}".format(arm), lambda arm=arm: self.get_relative_eef_pose(arm=arm))
+                dic["eef_{}_pos".format(arm)] = lambda eef_pose=eef_pose: eef_pose()[0]
+                dic["eef_{}_quat".format(arm)] = lambda eef_pose=eef_pose: eef_pose()[1]
+                dic["grasp_{}".format(arm)] = lambda arm=arm: th.tensor([self.is_grasping(arm)], device=og.sim.device)
+                dic["gripper_{}_qpos".format(arm)] = idx(self.gripper_control_idx[arm], joint_positions)
+                dic["gripper_{}_qvel".format(arm)] = idx(self.gripper_control_idx[arm], joint_velocities)
         if self.is_articulated_trunk:
-            joint_positions = dic["joint_qpos"]
-            joint_velocities = dic["joint_qvel"]
-            dic["trunk_qpos"] = joint_positions[self.trunk_control_idx]
-            dic["trunk_qvel"] = joint_velocities[self.trunk_control_idx]
+            dic["trunk_qpos"] = idx(self.trunk_control_idx, joint_positions)
+            dic["trunk_qvel"] = idx(self.trunk_control_idx, joint_velocities)
         if self.is_locomotion:
-            joint_positions = dic["joint_qpos"]
-            joint_velocities = dic["joint_qvel"]
-
             # Add base info
-            dic["base_qpos"] = joint_positions[self.base_control_idx]
-            dic["base_qpos_sin"] = th.sin(joint_positions[self.base_control_idx])
-            dic["base_qpos_cos"] = th.cos(joint_positions[self.base_control_idx])
-            dic["base_qvel"] = self._get_base_qvel_for_proprioception(joint_positions, joint_velocities)
+            dic["base_qpos"] = idx(self.base_control_idx, joint_positions)
+            dic["base_qpos_sin"] = lambda: th.sin(joint_positions()[self.base_control_idx])
+            dic["base_qpos_cos"] = lambda: th.cos(joint_positions()[self.base_control_idx])
+            dic["base_qvel"] = lambda: self._get_base_qvel_for_proprioception(joint_positions(), joint_velocities())
         if self.is_two_wheel:
-            # Grab wheel joint velocity info
-            l_vel, r_vel = joint_velocities[self.base_control_idx].tolist()
-
-            # Compute linear and angular velocities
-            lin_vel = (l_vel + r_vel) / 2.0 * self.wheel_radius
-            ang_vel = (r_vel - l_vel) / self.wheel_axle_length
-
-            # Add info
-            dic["dd_base_lin_vel"] = th.tensor([lin_vel], device=og.sim.device)
-            dic["dd_base_ang_vel"] = th.tensor([ang_vel], device=og.sim.device)
+            # Grab wheel joint velocity info, and compute linear and angular velocities
+            wheel_vel = once("wheel_vel", lambda: joint_velocities()[self.base_control_idx].tolist())
+            dic["dd_base_lin_vel"] = lambda: th.tensor(
+                [(wheel_vel()[0] + wheel_vel()[1]) / 2.0 * self.wheel_radius], device=og.sim.device
+            )
+            dic["dd_base_ang_vel"] = lambda: th.tensor(
+                [(wheel_vel()[1] - wheel_vel()[0]) / self.wheel_axle_length], device=og.sim.device
+            )
         if self.is_active_camera:
-            joint_positions = dic["joint_qpos"]
-            joint_velocities = dic["joint_qvel"]
-            dic["camera_qpos"] = joint_positions[self.camera_control_idx]
-            dic["camera_qpos_sin"] = th.sin(joint_positions[self.camera_control_idx])
-            dic["camera_qpos_cos"] = th.cos(joint_positions[self.camera_control_idx])
-            dic["camera_qvel"] = joint_velocities[self.camera_control_idx]
+            dic["camera_qpos"] = idx(self.camera_control_idx, joint_positions)
+            dic["camera_qpos_sin"] = lambda: th.sin(joint_positions()[self.camera_control_idx])
+            dic["camera_qpos_cos"] = lambda: th.cos(joint_positions()[self.camera_control_idx])
+            dic["camera_qvel"] = idx(self.camera_control_idx, joint_velocities)
 
         return dic
 
