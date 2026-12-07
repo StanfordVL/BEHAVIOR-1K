@@ -1412,6 +1412,7 @@ class NewtonBackend(PhysicsBackend):
         self._step_graphs = {}
         self._step_graph_substeps = 0
         self._step_graph_disabled = False
+        self._rigid_collide_graph_disabled = False
         self._breakable_joints = {}
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
@@ -1659,14 +1660,18 @@ class NewtonBackend(PhysicsBackend):
     # Warp forbids kernel-module loads during capture, and SolverMuJoCo loads its modules lazily.
     _STEP_GRAPH_WARMUP_SUBSTEPS = 3
 
-    def _step_graph(self, dt, collide=False):
-        """With @collide, the graph replays a cloth substep: the collision pipeline and the coupled solver step."""
+    def _step_graph(self, dt, collide=False, rigid_collide=False):
+        """
+        With @collide, the graph replays a cloth substep: the collision pipeline and the coupled solver step.
+        With @rigid_collide, it replays a rigid step: the collision pipeline, then the solver step (the same kernels
+        in the same order as launching them one by one, without their per-launch host cost).
+        """
         if self._step_graph_disabled or not gm.USE_NEWTON_STEP_GRAPH:
             return None
         if self._solver is None or self._model is None or self._model.device.is_cpu:
             return None
 
-        key = (id(self._state_0), id(self._state_1), dt, collide)
+        key = (id(self._state_0), id(self._state_1), dt, collide, rigid_collide)
         graph = self._step_graphs.get(key)
         if graph is not None:
             return graph
@@ -1679,13 +1684,18 @@ class NewtonBackend(PhysicsBackend):
 
         try:
             with wp.ScopedCapture() as capture:
-                if collide:
+                if collide or rigid_collide:
                     self._collision_pipeline.collide(self._state_0, self._contacts)
                 self._solver.step(self._state_0, self._state_1, self._control, self._contacts, dt)
                 if collide:
                     self._clamp_cloth_proxy_forces()
             graph = capture.graph
         except Exception as e:
+            if rigid_collide:
+                # Keep the solver-only graph: the caller collides eagerly and asks again without the pipeline
+                self._rigid_collide_graph_disabled = True
+                log.warning(f"Capturing the collision pipeline in the step graph failed ({e}); launching it eagerly.")
+                return None
             self._step_graph_disabled = True
             log.warning(f"Newton physics step graph capture failed ({e}); falling back to uncaptured steps.")
             return None
@@ -1787,9 +1797,16 @@ class NewtonBackend(PhysicsBackend):
             else:
                 # Replay this substep from a CUDA graph when one is available.
                 step_dt = self.get_physics_dt()
-                if self._collision_pipeline is not None:
+                # The collision pipeline goes into the step graph too, unless capturing it failed once
+                rigid_collide = self._collision_pipeline is not None and not self._rigid_collide_graph_disabled
+                graph = self._step_graph(step_dt, rigid_collide=rigid_collide)
+                if graph is None and rigid_collide and self._rigid_collide_graph_disabled:
+                    # Capturing the collision pipeline failed just now: capture the solver step alone
+                    rigid_collide = False
+                    graph = self._step_graph(step_dt)
+                # Launch the collision pipeline eagerly unless the graph replays it
+                if self._collision_pipeline is not None and (graph is None or not rigid_collide):
                     self._collision_pipeline.collide(self._state_0, self._contacts)
-                graph = self._step_graph(step_dt)
                 if graph is not None:
                     import warp as wp
 
