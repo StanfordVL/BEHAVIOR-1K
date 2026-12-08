@@ -1353,8 +1353,10 @@ class NewtonBackend(PhysicsBackend):
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
         self._mass_properties_dirty = False
-        # Joint gains / limits / friction written since the last step, for the solver to pick up (one notify for all)
+        # Joint gains / limits / friction and body masses / COMs written since the last step, for the solver to pick up
+        # (one notify for all)
         self._dof_properties_dirty = False
+        self._inertial_properties_dirty = False
         # Whether the stage changed since the last stop(), so the next play() has to rebuild the model
         self._stage_edited_while_stopped = True
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
@@ -1645,12 +1647,15 @@ class NewtonBackend(PhysicsBackend):
         if self._joints_dirty:
             self._joints_dirty = False
             self._rebuild()
-        if self._dof_properties_dirty:
-            self._dof_properties_dirty = False
-            if self._solver is not None:
-                import newton
+        if self._dof_properties_dirty or self._inertial_properties_dirty:
+            import newton
 
-                self._solver.notify_model_changed(newton.ModelFlags.JOINT_DOF_PROPERTIES)
+            flags = (newton.ModelFlags.JOINT_DOF_PROPERTIES if self._dof_properties_dirty else 0) | (
+                newton.ModelFlags.BODY_INERTIAL_PROPERTIES if self._inertial_properties_dirty else 0
+            )
+            self._dof_properties_dirty = self._inertial_properties_dirty = False
+            if self._solver is not None:
+                self._solver.notify_model_changed(flags)
                 self._step_graphs = {}
 
         if self._pre_step_cb is not None:
@@ -3930,11 +3935,8 @@ class NewtonBackend(PhysicsBackend):
         self._notify_inertial_properties_changed()
 
     def _notify_inertial_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.BODY_INERTIAL_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step, as joint properties are: loading a robot sets each link's COM in turn
+        self._inertial_properties_dirty = True
 
     def _apply_robot_effort_limits(self, idx):
         """
