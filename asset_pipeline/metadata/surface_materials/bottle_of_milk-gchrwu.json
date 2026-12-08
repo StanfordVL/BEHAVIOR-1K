@@ -1,0 +1,25 @@
+{
+  "object": "bottle_of_milk/gchrwu",
+  "meshes": [
+    {
+      "mesh": "glass/visuals/gchrwu__glass",
+      "obj_sha256": "c98d8059594825f685562868d1a7112001c4ac6797d19252b865cb6b763dd9b1",
+      "transmit_shadows": true,
+      "whole_material": {
+        "name": "Optical_glass",
+        "shader": "OmniGlass",
+        "inputs": {
+          "glass_ior": 1.5199999809265137,
+          "frosting_roughness": 0.0,
+          "thin_walled": false,
+          "glass_color": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "volume_output": true
+      }
+    }
+  ]
+}

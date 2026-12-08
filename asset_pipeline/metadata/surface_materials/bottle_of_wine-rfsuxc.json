@@ -1,0 +1,107 @@
+{
+  "object": "bottle_of_wine/rfsuxc",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/rfsuxc__base_link",
+      "obj_sha256": "4305449c577bd3c9e7fa593af532f0ab27c8c5c7bc200c2f7cb177de52e826e2",
+      "all_faces_count": 131,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.13,
+            "specular_reflection_roughness": 0.25,
+            "specular_reflection_ior": 1.001,
+            "emission_weight": 0.7,
+            "emission_intensity": 225.0,
+            "emission_color": [
+              1.0,
+              0.82,
+              0.6
+            ],
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 1.0,
+            "specular_transmission_color": [
+              1.0,
+              0.8,
+              0.58
+            ],
+            "thin_walled": false
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "rfsuxc__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "specular_transmission_weight_image": {
+              "file": "rfsuxc__base_link__refraction.png",
+              "color_space": "raw"
+            },
+            "emission_color_image": {
+              "file": "rfsuxc__base_link__self_illumination.png",
+              "color_space": "sRGB"
+            }
+          }
+        }
+      }
+    },
+    {
+      "mesh": "label/visuals/rfsuxc__label",
+      "obj_sha256": "a3836d5d3d3313a90af056fbe1e83070aa6d6e01e683bd7576126952c42d1007",
+      "uv_sha256": "59afaecdc943973657df43dd722188221b0f84174ce5babc997bca1eef2da68d",
+      "face_material_ids": [
+        1, 1, 2, 1, 1, 1
+      ],
+      "materials": {
+        "1": {
+          "name": "Optical_label_Slot1",
+          "use_baked_material": true
+        },
+        "2": {
+          "name": "Optical_label_Slot2",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.2,
+            "diffuse_reflection_color": [
+              1.0,
+              0.9,
+              0.77
+            ],
+            "specular_reflection_weight": 0.0,
+            "emission_weight": 1.0,
+            "emission_color": [
+              1.0,
+              0.9,
+              0.77
+            ],
+            "emission_intensity": 555.0,
+            "thin_walled": true
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "rfsuxc__base_link__diffuse.png": "dbf1ee6b66eb143fb9a7386bc68335fb2c1a765cd4674efaf1142786dce06186",
+    "rfsuxc__base_link__refraction.png": "fe0baf8b35f363be12955d9110d071fb90b94fb9e7c00deb2ef79b42404ebbed"
+  },
+  "textures": {
+    "rfsuxc__base_link__self_illumination.png": "b30ac468fb72206a267805c325374e7f6cda28126884d0381177ff2f842c74fb",
+    "rfsuxc__label__diffuse.png": "67493c0255f797b56e1df901403f61b036fba277a18753785cab3f56a55c2cf6",
+    "rfsuxc__label__roughness.png": "e5680f8dad7c29524cab92499c2ad377b25549e9cd7d84cfc7128b50f4f9db61",
+    "rfsuxc__label__metalness.png": "506bd19ea97f54ba30b9327c0087b68a881c8e695e5b20f5c6099ad603912bfb",
+    "rfsuxc__label__normal.png": "1be207eb45d908d93ce30a4454ea58716f64418897d4a3f1fdc09e7f19d8d81b",
+    "rfsuxc__label__ior.exr": "d51c6fe7acbc73b70af1e0e6365783061a6c05abc442c70e60d8fece8da087b8",
+    "rfsuxc__label__reflection.png": "da81e28ad1eac204b4015eb62d5ad9e0a0348e0f8840de22178a612ba205ed91",
+    "rfsuxc__label__refraction.png": "506bd19ea97f54ba30b9327c0087b68a881c8e695e5b20f5c6099ad603912bfb"
+  }
+}

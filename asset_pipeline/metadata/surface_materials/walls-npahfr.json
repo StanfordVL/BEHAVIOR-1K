@@ -1,0 +1,24 @@
+{
+  "object": "walls/npahfr",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/npahfr__base_link",
+      "obj_sha256": "043f00453da416962ff110f93549dcd2bf48dbf2c33a7f77818e34d9e7bd7b74",
+      "whole_material": {
+        "name": "Optical_base_link",
+        "shader": "OmniGlass",
+        "inputs": {
+          "glass_ior": 1.559999942779541,
+          "glass_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "frosting_roughness": 0.0,
+          "thin_walled": false
+        },
+        "volume_output": true
+      }
+    }
+  ]
+}

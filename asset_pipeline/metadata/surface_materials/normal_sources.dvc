@@ -1,0 +1,6 @@
+outs:
+- md5: bb012162f1d9046ff21c4c96962c34c1.dir
+  size: 7630871
+  nfiles: 28
+  hash: md5
+  path: normal_sources

@@ -1,0 +1,51 @@
+{
+  "object": "walls/ckmffa",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/ckmffa__base_link",
+      "obj_sha256": "5a2436ed9de79e06f5dbc22e80e736d6c2ed996da308eff127638ba4251bb4aa",
+      "uv_sha256": "3c834b66e1db42e2564f43dccb2ca1116fdf363e95f21c426afa9bd2435d23a3",
+      "face_material_ids": [
+        1, 1, 2, 2
+      ],
+      "materials": {
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_ior": 1.559999942779541,
+            "specular_reflection_roughness": 0.03,
+            "thin_walled": true,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 1.0,
+            "specular_transmission_color": [
+              0.98,
+              0.98,
+              0.98
+            ]
+          },
+          "volume_output": true
+        },
+        "2": {
+          "name": "Optical_base_link_Slot2",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_roughness": 0.05,
+            "metalness": 0.0,
+            "specular_reflection_ior": 1.56
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

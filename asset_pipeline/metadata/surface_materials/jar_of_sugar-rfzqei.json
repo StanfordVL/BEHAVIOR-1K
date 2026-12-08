@@ -1,0 +1,62 @@
+{
+  "object": "jar_of_sugar/rfzqei",
+  "meshes": [
+    {
+      "mesh": "glass/visuals/rfzqei__glass",
+      "obj_sha256": "5c5bc7304dc2be3fd88426cf6707f9b56a1ba37ae91b4229ab9ee577d3e48799",
+      "transmit_shadows": true,
+      "all_faces_count": 4468,
+      "materials": {
+        "0": {
+          "name": "Optical_glass",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              0.14901960784313725,
+              0.14901960784313725,
+              0.14901960784313725
+            ],
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_roughness": 0.0,
+            "specular_reflection_ior": 3.0,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 1.0,
+            "specular_transmission_weight_image_alpha_mode": 1,
+            "specular_transmission_color": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "specular_reflection_color_image": {
+              "file": "rfzqei__glass_optical_reflection.png",
+              "color_space": "sRGB"
+            },
+            "specular_transmission_weight_image": {
+              "file": "rfzqei__glass_optical_refraction.png",
+              "color_space": "sRGB"
+            },
+            "specular_transmission_color_image": {
+              "file": "rfzqei__glass_optical_absorption.png",
+              "color_space": "sRGB"
+            }
+          },
+          "absorption_distance_m": 0.01
+        }
+      }
+    }
+  ],
+  "textures": {
+    "rfzqei__glass_optical_reflection.png": "2642dfe9be914eaee30f028a16f616d0969a89ef01cdc04c5179096b78f7e51c",
+    "rfzqei__glass_optical_refraction.png": "b5d3268059432cda0f9993d94ed52d0eea68dd262c0fd88e0bb6dfbd95e47269",
+    "rfzqei__glass_optical_absorption.png": "dd0712cebf4087c2b9849edb142856548e7925c7d3f0ecfd478caaa8c1bd9934"
+  }
+}

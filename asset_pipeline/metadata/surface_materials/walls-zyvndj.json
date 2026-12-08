@@ -1,0 +1,36 @@
+{
+  "object": "walls/zyvndj",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/zyvndj__base_link",
+      "obj_sha256": "1d9c97a234082bf78f183a1cb838fcae28ef62a2b7768f16325012489a51fc37",
+      "all_faces_count": 4,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.33,
+            "diffuse_reflection_color": [
+              0.79,
+              0.79,
+              0.79
+            ],
+            "specular_reflection_weight": 0.53,
+            "specular_reflection_ior": 1.48,
+            "specular_reflection_roughness": 0.16,
+            "thin_walled": true,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 0.67,
+            "specular_transmission_color": [
+              0.995,
+              0.995,
+              0.995
+            ]
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

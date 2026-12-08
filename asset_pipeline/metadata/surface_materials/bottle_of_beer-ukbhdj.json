@@ -1,0 +1,58 @@
+{
+  "object": "bottle_of_beer/ukbhdj",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/ukbhdj__base_link",
+      "obj_sha256": "d83799831ac8e72269c43fb85566c054ecbb4caa6a20e45b0499b5bdf7f9a5d2",
+      "all_faces_count": 15600,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_roughness": 1.0,
+            "specular_reflection_ior": 1.600000023841858,
+            "metalness": 0.0,
+            "specular_transmission_weight": 1.0,
+            "specular_transmission_weight_image_alpha_mode": 1,
+            "specular_reflection_roughness_image_alpha_mode": 1,
+            "enable_specular_transmission": true,
+            "specular_transmission_scattering_depth": 0.0
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "ukbhdj__base_link__printed_fresnel_base.png",
+              "color_space": "sRGB"
+            },
+            "specular_transmission_weight_image": {
+              "file": "ukbhdj__base_link__printed_refraction.png",
+              "color_space": "raw"
+            },
+            "specular_reflection_roughness_image": {
+              "file": "ukbhdj__base_link__printed_roughness-linear.png",
+              "color_space": "raw"
+            },
+            "specular_transmission_color_image": {
+              "file": "ukbhdj__base_link__native_transmittance.png",
+              "color_space": "sRGB"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "textures": {
+    "ukbhdj__base_link__printed_fresnel_base.png": "5b65618c999758e2cddd0d560a50a03bf2d09473df4d1dc5ffdef4988d271a9a",
+    "ukbhdj__base_link__printed_refraction.png": "4c55d859e77360e4f8bd8c3d365b8fc9d82748badf1029e5815958ba215b4212",
+    "ukbhdj__base_link__printed_roughness-linear.png": "dc87753017b1fb9704edb4d0e2f45994084f0b9046d4e036cd7349d3c201a855",
+    "ukbhdj__base_link__native_transmittance.png": "09796a866b84cc4d912211b9a5b8ee255d9535b688a58f2d05fe1116610bc6f0"
+  }
+}

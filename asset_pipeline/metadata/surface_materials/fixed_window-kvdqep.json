@@ -1,0 +1,31 @@
+{
+  "object": "fixed_window/kvdqep",
+  "meshes": [
+    {
+      "mesh": "glass/visuals/kvdqep__glass",
+      "obj_sha256": "88879cc9f543370468f1f42c9fee9db90bc2dbf926baa3bf897af20b594dc5f3",
+      "transmit_shadows": true,
+      "whole_material": {
+        "name": "Optical_glass",
+        "shader": "OmniGlass",
+        "inputs": {
+          "glass_color": [
+            0.25260175883993186,
+            0.596249452015972,
+            0.7131669464841673
+          ],
+          "reflection_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "glass_ior": 2.0,
+          "frosting_roughness": 0.0,
+          "thin_walled": false,
+          "depth": 0.0
+        },
+        "volume_output": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "object": "lid/fvebnu",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/fvebnu__base_link",
+      "obj_sha256": "c5a2640d11b4d261a0738e214f4aa931c6abd269f8ed32454de8c610ea47cbdf",
+      "all_faces_count": 480,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              0.39,
+              0.4,
+              0.4
+            ],
+            "metalness": 0.68,
+            "specular_reflection_weight": 0.8,
+            "specular_reflection_ior": 2.6,
+            "specular_reflection_roughness": 0.16
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

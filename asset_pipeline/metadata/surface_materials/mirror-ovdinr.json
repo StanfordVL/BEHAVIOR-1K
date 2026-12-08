@@ -1,0 +1,29 @@
+{
+  "object": "mirror/ovdinr",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/ovdinr__base_link",
+      "obj_sha256": "58b5b710dab772e2e6689302df3a36fe2c2e91af6bb82ae26bab4913077f6c75",
+      "all_faces_count": 138,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_color": [
+              0.5871428396132083,
+              0.6502752128048335,
+              0.6047974221936344
+            ],
+            "diffuse_reflection_weight": 1.0,
+            "metalness": 0.98,
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_ior": 2.6,
+            "specular_reflection_roughness": 0.025
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

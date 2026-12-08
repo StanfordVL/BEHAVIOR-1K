@@ -1,0 +1,37 @@
+{
+  "object": "lid/kbuqww",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/kbuqww__base_link",
+      "obj_sha256": "d86ee102c77bb40df62ab138ff40076eee27678c44abad3a5794d523dc4005d6",
+      "all_faces_count": 6242,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_color": [
+              0.92,
+              0.94,
+              0.95
+            ],
+            "diffuse_reflection_weight": 0.74,
+            "metalness": 0.0,
+            "specular_reflection_weight": 0.36,
+            "specular_reflection_ior": 1.49,
+            "specular_reflection_roughness": 0.22,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 0.26,
+            "specular_transmission_color": [
+              0.97,
+              0.98,
+              0.98
+            ],
+            "thin_walled": false
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

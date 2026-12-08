@@ -1,0 +1,38 @@
+{
+  "object": "carving_knife/ghhbgo",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/ghhbgo__base_link",
+      "obj_sha256": "4fbed67f2b0396843f1c2a0166aa5d78e13bee877b7267179b20d54b00f8bb2d",
+      "all_faces_count": 12420,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "metalness": 0.34,
+            "specular_reflection_weight": 0.52,
+            "specular_reflection_roughness": 0.24,
+            "specular_reflection_ior": 1.65
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "ghhbgo__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "ghhbgo__base_link__diffuse.png": "7ab94baa2ef522509ef95eab3f48e1f1ce0edbfbd0d2f1adca5d1ab7be602e78"
+  }
+}

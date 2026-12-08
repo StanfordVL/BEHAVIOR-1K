@@ -1,0 +1,24 @@
+{
+  "object": "walls/whbgzw",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/whbgzw__base_link",
+      "obj_sha256": "61c3f2ba8b7fc6739c30c36f735ede12b9e514da13b0255a41380297c54eddcc",
+      "whole_material": {
+        "name": "Optical_base_link",
+        "shader": "OmniGlass",
+        "inputs": {
+          "glass_ior": 1.559999942779541,
+          "glass_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "frosting_roughness": 0.0,
+          "thin_walled": false
+        },
+        "volume_output": true
+      }
+    }
+  ]
+}

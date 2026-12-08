@@ -1,0 +1,63 @@
+{
+  "object": "walls/gfiikc",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/gfiikc__base_link",
+      "obj_sha256": "d3d7380e9db58f43b745ff4996540f61eda6adb82b2e94e811c042247ad51e66",
+      "uv_sha256": "fcb3c39840101c09a9f0b125cea1e14dbf437992c757d46a00e8df5521e197d3",
+      "face_material_ids": [
+        59, 59, 59, 59, 56, 58, 59, 58, 59, 56, 56, 59, 58, 58, 59, 56, 56, 59, 59, 56, 56, 59, 56, 59, 59, 59, 59, 59, 56, 56, 59, 59, 59, 59, 59, 59, 59, 59
+      ],
+      "materials": {
+        "56": {
+          "name": "Optical_base_link_Slot56",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              0.2522,
+              0.26,
+              0.26389999999999997
+            ],
+            "specular_reflection_weight": 0.12,
+            "specular_reflection_roughness": 0.58,
+            "thin_walled": true
+          },
+          "volume_output": true
+        },
+        "58": {
+          "name": "Optical_base_link_Slot58",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              0.01649,
+              0.017,
+              0.017255
+            ],
+            "specular_reflection_weight": 0.12,
+            "specular_reflection_roughness": 0.58,
+            "thin_walled": true
+          },
+          "volume_output": true
+        },
+        "59": {
+          "name": "Optical_base_link_Slot59",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              0.2425,
+              0.25,
+              0.25375
+            ],
+            "specular_reflection_weight": 0.12,
+            "specular_reflection_roughness": 0.58,
+            "thin_walled": true
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

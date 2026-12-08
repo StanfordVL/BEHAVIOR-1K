@@ -1,0 +1,70 @@
+{
+  "object": "wall_clock/vaoegv",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/vaoegv__base_link",
+      "obj_sha256": "485f21c013f9d02da14895d9e5d79fa8a072c5f8d4365ef032a9ae7a5dea58ee",
+      "all_faces_count": 3158,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.1450980392156863,
+            "specular_reflection_ior": 1.399999976158142,
+            "specular_reflection_roughness": 0.40999990701675415
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "vaoegv__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        }
+      }
+    },
+    {
+      "mesh": "glass/visuals/vaoegv__glass",
+      "obj_sha256": "1140bc149ec43c3d802d5b4a1e800e617c4aba9f899ff9fc62ae1ba10c4a08b4",
+      "all_faces_count": 628,
+      "materials": {
+        "0": {
+          "name": "Optical_glass",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "diffuse_reflection_color": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "specular_reflection_weight": 0.1,
+            "specular_reflection_ior": 1.600000023841858,
+            "specular_reflection_roughness": 0.019999980926513672,
+            "specular_transmission_weight": 0.95,
+            "enable_specular_transmission": true,
+            "specular_transmission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "thin_walled": true,
+            "geometry_opacity": 0.055,
+            "enable_opacity": true
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "vaoegv__base_link__diffuse.png": "e640483bc72a6ce3d6ad034a15be550b48d4b5a9d34ae914861797a52d3e424d"
+  }
+}

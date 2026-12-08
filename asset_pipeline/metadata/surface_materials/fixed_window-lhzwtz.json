@@ -1,0 +1,31 @@
+{
+  "object": "fixed_window/lhzwtz",
+  "meshes": [
+    {
+      "mesh": "glass/visuals/lhzwtz__glass",
+      "obj_sha256": "4f36324545350b5094bcaea0e1d1891b36eda53578362009415d133ea0745576",
+      "transmit_shadows": true,
+      "whole_material": {
+        "name": "Optical_glass",
+        "shader": "OmniGlass",
+        "inputs": {
+          "glass_color": [
+            0.21198737351428382,
+            0.5003819287429907,
+            0.5985009310967679
+          ],
+          "reflection_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "glass_ior": 2.0,
+          "frosting_roughness": 0.0,
+          "thin_walled": false,
+          "depth": 0.0
+        },
+        "volume_output": true
+      }
+    }
+  ]
+}

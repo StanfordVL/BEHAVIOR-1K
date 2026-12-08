@@ -1,0 +1,19 @@
+{
+  "object": "bottle_of_wine/kqokhv",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/kqokhv__base_link",
+      "obj_sha256": "dbee2c70c23a83ac54757cb2109967ccaea53d6560ef4067d38f84862b1c124b",
+      "baked_diffuse": "kqokhv__base_link__diffuse.png"
+    }
+  ],
+  "native_textures": {
+    "kqokhv__base_link__diffuse.png": "7fb172563396210b87675e1e6e5b2feb703b176d22f00c4fdee06b90f480426f",
+    "kqokhv__base_link__roughness.png": "40176a41f0edc57645e25cfe9c564f51522804ab02514c60e456ce99e41e3a8c",
+    "kqokhv__base_link__metalness.png": "958ccd153702bd5e7d2d6d81b108d128979eb99374476ebc3792b99b059cf270",
+    "kqokhv__base_link__normal.png": "993512fa2d86695dacf1b3ee739f634737530b29d6b38d2cf0b6da0a6082aa07",
+    "kqokhv__base_link__ior.exr": "d51c6fe7acbc73b70af1e0e6365783061a6c05abc442c70e60d8fece8da087b8",
+    "kqokhv__base_link__reflection.png": "0a2695cab5fd12f8f1b2e3468ea9d1a2b44c3d0fd8cd43c7509905caff83afb0",
+    "kqokhv__base_link__refraction.png": "958ccd153702bd5e7d2d6d81b108d128979eb99374476ebc3792b99b059cf270"
+  }
+}

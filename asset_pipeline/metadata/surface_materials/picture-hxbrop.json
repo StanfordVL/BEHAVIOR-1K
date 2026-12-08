@@ -1,0 +1,27 @@
+{
+  "object": "picture/hxbrop",
+  "meshes": [
+    {
+      "mesh": "glass/visuals/hxbrop__glass",
+      "obj_sha256": "a978dc8b71d8d827911804016e5adf42b4321cc1166058c3e0136eef3c712d70",
+      "baked_diffuse": "hxbrop__glass__diffuse.png",
+      "baked_texture_color_spaces": {
+        "diffuse_texture": "sRGB",
+        "glossiness_texture": "sRGB",
+        "metalness_texture": "sRGB",
+        "normal_texture": "sRGB",
+        "reflection_texture": "sRGB",
+        "refraction_texture": "sRGB"
+      }
+    }
+  ],
+  "native_textures": {
+    "hxbrop__glass__diffuse.png": "8ff37ea2d1ab337745c99cc54e07a563959b0f32f2352e7fa3e45c9e7333c6b1",
+    "hxbrop__glass__roughness.png": "cc98b7a3aa0b0511d0c7bb8e09b007aea4714c118eaa86c5798eda0622884dcc",
+    "hxbrop__glass__metalness.png": "cbba7817c8a452d6ab134f1a6249d6ad954cdeb66070fda29f7bdb5702a84c88",
+    "hxbrop__glass__normal.png": "61eca1f25983bf7d67f6523fdd863e82d7d7011aae5963e5dc5f1eecd815c230",
+    "hxbrop__glass__ior.exr": "1c875077bcb98b2cf8583a3ef3b100dd9432df29e5ab0c8cf16b39fd94969942",
+    "hxbrop__glass__reflection.png": "3f8a75ce8052b2a2cbac91e934475838ae9e1ad5fae16b0ddb44b1cb5a913879",
+    "hxbrop__glass__refraction.png": "cbba7817c8a452d6ab134f1a6249d6ad954cdeb66070fda29f7bdb5702a84c88"
+  }
+}

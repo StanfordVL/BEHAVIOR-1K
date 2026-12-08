@@ -1,0 +1,38 @@
+{
+  "object": "ceilings/nyewww",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/nyewww__base_link",
+      "obj_sha256": "d4f92dbacc5ccdd8290cc7a8c913bed5bcad6d4c9f434c0a09e885837ad10f8a",
+      "all_faces_count": 100,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.7,
+            "diffuse_reflection_color": [
+              0.83,
+              0.83,
+              0.83
+            ],
+            "specular_reflection_weight": 0.65,
+            "specular_reflection_ior": 1.48,
+            "specular_reflection_roughness": 0.19,
+            "thin_walled": false,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 0.35,
+            "specular_transmission_color": [
+              0.995,
+              0.995,
+              0.995
+            ],
+            "geometry_opacity": 1.0,
+            "enable_opacity": false
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

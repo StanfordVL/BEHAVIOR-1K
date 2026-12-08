@@ -1,0 +1,38 @@
+{
+  "object": "ceilings/srtoah",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/srtoah__base_link",
+      "obj_sha256": "bc8902623c16cfe32a23e3751fc8c2e633ecb63657d1714f186a08394cdc079d",
+      "all_faces_count": 29566,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.7,
+            "diffuse_reflection_color": [
+              0.96,
+              0.96,
+              0.96
+            ],
+            "specular_reflection_weight": 0.65,
+            "specular_reflection_ior": 1.48,
+            "specular_reflection_roughness": 0.26,
+            "thin_walled": false,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 0.35,
+            "specular_transmission_color": [
+              0.995,
+              0.995,
+              0.995
+            ],
+            "geometry_opacity": 1.0,
+            "enable_opacity": false
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ]
+}

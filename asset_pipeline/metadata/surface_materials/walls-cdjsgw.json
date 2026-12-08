@@ -1,0 +1,24 @@
+{
+  "object": "walls/cdjsgw",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/cdjsgw__base_link",
+      "obj_sha256": "57685d7cc2cf41dcaad8d0e1756f6ac64614d5aa197b002f4134c4e8592f8c43",
+      "whole_material": {
+        "name": "Optical_base_link",
+        "shader": "OmniGlass",
+        "inputs": {
+          "glass_ior": 1.559999942779541,
+          "glass_color": [
+            0.7174101534329974,
+            0.7174101534329974,
+            0.7174101534329974
+          ],
+          "frosting_roughness": 0.0,
+          "thin_walled": true
+        },
+        "volume_output": true
+      }
+    }
+  ]
+}

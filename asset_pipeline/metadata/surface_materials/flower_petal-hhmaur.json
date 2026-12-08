@@ -1,0 +1,51 @@
+{
+  "object": "flower_petal/hhmaur",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/hhmaur__base_link",
+      "obj_sha256": "559200176c91e0aa091cea6e99cfb7e5b14bc5a8d10060f5675ddb33d90af85c",
+      "all_faces_count": 57,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.78,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.09,
+            "specular_reflection_roughness": 0.42,
+            "enable_diffuse_transmission": true,
+            "diffuse_transmission_weight": 0.82,
+            "diffuse_transmission_color": [
+              0.93,
+              0.91,
+              0.85
+            ],
+            "enable_opacity": false,
+            "thin_walled": true,
+            "diffuse_transmission_weight_image_alpha_mode": 1
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "hhmaur__base_link__reflection.png",
+              "color_space": "sRGB"
+            },
+            "diffuse_transmission_weight_image": {
+              "file": "hhmaur__base_link__metalness.png",
+              "color_space": "raw"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "hhmaur__base_link__reflection.png": "f905e014ebcb82dfe6002a1b33596efd9afdce3521ab04a9599cf59df5f926e9",
+    "hhmaur__base_link__metalness.png": "fc1214639aa3a2f24c2b73be62cd23983a12403d54fe0eb71c85e72f9b84a71c"
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "object": "jar_of_coffee/bnrvcs",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/bnrvcs__base_link",
+      "obj_sha256": "d7e76870480a82691bd96b3a85072333303d7ec671b219f3b724db94a40e17e5",
+      "all_faces_count": 600,
+      "materials": {
+        "0": {
+          "name": "Optical_base_link",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_roughness_image_alpha_mode": 1,
+            "metalness_image_alpha_mode": 1,
+            "specular_reflection_ior": 1.600000023841858,
+            "thin_walled": false,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 1.0,
+            "specular_transmission_weight_image_alpha_mode": 1,
+            "specular_transmission_color": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "bnrvcs__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "specular_reflection_color_image": {
+              "file": "bnrvcs__base_link__reflection.png",
+              "color_space": "sRGB"
+            },
+            "specular_transmission_weight_image": {
+              "file": "bnrvcs__base_link__refraction.png",
+              "color_space": "sRGB"
+            },
+            "geometry_normal_image": {
+              "file": "bnrvcs__base_link__normal.png",
+              "color_space": "raw"
+            },
+            "metalness_image": {
+              "file": "bnrvcs__base_link__metalness.png",
+              "color_space": "sRGB"
+            },
+            "specular_reflection_roughness_image": {
+              "file": "bnrvcs__base_link__linear_roughness.png",
+              "color_space": "raw"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "bnrvcs__base_link__diffuse.png": "633ac0cd32ab75acec234a2db688a0cade4175fa9e39dbb71511b618c320affc",
+    "bnrvcs__base_link__reflection.png": "cae7c2aa7e17b2dbf989bbd254443aa95044c50a96d97f685cf9d0873a7271d2",
+    "bnrvcs__base_link__refraction.png": "545fbd453f724fde4e8b408751d8c8e62d2145758647fead61d0a59b80a0904d",
+    "bnrvcs__base_link__normal.png": "023452db1aa4cf37e2abe1cd9be06a8cf1a1ca0c1abbf3ee38881916ba49de6f",
+    "bnrvcs__base_link__metalness.png": "bf1ab14c4323fe740d6c45771da1cf330a780953a439f49c155515a05fe20eaf"
+  },
+  "textures": {
+    "bnrvcs__base_link__linear_roughness.png": "bce4a7b7441192b31e01512c6e69f7b19491dd792c728ba94d0ba2fab06a1e83"
+  }
+}
