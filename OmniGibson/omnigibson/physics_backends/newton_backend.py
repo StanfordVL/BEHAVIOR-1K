@@ -2759,7 +2759,7 @@ class NewtonBackend(PhysicsBackend):
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
-                        solver=lambda v: newton.solvers.SolverMuJoCo(model=v, **self._mujoco_solver_kwargs()),
+                        solver=lambda v: self._make_mujoco_solver(v),
                         bodies=rigid_body_indices,
                         joints=list(range(self._model.joint_count)),
                     ),
@@ -2806,7 +2806,7 @@ class NewtonBackend(PhysicsBackend):
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
-                        solver=lambda v: newton.solvers.SolverMuJoCo(model=v, **self._mujoco_solver_kwargs()),
+                        solver=lambda v: self._make_mujoco_solver(v),
                         bodies=rigid_body_indices,
                         joints=list(range(self._model.joint_count)),
                     ),
@@ -2851,7 +2851,7 @@ class NewtonBackend(PhysicsBackend):
             self._mpm_in_place = False
         elif self._model.joint_count > 0:
             try:
-                self._solver = newton.solvers.SolverMuJoCo(self._model, **self._mujoco_solver_kwargs())
+                self._solver = self._make_mujoco_solver(self._model)
                 self._collision_pipeline = self._make_collision_pipeline(
                     newton, max(self._RIGID_CONTACT_MAX, self._solver.get_max_contact_count())
                 )
@@ -2972,6 +2972,27 @@ class NewtonBackend(PhysicsBackend):
 
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
     _RIGID_CONTACT_MAX = 250_000
+
+    def _make_mujoco_solver(self, model):
+        import newton
+
+        solver = newton.solvers.SolverMuJoCo(model, **self._mujoco_solver_kwargs())
+        self._set_mujoco_launch_sizes(solver)
+        return solver
+
+    @staticmethod
+    def _set_mujoco_launch_sizes(solver):
+        """In deterministic mode, fix the thread counts of MuJoCo Warp's line search and blocked Cholesky.
+
+        Both sum inside one thread block, so their rounding depends on the block size. Fixing it keeps the
+        deterministic trajectory independent of the GPU, and 256 / 128 threads (instead of 32) are faster with
+        OmniGibson's single world.
+        """
+        m = getattr(solver, "mjw_model", None)
+        if m is None or not gm.NEWTON_DETERMINISTIC:
+            return
+        m.block_dim.linesearch_iterative = 256
+        m.block_dim.update_gradient_cholesky_blocked = 128
 
     def _mujoco_solver_kwargs(self):
         """An undersized nconmax corrupts heap memory and segfaults later at an unrelated location."""
