@@ -1,0 +1,56 @@
+{
+  "object": "ceilings/edfvqt",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/edfvqt__base_link",
+      "obj_sha256": "e96f1296eeba974d0c06b4a7a598148fa316cd5487e978e36caf22f0af30a644",
+      "uv_sha256": "bd5124ece87a145cf0177f9060ba2f86b1eb7f8aa419b1b7ebaae9668f05e263",
+      "face_material_ids": [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+      ],
+      "materials": {
+        "0": {
+          "name": "Optical_base_link_Slot0",
+          "use_baked_material": true
+        },
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 0.0,
+            "emission_weight": 1.0,
+            "emission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "emission_intensity": 30000.0
+          },
+          "volume_output": true,
+          "textures": {
+            "emission_color_image": {
+              "file": "edfvqt__base_link__emission.exr",
+              "color_space": "raw"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "edfvqt__base_link__emission.exr": "ccb6d442a1ce9ee4e3732ec6e026ee4445f493af5f373553d33605a272e46b90",
+    "edfvqt__base_link__diffuse.png": "59ebe1259d4438c3b958747eb090620c34d765eeaceb90d15b7ad8592da49516",
+    "edfvqt__base_link__roughness.png": "59ebe1259d4438c3b958747eb090620c34d765eeaceb90d15b7ad8592da49516",
+    "edfvqt__base_link__metalness.png": "cd7592746f1652848cda5c7b57e22724f91a703443c94abd5a05ab374ae2b91a",
+    "edfvqt__base_link__normal.png": "6ce1daddec450e05ce63fb9387cdce1fa7caada38eaf0461790806fe322c6f8a",
+    "edfvqt__base_link__ior.exr": "258a1d73353fcb742bb3d3e5d7d01636ccba221f5d21ee0422993a2b4e7a369a",
+    "edfvqt__base_link__reflection.png": "c53ffdf9892d533a250749ab0813eb8f790c8c2490eced72d2924643ada28c04",
+    "edfvqt__base_link__refraction.png": "cd7592746f1652848cda5c7b57e22724f91a703443c94abd5a05ab374ae2b91a"
+  }
+}

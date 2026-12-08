@@ -1,0 +1,26 @@
+{
+  "object": "square_light/bmrewz",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/bmrewz__base_link",
+      "obj_sha256": "b2eeaec1cea55df58f84c7a3895b82da838a7f336fe511769e35d3eed97ba700",
+      "fixture": {
+        "recess_m": 0.0003,
+        "max_gap_m": 0.05,
+        "light_paths": [
+          "meta__base_link_lights_0_0_link/lights/light_0"
+        ],
+        "diffuser": {
+          "file": "bmrewz__base_link__diffuser.png",
+          "sha256": "ea50d5a3ad229eda5397c2243a09b21c8f2a2a1920a176ee8becb9f33dc1f4c2",
+          "thickness_m": 0.0008,
+          "emission_intensity": 1.05
+        }
+      }
+    }
+  ],
+  "textures": {
+    "bmrewz__base_link__diffuser.png": "ea50d5a3ad229eda5397c2243a09b21c8f2a2a1920a176ee8becb9f33dc1f4c2"
+  },
+  "native_textures": {}
+}

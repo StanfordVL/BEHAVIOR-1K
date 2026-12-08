@@ -1,0 +1,58 @@
+{
+  "object": "square_light/hwozjd",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/hwozjd__base_link",
+      "obj_sha256": "5e935c73daac0f76ca1345ac946e6937c1cc62470c75d322840ab4b0c9495446",
+      "uv_sha256": "e00ee8b6b822060b4830429c7e9c19dd7a6f09c5cc02eea296809e45e01a5c15",
+      "face_material_ids": [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+      ],
+      "materials": {
+        "0": {
+          "name": "Optical_base_link_Slot0",
+          "use_baked_material": true
+        },
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 0.0,
+            "emission_weight": 1.0,
+            "emission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "emission_intensity": 3000.0
+          },
+          "volume_output": true,
+          "textures": {
+            "emission_color_image": {
+              "file": "hwozjd__base_link__emission.exr",
+              "color_space": "raw"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "hwozjd__base_link__emission.exr": "e98f8ec1be0453f942f9979241ba2bc36c8fb2282da3ca2bfdc2a94949a8125c",
+    "hwozjd__base_link__diffuse.png": "75f52f158fa2e203f2838e56ce649f86b52928dc1914d778f112c448f057cb00",
+    "hwozjd__base_link__roughness.png": "c53d83079ffe499df3f22f5c231e7f72fb0496982de2bc96f24ea864c66acf22",
+    "hwozjd__base_link__metalness.png": "84570a93392d0eb0f4f3dfb513c49cb953ef45604b83a5db3c61b1deb883ffe3",
+    "hwozjd__base_link__normal.png": "6da8d05004107d336c87a7ff51e643b593541a18c3cd5f0dd9249d2ccfb2f1dc",
+    "hwozjd__base_link__ior.exr": "917adb347535fa174ab042018bb0f20eefd6a3b295b8bcf1708b1917983996a7",
+    "hwozjd__base_link__reflection.png": "62a34128dac8c06a855fa1c80aaea22a1f2ccfb45b47f550d5af34fc114101f3",
+    "hwozjd__base_link__refraction.png": "05563eaa3d9092be2feeac86417b2c455a3684874d90eb093ae835c4bf6ed46d"
+  }
+}

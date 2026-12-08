@@ -1,0 +1,71 @@
+{
+  "object": "walls/bfdewd",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/bfdewd__base_link",
+      "obj_sha256": "4566f22df6d549cd99a8168a4daf077172de1fef9b77ac4b1968e3549c433637",
+      "uv_sha256": "3ab7a98536213bae9d73420fdd9031f243b648b4dd18a991a79aa1ca88bdf5dc",
+      "face_material_ids": [
+        0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 0, 0, 2, 2, 2, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 2, 2, 0,
+        0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1
+      ],
+      "materials": {
+        "0": {
+          "name": "Optical_base_link_Slot0",
+          "use_baked_material": true
+        },
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 0.0,
+            "emission_weight": 1.0,
+            "emission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "emission_intensity": 3000.0
+          },
+          "volume_output": true,
+          "textures": {
+            "emission_color_image": {
+              "file": "bfdewd__base_link__emission.exr",
+              "color_space": "raw"
+            }
+          }
+        },
+        "2": {
+          "name": "Optical_base_link_Slot2",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 1.0,
+            "specular_reflection_roughness": 0.0,
+            "specular_reflection_ior": 1.600000023841858,
+            "enable_specular_transmission": true,
+            "specular_transmission_weight": 1.0,
+            "specular_transmission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "thin_walled": false
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "bfdewd__base_link__emission.exr": "527e5a188d27227ba6fdf798ef7d59b4dc174d555fbe7076b8a97d49338f08ce",
+    "bfdewd__base_link__diffuse.png": "4e37bbc6b6fb9c0ee1ad1a2743d52bd3c5e2317c9cc86c6e83639c7e8af3bdff",
+    "bfdewd__base_link__roughness.png": "33be17a83adedba007a8bf7f8d39ef851e2da03f48b2f9c32595570576205325",
+    "bfdewd__base_link__metalness.png": "da7155c44d4807e91174714e57c1916530e327134d964b1068b840b39e3deca8",
+    "bfdewd__base_link__normal.png": "51ea67632e4de51c49eb960ee254b8715330f7597bceb3580cab9ded217985aa",
+    "bfdewd__base_link__ior.exr": "1d453cdb60b514ed68b73d5a725630b1f7529ad3c251f68dfbd017382976cfe9",
+    "bfdewd__base_link__reflection.png": "0d1ca9b51374153ee10012f9c15a06efdeddd1c254dd31b19c816c8e3459b4c4",
+    "bfdewd__base_link__refraction.png": "9816aa8e95583dc23cd5b127d1e00bbe7038f6cf1ce91db73da845560b3ebfb6"
+  }
+}

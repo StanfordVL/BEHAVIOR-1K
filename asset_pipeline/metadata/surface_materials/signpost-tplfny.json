@@ -1,0 +1,20 @@
+{
+  "object": "signpost/tplfny",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/tplfny__base_link",
+      "obj_sha256": "383b71d2e5cdd0b220f98295ac02d15e80e376a754ac4c143d2c21163a30c6a0",
+      "fixture": {
+        "recess_m": 0.0004,
+        "shadow_inset_m": 0.0013,
+        "max_gap_m": 0.02,
+        "light_paths": [
+          "meta__base_link_lights_0_0_link/lights/light_0",
+          "meta__base_link_lights_1_0_link/lights/light_0"
+        ]
+      }
+    }
+  ],
+  "textures": {},
+  "native_textures": {}
+}

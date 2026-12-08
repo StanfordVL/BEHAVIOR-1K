@@ -1,0 +1,55 @@
+{
+  "object": "walls/huoqsn",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/huoqsn__base_link",
+      "obj_sha256": "f38d4177ebdac7d647a6bc4fd14989e306afe20eba774e3959ce9642aadbc4a4",
+      "uv_sha256": "a6d6ef37e95adc4b42e45fa665c5a25c1ca924871909a948d42fe7d7e1404d77",
+      "face_material_ids": [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1,
+        1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+      ],
+      "materials": {
+        "0": {
+          "name": "Optical_base_link_Slot0",
+          "use_baked_material": true
+        },
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 0.0,
+            "emission_weight": 1.0,
+            "emission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "emission_intensity": 3000.0
+          },
+          "volume_output": true,
+          "textures": {
+            "emission_color_image": {
+              "file": "huoqsn__base_link__emission.exr",
+              "color_space": "raw"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "huoqsn__base_link__emission.exr": "f16f7e8e73d7189f96fcacf3ed77d4842141dafe35a6a0ab5386f1cb41498563",
+    "huoqsn__base_link__diffuse.png": "62fbffa319679f19f8652111ad9b25c3246824ed364cc9b690239027301705c1",
+    "huoqsn__base_link__roughness.png": "011305c4685706c41fc4c7a938ceb2e85b2c95ffb73570c35d1bf545870430eb",
+    "huoqsn__base_link__metalness.png": "e5620d4b96fb74cd6b6a752b324587c207aa6296600c6e03c3d8dd75957b1a6a",
+    "huoqsn__base_link__normal.png": "41df2cd8d821796ddec035cc70cea4845b27469a1f6c1d25adab7a7ea282566d",
+    "huoqsn__base_link__ior.exr": "1e4f642688053652e257f1af25971b9edb2a1f73b2314e93361217c8b3e47ad7",
+    "huoqsn__base_link__reflection.png": "291f2ce7a19f435afdf84db4bb07a5dc637f7ff7e68429b7fc61f159af5e83c6",
+    "huoqsn__base_link__refraction.png": "908d418e76d9da62fa2517b935435b89c1bf16c064b3f73ac3a6d9f930cbd9a4"
+  }
+}
