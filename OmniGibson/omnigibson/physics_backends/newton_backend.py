@@ -1340,6 +1340,7 @@ class _NewtonPhysicsSimView:
 
 class NewtonBackend(PhysicsBackend):
     supports_contact_reporting = True
+    merges_control_targets_on_device = True
 
     # Imported object joints are zero-gain DOFs that drift under contact/gravity without passive damping.
     _PASSIVE_OBJECT_JOINT_KD = 5.0

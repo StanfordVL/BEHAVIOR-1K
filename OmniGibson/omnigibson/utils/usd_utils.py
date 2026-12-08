@@ -2303,6 +2303,36 @@ def _defers_host_copies(tensor):
     return tensor.is_cuda and cb.arr_type is np.ndarray
 
 
+class _TargetWrites:
+    """
+    One step's writes into a control target array (e.g. dof_velocity_targets), kept apart from the array's current
+    values: those are on the GPU, and reading them to the host waits for it. merged() puts the writes over a snapshot of
+    the current values on the GPU: the same array as writing into a host copy of the current values.
+    """
+
+    def __init__(self, current):
+        self.current = current.clone()
+        self._new_buffers()
+
+    def _new_buffers(self):
+        # Pinned, so that merged() copies them to the GPU without waiting for it; fresh ones after each merged(), as
+        # the copies may still be pending (the pinned memory allocator reuses a buffer only once its copies are done)
+        self._values = th.zeros(self.current.shape, dtype=self.current.dtype, pin_memory=True)
+        self._written = th.zeros(self.current.shape, dtype=th.bool, pin_memory=True)
+        self.values, self.written = self._values.numpy(), self._written.numpy()
+
+    def __setitem__(self, index, value):
+        self.values[index] = value
+        self.written[index] = True
+
+    def merged(self):
+        device = self.current.device
+        written = self._written.to(device, non_blocking=True)
+        self.current = th.where(written, self._values.to(device, non_blocking=True), self.current)
+        self._new_buffers()
+        return self.current
+
+
 class BatchControlViewAPIImpl:
     """
     A centralized view that allows for reading and writing to an ArticulationView that covers multiple
@@ -2416,27 +2446,36 @@ class BatchControlViewAPIImpl:
             self._written_rows_cache[key] = cached
         return cached[1]
 
+    def _ensure_targets(self, key, getter):
+        """Caches target array @key (read with @getter) for this step's writes, as a _TargetWrites if it is on the GPU."""
+        if key in self._read_cache:
+            return
+        tensor = getter()
+        if _defers_host_copies(tensor) and og.sim.physics_backend.merges_control_targets_on_device:
+            self._read_cache[key] = _TargetWrites(tensor)
+        else:
+            self._read_cache[key] = cb.from_torch(tensor)
+
+    def _targets_for_backend(self, key):
+        """The cached target array @key with this step's writes, as a torch tensor for the physics backend."""
+        targets = self._read_cache[key]
+        return targets.merged() if isinstance(targets, _TargetWrites) else cb.to_torch(targets)
+
     def flush_control(self):
         if "dof_position_targets" in self._write_idx_cache:
             pos_indices = self._written_rows("dof_position_targets")
-            pos_targets = self._read_cache["dof_position_targets"]
-            og.sim.physics_backend.set_dof_position_targets(
-                self._view, cb.to_torch(pos_targets), cb.to_torch(pos_indices)
-            )
+            pos_targets = self._targets_for_backend("dof_position_targets")
+            og.sim.physics_backend.set_dof_position_targets(self._view, pos_targets, cb.to_torch(pos_indices))
 
         if "dof_velocity_targets" in self._write_idx_cache:
             vel_indices = self._written_rows("dof_velocity_targets")
-            vel_targets = self._read_cache["dof_velocity_targets"]
-            og.sim.physics_backend.set_dof_velocity_targets(
-                self._view, cb.to_torch(vel_targets), cb.to_torch(vel_indices)
-            )
+            vel_targets = self._targets_for_backend("dof_velocity_targets")
+            og.sim.physics_backend.set_dof_velocity_targets(self._view, vel_targets, cb.to_torch(vel_indices))
 
         if "dof_actuation_forces" in self._write_idx_cache:
             eff_indices = self._written_rows("dof_actuation_forces")
-            eff_targets = self._read_cache["dof_actuation_forces"]
-            og.sim.physics_backend.set_dof_actuation_forces(
-                self._view, cb.to_torch(eff_targets), cb.to_torch(eff_indices)
-            )
+            eff_targets = self._targets_for_backend("dof_actuation_forces")
+            og.sim.physics_backend.set_dof_actuation_forces(self._view, eff_targets, cb.to_torch(eff_indices))
 
     def initialize_view(self):
         # First, get all of the controllable objects in the scene (avoiding circular import)
@@ -2484,8 +2523,7 @@ class BatchControlViewAPIImpl:
         idx = self._idx[prim_path]
 
         # Load the current targets.
-        if "dof_position_targets" not in self._read_cache:
-            self._read_cache["dof_position_targets"] = cb.from_torch(self._view.get_dof_position_targets())
+        self._ensure_targets("dof_position_targets", self._view.get_dof_position_targets)
 
         # Update the target
         self._read_cache["dof_position_targets"][idx, indices] = positions
@@ -2498,8 +2536,7 @@ class BatchControlViewAPIImpl:
         idx = self._idx[prim_path]
 
         # Load the current targets.
-        if "dof_velocity_targets" not in self._read_cache:
-            self._read_cache["dof_velocity_targets"] = cb.from_torch(self._view.get_dof_velocity_targets())
+        self._ensure_targets("dof_velocity_targets", self._view.get_dof_velocity_targets)
 
         # Update the target
         self._read_cache["dof_velocity_targets"][idx, indices] = velocities
@@ -2512,8 +2549,7 @@ class BatchControlViewAPIImpl:
         idx = self._idx[prim_path]
 
         # Load the current targets.
-        if "dof_actuation_forces" not in self._read_cache:
-            self._read_cache["dof_actuation_forces"] = cb.from_torch(self._view.get_dof_actuation_forces())
+        self._ensure_targets("dof_actuation_forces", self._view.get_dof_actuation_forces)
 
         # Update the target
         self._read_cache["dof_actuation_forces"][idx, indices] = efforts
@@ -2550,24 +2586,21 @@ class BatchControlViewAPIImpl:
             controls: (N_enabled, len(dof_idx)) compute-backend array — pre-stacked by controller
             dof_idx: DOF column indices (cb.arr_type)
         """
-        if "dof_position_targets" not in self._read_cache:
-            self._read_cache["dof_position_targets"] = cb.from_torch(self._view.get_dof_position_targets())
+        self._ensure_targets("dof_position_targets", self._view.get_dof_position_targets)
         targets = self._read_cache["dof_position_targets"]
         row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = controls
         self._write_idx_cache["dof_position_targets"].update(enabled_rows)
 
     def set_all_joint_velocity_targets(self, enabled_rows, velocities, dof_idx):
-        if "dof_velocity_targets" not in self._read_cache:
-            self._read_cache["dof_velocity_targets"] = cb.from_torch(self._view.get_dof_velocity_targets())
+        self._ensure_targets("dof_velocity_targets", self._view.get_dof_velocity_targets)
         targets = self._read_cache["dof_velocity_targets"]
         row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = velocities
         self._write_idx_cache["dof_velocity_targets"].update(enabled_rows)
 
     def set_all_joint_efforts(self, enabled_rows, efforts, dof_idx):
-        if "dof_actuation_forces" not in self._read_cache:
-            self._read_cache["dof_actuation_forces"] = cb.from_torch(self._view.get_dof_actuation_forces())
+        self._ensure_targets("dof_actuation_forces", self._view.get_dof_actuation_forces)
         targets = self._read_cache["dof_actuation_forces"]
         row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = efforts
