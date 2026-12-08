@@ -4389,11 +4389,14 @@ class NewtonBackend(PhysicsBackend):
         Adds every contact's @force into the output cells of the views laid out by @layout (see _contact_group_layout)
         in @flat: forward pairs (+force), then reverse pairs (-force), each cell in contact order, as computing one
         view alone does. The views' cells are disjoint. @base (int, or a (1, n_contacts) long tensor) offsets each
-        contact's cells; pairs outside a view go to row @spare (instead of boolean-mask indexing, which waits for
-        the GPU).
+        contact's cells; pairs outside a view go to rows @spare onwards, one row each (instead of boolean-mask indexing,
+        which waits for the GPU): @flat needs @spare + n_views * n_contacts rows (see _contact_cells_buffer). One row
+        each, as the accumulation sums each row's entries serially in one thread: a shared spare row would gather
+        nearly every (view, contact) pair of many views. A real cell's entries, and their order, are the same.
         """
         rows, cols, widths, offsets = layout[:4]
         b0, b1 = body0 + 1, body1 + 1
+        spare = spare + th.arange(rows.shape[0] * body0.shape[-1], device=body0.device).view(rows.shape[0], -1)
         if kind == "matrix":
             r0, c1 = rows[:, b0], cols[:, b1]
             r1, c0 = rows[:, b1], cols[:, b0]
@@ -4409,12 +4412,17 @@ class NewtonBackend(PhysicsBackend):
         flat.index_put_((fwd_idx.reshape(-1),), force.repeat(n_views, 1), accumulate=True)
         flat.index_put_((rev_idx.reshape(-1),), (-force).repeat(n_views, 1), accumulate=True)
 
+    @staticmethod
+    def _contact_cells_buffer(n_cells, n_views, n_contacts, device):
+        """Zeroed (n_cells + spare rows, 3) output of _accumulate_contact_cells for @n_views views and @n_contacts."""
+        return th.zeros((n_cells + n_views * n_contacts, 3), device=device, dtype=th.float32)
+
     def _compute_contact_batch(self, group, kind):
         """{id(view): result} for every view in @group (see _batched_contact_result)."""
         body0, body1, force = self._contact_body_data()
         layout = self._contact_group_layout(group, kind)
         offsets_list, total = layout[4], layout[5]
-        flat = th.zeros((total + 1, 3), device=force.device, dtype=force.dtype)
+        flat = self._contact_cells_buffer(total, len(group), body0.shape[0], force.device)
         self._accumulate_contact_cells(flat, layout, kind, body0, body1, force, base=0, spare=total)
         out = {}
         for v, start in zip(group, offsets_list):
@@ -4523,9 +4531,9 @@ class NewtonBackend(PhysicsBackend):
             return out
         layout = self._contact_group_layout(group, kind)
         rows, offsets_list, total = layout[0], layout[4], layout[5]
-        flat = th.zeros((S * total + 1, 3), device=rows.device, dtype=th.float32)
         counts = snap["counts_host"] if snap is not None else None
         segs = [(k, slot, counts[slot]) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0]
+        flat = self._contact_cells_buffer(S * total, len(group), sum(n for _, _, n in segs), rows.device)
         if segs:
             shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segs]).long()
             shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segs]).long()
