@@ -1,6 +1,6 @@
 outs:
-- md5: e790201e98b69170d40b476e4b7e6947.dir
-  size: 348018092
-  nfiles: 1227
+- md5: 531d9fe1eecfbc8707be41cf93d49f29.dir
+  size: 352049642
+  nfiles: 1248
   path: bakery
   hash: md5

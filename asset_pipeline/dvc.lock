@@ -11,8 +11,8 @@ stages:
       size: 17969
     - path: cad/scenes/Beechwood_0_garden/processed.max
       hash: md5
-      md5: e278f3ff13a00032c9dd57afb5f17b95
-      size: 254476128
+      md5: f106df4ff3b85429ba5a99a308336923
+      size: 258809856
     outs:
     - path: cad/scenes/Beechwood_0_garden/artifacts/object_list.json
       hash: md5
@@ -113,8 +113,8 @@ stages:
       size: 17969
     - path: cad/scenes/Ihlen_0_int/processed.max
       hash: md5
-      md5: 508111fbfe9408579439519b5d3ec20d
-      size: 47455100
+      md5: 45487a26746a312d5ae7d03c9d921444
+      size: 47870788
     outs:
     - path: cad/scenes/Ihlen_0_int/artifacts/object_list.json
       hash: md5
@@ -147,8 +147,8 @@ stages:
       size: 17969
     - path: cad/scenes/Merom_0_garden/processed.max
       hash: md5
-      md5: 9f72abcf00e10c7e024b367ce30ed57b
-      size: 119469504
+      md5: 26d1ede00dfb70906ea3195a78fe6ada
+      size: 120144566
     outs:
     - path: cad/scenes/Merom_0_garden/artifacts/object_list.json
       hash: md5
@@ -198,8 +198,8 @@ stages:
       size: 17969
     - path: cad/scenes/Pomaria_0_garden/processed.max
       hash: md5
-      md5: bc7c386dc482823b97a4683a48bb5d10
-      size: 194387088
+      md5: c7b81b1a6da3382a23eafb86fd791188
+      size: 197607424
     outs:
     - path: cad/scenes/Pomaria_0_garden/artifacts/object_list.json
       hash: md5
@@ -266,8 +266,8 @@ stages:
       size: 17969
     - path: cad/scenes/Rs_garden/processed.max
       hash: md5
-      md5: 4fbd590db2e98462a6df57df7dcca43a
-      size: 118759786
+      md5: 34874ef379bd1921ea4f54412eded3ce
+      size: 119577172
     outs:
     - path: cad/scenes/Rs_garden/artifacts/object_list.json
       hash: md5
@@ -301,8 +301,8 @@ stages:
       size: 17969
     - path: cad/scenes/Wainscott_0_garden/processed.max
       hash: md5
-      md5: bd90aa28bc65a3647bb8c41ed9435981
-      size: 259095472
+      md5: 6ece685a3afce330c9b90600b1c3a66f
+      size: 259732878
     outs:
     - path: cad/scenes/Wainscott_0_garden/artifacts/object_list.json
       hash: md5
@@ -353,8 +353,8 @@ stages:
       size: 17969
     - path: cad/scenes/commercial_kitchen_fire_extinguisher/processed.max
       hash: md5
-      md5: c13e03f711858af95a319afcefcf9780
-      size: 104709736
+      md5: c4c8f5ba880bf44b0cbb9f08a76f1f01
+      size: 107458560
     outs:
     - path: 
         cad/scenes/commercial_kitchen_fire_extinguisher/artifacts/object_list.json
@@ -372,8 +372,8 @@ stages:
       size: 17969
     - path: cad/scenes/commercial_kitchen_pans/processed.max
       hash: md5
-      md5: 0fd5a49d00f732918989d2fad1120113
-      size: 92930250
+      md5: e66341b254718d59e69b549280d84c70
+      size: 93504254
     outs:
     - path: cad/scenes/commercial_kitchen_pans/artifacts/object_list.json
       hash: md5
@@ -407,8 +407,8 @@ stages:
       size: 17969
     - path: cad/scenes/grocery_store_asian/processed.max
       hash: md5
-      md5: 58c491f919187e4cb99eb2005c7776bd
-      size: 174402160
+      md5: 28ec32b8c86a5c5ec3a16a171c70e0d4
+      size: 177679600
     outs:
     - path: cad/scenes/grocery_store_asian/artifacts/object_list.json
       hash: md5
@@ -425,8 +425,8 @@ stages:
       size: 17969
     - path: cad/scenes/grocery_store_cafe/processed.max
       hash: md5
-      md5: 154434fc71aa87776e0345a24a4f0fbb
-      size: 151893000
+      md5: ad531d4632086d674840052798267bb6
+      size: 166064614
     outs:
     - path: cad/scenes/grocery_store_cafe/artifacts/object_list.json
       hash: md5
@@ -443,8 +443,8 @@ stages:
       size: 17969
     - path: cad/scenes/grocery_store_convenience/processed.max
       hash: md5
-      md5: 349dbfcb1daad2439b957386c6e232ff
-      size: 29209454
+      md5: 141fd150bd4c05d8f356c3ec1ea33e70
+      size: 30106298
     outs:
     - path: cad/scenes/grocery_store_convenience/artifacts/object_list.json
       hash: md5
@@ -461,13 +461,13 @@ stages:
       size: 17969
     - path: cad/scenes/grocery_store_half_stocked/processed.max
       hash: md5
-      md5: 90820ccba1f6f1566e9ab3b4561012c3
-      size: 27341618
+      md5: 978317467db9963f7b1c3b456cd12be9
+      size: 28698274
     outs:
     - path: cad/scenes/grocery_store_half_stocked/artifacts/object_list.json
       hash: md5
-      md5: 297a3068d28bc2dfa74d15487ca97f9d
-      size: 2581746
+      md5: 1637977f4fa36e91d6b12fb5fa61e506
+      size: 2581727
   object_list@scenes/hall_arch_wood:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hall_arch_wood/processed.max b1k_pipeline/max/object_list.py
@@ -478,8 +478,8 @@ stages:
       size: 17969
     - path: cad/scenes/hall_arch_wood/processed.max
       hash: md5
-      md5: 462eb72ef87ec0cb5586d31f96142ec2
-      size: 12981484
+      md5: ad4796516f5123c2c24f702c56ad85ad
+      size: 13521136
     outs:
     - path: cad/scenes/hall_arch_wood/artifacts/object_list.json
       hash: md5
@@ -496,8 +496,8 @@ stages:
       size: 17969
     - path: cad/scenes/hall_conference_large/processed.max
       hash: md5
-      md5: d423dc3a145594174e00237b238c2e4a
-      size: 31177456
+      md5: 84f1af741d6d60f6c269e7c0828b1497
+      size: 31575048
     outs:
     - path: cad/scenes/hall_conference_large/artifacts/object_list.json
       hash: md5
@@ -514,8 +514,8 @@ stages:
       size: 17969
     - path: cad/scenes/hall_glass_ceiling/processed.max
       hash: md5
-      md5: c748835f004da8945c0e9252e1b4451e
-      size: 22168840
+      md5: 75eaa4f3d73b4774836a92995b4b6cfe
+      size: 22806528
     outs:
     - path: cad/scenes/hall_glass_ceiling/artifacts/object_list.json
       hash: md5
@@ -532,12 +532,12 @@ stages:
       size: 17969
     - path: cad/scenes/hall_train_station/processed.max
       hash: md5
-      md5: 9a7913fccde2c9d40be8b04a42817702
-      size: 60768042
+      md5: 00e5fcf79b22295d57adcaf74227e1c3
+      size: 62071734
     outs:
     - path: cad/scenes/hall_train_station/artifacts/object_list.json
       hash: md5
-      md5: c36c0665b4a2248ff80406a2b4077193
+      md5: 01048f4ceb98e7a3855d92031e36eb16
       size: 100407
   object_list@scenes/hotel_gym_spa:
     cmd: python b1k_pipeline/batch_3dsmax.py 
@@ -549,8 +549,8 @@ stages:
       size: 17969
     - path: cad/scenes/hotel_gym_spa/processed.max
       hash: md5
-      md5: d8e2f9b34998ebb32d5fc6a3be975f06
-      size: 170681190
+      md5: 3d47e15a7492e30d7f047b7ba7c6b733
+      size: 174804516
     outs:
     - path: cad/scenes/hotel_gym_spa/artifacts/object_list.json
       hash: md5
@@ -566,8 +566,8 @@ stages:
       size: 17969
     - path: cad/scenes/hotel_suite_large/processed.max
       hash: md5
-      md5: 3559f4690236583a4fcb8e8e82c0e746
-      size: 139003590
+      md5: 2605b1afdb19c83e1628c3c2166c36ed
+      size: 141687866
     outs:
     - path: cad/scenes/hotel_suite_large/artifacts/object_list.json
       hash: md5
@@ -583,8 +583,8 @@ stages:
       size: 17969
     - path: cad/scenes/hotel_suite_small/processed.max
       hash: md5
-      md5: 18cb90db973346153fbd8c4f8ed1bc9d
-      size: 44054272
+      md5: 3701ecde834e8a138955f4854ab20dcd
+      size: 44955976
     outs:
     - path: cad/scenes/hotel_suite_small/artifacts/object_list.json
       hash: md5
@@ -601,8 +601,8 @@ stages:
       size: 17969
     - path: cad/scenes/house_double_floor_lower/processed.max
       hash: md5
-      md5: 39a0ea3533e44836c01e7ff492f7e953
-      size: 268040516
+      md5: ccd17cedb05189ae3ab1b774d656fa0d
+      size: 272529794
     outs:
     - path: cad/scenes/house_double_floor_lower/artifacts/object_list.json
       hash: md5
@@ -619,8 +619,8 @@ stages:
       size: 17969
     - path: cad/scenes/house_double_floor_upper/processed.max
       hash: md5
-      md5: 0ed38d7d4797ad767ee2e310f8cfc36c
-      size: 190561236
+      md5: 0d727221679cecf47c54d1c588fb6824
+      size: 200568820
     outs:
     - path: cad/scenes/house_double_floor_upper/artifacts/object_list.json
       hash: md5
@@ -637,8 +637,8 @@ stages:
       size: 17969
     - path: cad/scenes/house_single_floor/processed.max
       hash: md5
-      md5: ee31c7c405f409978a4911dfcd5cb939
-      size: 610726760
+      md5: d06f4fef61e9ca76d6c85f7be8ebe832
+      size: 613244928
     outs:
     - path: cad/scenes/house_single_floor/artifacts/object_list.json
       hash: md5
@@ -654,8 +654,8 @@ stages:
       size: 17969
     - path: cad/scenes/office_bike/processed.max
       hash: md5
-      md5: 93ca7ce401ad00bd2dca9b3dac86f279
-      size: 169622398
+      md5: abfde40051a20271e19f9f19961ea704
+      size: 171996936
     outs:
     - path: cad/scenes/office_bike/artifacts/object_list.json
       hash: md5
@@ -672,8 +672,8 @@ stages:
       size: 17969
     - path: cad/scenes/office_cubicles_left/processed.max
       hash: md5
-      md5: c5a0f7c676be6c35d7018018443d1d15
-      size: 78682488
+      md5: 386ed0bfe470ef1ad3f88ed5af66c630
+      size: 80871424
     outs:
     - path: cad/scenes/office_cubicles_left/artifacts/object_list.json
       hash: md5
@@ -690,8 +690,8 @@ stages:
       size: 17969
     - path: cad/scenes/office_cubicles_right/processed.max
       hash: md5
-      md5: 55e58f89bcc156b8cf88aa175a391336
-      size: 62597734
+      md5: b4241d6c515f15b5ea337c837aac6f5e
+      size: 68767398
     outs:
     - path: cad/scenes/office_cubicles_right/artifacts/object_list.json
       hash: md5
@@ -707,8 +707,8 @@ stages:
       size: 17969
     - path: cad/scenes/office_large/processed.max
       hash: md5
-      md5: 3d4e9e8e496bfab0cdbef86be3807529
-      size: 131484134
+      md5: 2a0d259aae275e79092036c3fcc2570a
+      size: 133857280
     outs:
     - path: cad/scenes/office_large/artifacts/object_list.json
       hash: md5
@@ -725,8 +725,8 @@ stages:
       size: 17969
     - path: cad/scenes/office_vendor_machine/processed.max
       hash: md5
-      md5: 19679ea3f6172c6ccee3463b48c08c94
-      size: 83420474
+      md5: a9754eae6cf06a5ba277efe7ee0c16e6
+      size: 85180416
     outs:
     - path: cad/scenes/office_vendor_machine/artifacts/object_list.json
       hash: md5
@@ -743,8 +743,8 @@ stages:
       size: 17969
     - path: cad/scenes/public_restroom_blue/processed.max
       hash: md5
-      md5: 752b2a1e870610a2efffb204d2256657
-      size: 11171574
+      md5: 6fa615d47c2df577f83f067c22810a17
+      size: 11518248
     outs:
     - path: cad/scenes/public_restroom_blue/artifacts/object_list.json
       hash: md5
@@ -779,8 +779,8 @@ stages:
       size: 17969
     - path: cad/scenes/public_restroom_futuristic/processed.max
       hash: md5
-      md5: fe7f9645a8b7f58d480d72c91259a8d9
-      size: 13293820
+      md5: 506fe8e68e74e14dbb68c8f21cbd48df
+      size: 13662618
     outs:
     - path: cad/scenes/public_restroom_futuristic/artifacts/object_list.json
       hash: md5
@@ -797,8 +797,8 @@ stages:
       size: 17969
     - path: cad/scenes/public_restroom_marble/processed.max
       hash: md5
-      md5: f5a0b3a126682419c86a9bc6dd8d188e
-      size: 12279300
+      md5: 9d33df01e7ddb09efc0a1e212469917c
+      size: 12627168
     outs:
     - path: cad/scenes/public_restroom_marble/artifacts/object_list.json
       hash: md5
@@ -815,8 +815,8 @@ stages:
       size: 17969
     - path: cad/scenes/public_restroom_white/processed.max
       hash: md5
-      md5: 74e43bcc19e90bcf332421c679dde2e7
-      size: 23185552
+      md5: fa0555edecd3489d777023bf323548b6
+      size: 23515316
     outs:
     - path: cad/scenes/public_restroom_white/artifacts/object_list.json
       hash: md5
@@ -832,8 +832,8 @@ stages:
       size: 17969
     - path: cad/scenes/restaurant_asian/processed.max
       hash: md5
-      md5: dff805cb9a3edf95fa85993f27ce1337
-      size: 89018652
+      md5: 5328ff33d44ddfb2290d3b3c47917970
+      size: 117999920
     outs:
     - path: cad/scenes/restaurant_asian/artifacts/object_list.json
       hash: md5
@@ -849,8 +849,8 @@ stages:
       size: 17969
     - path: cad/scenes/restaurant_brunch/processed.max
       hash: md5
-      md5: ae06caf79eb1ffca575c7f084625a6db
-      size: 193734852
+      md5: 1dfc62d1fc849a1dc6e337cd3b045546
+      size: 203309056
     outs:
     - path: cad/scenes/restaurant_brunch/artifacts/object_list.json
       hash: md5
@@ -867,8 +867,8 @@ stages:
       size: 17969
     - path: cad/scenes/restaurant_cafeteria/processed.max
       hash: md5
-      md5: 766ddc8a97d17dc1ae10b0b70ae29c02
-      size: 130489516
+      md5: bb7d42f817a5b995a6432a664ebce93f
+      size: 132780032
     outs:
     - path: cad/scenes/restaurant_cafeteria/artifacts/object_list.json
       hash: md5
@@ -884,8 +884,8 @@ stages:
       size: 17969
     - path: cad/scenes/restaurant_diner/processed.max
       hash: md5
-      md5: 1dfb51842f1fb26008d3f28597d9ca38
-      size: 33199730
+      md5: 40087f8b11fe327c49f070a11165bcfd
+      size: 37920886
     outs:
     - path: cad/scenes/restaurant_diner/artifacts/object_list.json
       hash: md5
@@ -901,8 +901,8 @@ stages:
       size: 17969
     - path: cad/scenes/restaurant_hotel/processed.max
       hash: md5
-      md5: 5aaac755ffdbfa83cad877bd944ca1d1
-      size: 86938520
+      md5: 0ee7ea43cab4dcf16f557b7fdb2c2fcb
+      size: 88424448
     outs:
     - path: cad/scenes/restaurant_hotel/artifacts/object_list.json
       hash: md5
@@ -918,8 +918,8 @@ stages:
       size: 17969
     - path: cad/scenes/restaurant_urban/processed.max
       hash: md5
-      md5: ca8cc026c873eca4c0180bdb6aae4cfe
-      size: 206430818
+      md5: e63c6c2af7ac1ab5ee86bfa16fda3ac0
+      size: 371134464
     outs:
     - path: cad/scenes/restaurant_urban/artifacts/object_list.json
       hash: md5
@@ -935,8 +935,8 @@ stages:
       size: 17969
     - path: cad/scenes/school_biology/processed.max
       hash: md5
-      md5: 6d8327255dd3a085384d7802a32eba9a
-      size: 156021572
+      md5: 00bc6c4fa1435eb7822a33ccca6dca06
+      size: 158529792
     outs:
     - path: cad/scenes/school_biology/artifacts/object_list.json
       hash: md5
@@ -952,13 +952,13 @@ stages:
       size: 17969
     - path: cad/scenes/school_chemistry/processed.max
       hash: md5
-      md5: 5831a3c89fbb69ddfeaef5433a60093a
-      size: 143808264
+      md5: ca001c174e3f57c47968681adf1d22d7
+      size: 147023766
     outs:
     - path: cad/scenes/school_chemistry/artifacts/object_list.json
       hash: md5
-      md5: ad22f7d48740b59af399ccd3bc7df07c
-      size: 731780
+      md5: d614401121f4e766c57e38bbee4516da
+      size: 731786
   object_list@scenes/school_computer_lab_and_infirmary:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/school_computer_lab_and_infirmary/processed.max 
@@ -970,8 +970,8 @@ stages:
       size: 17969
     - path: cad/scenes/school_computer_lab_and_infirmary/processed.max
       hash: md5
-      md5: 3f95eea9adc5d59d9cf35336cb71d7db
-      size: 123118664
+      md5: feda4187b40e20ed5d67778465bb1083
+      size: 125939078
     outs:
     - path: 
         cad/scenes/school_computer_lab_and_infirmary/artifacts/object_list.json
@@ -988,8 +988,8 @@ stages:
       size: 17969
     - path: cad/scenes/school_geography/processed.max
       hash: md5
-      md5: 7c9b3fd49217d1432cfa38ae485d8a89
-      size: 95849448
+      md5: 3f980ad7c366c569131221a2979ba61c
+      size: 97241910
     outs:
     - path: cad/scenes/school_geography/artifacts/object_list.json
       hash: md5
@@ -1005,8 +1005,8 @@ stages:
       size: 17969
     - path: cad/scenes/school_gym/processed.max
       hash: md5
-      md5: b1fbf49491d7c2879a1194d4069922ee
-      size: 59688640
+      md5: 1048b00862f2e3abaf2639603c4678da
+      size: 59522680
     outs:
     - path: cad/scenes/school_gym/artifacts/object_list.json
       hash: md5
@@ -1138,8 +1138,8 @@ stages:
       size: 7650
     - path: cad/objects/procedural-aa/artifacts/object_list.json
       hash: md5
-      md5: eb9eac814eb403980c443310f98564e6
-      size: 332290
+      md5: 5c4f6debce8268a52b21ff725cf9464a
+      size: 332288
     - path: cad/objects/school_objects-aa/artifacts/object_list.json
       hash: md5
       md5: 9d4fabd2d9beb97515571ae896ec0245
@@ -1263,8 +1263,8 @@ stages:
       size: 1350301
     - path: cad/scenes/grocery_store_half_stocked/artifacts/object_list.json
       hash: md5
-      md5: 297a3068d28bc2dfa74d15487ca97f9d
-      size: 2581746
+      md5: 1637977f4fa36e91d6b12fb5fa61e506
+      size: 2581727
     - path: cad/scenes/hall_arch_wood/artifacts/object_list.json
       hash: md5
       md5: da1a669c5ba809a9ad6363065d633681
@@ -1279,7 +1279,7 @@ stages:
       size: 55063
     - path: cad/scenes/hall_train_station/artifacts/object_list.json
       hash: md5
-      md5: c36c0665b4a2248ff80406a2b4077193
+      md5: 01048f4ceb98e7a3855d92031e36eb16
       size: 100407
     - path: cad/scenes/hotel_gym_spa/artifacts/object_list.json
       hash: md5
@@ -1375,8 +1375,8 @@ stages:
       size: 663369
     - path: cad/scenes/school_chemistry/artifacts/object_list.json
       hash: md5
-      md5: ad22f7d48740b59af399ccd3bc7df07c
-      size: 731780
+      md5: d614401121f4e766c57e38bbee4516da
+      size: 731786
     - path: 
         cad/scenes/school_computer_lab_and_infirmary/artifacts/object_list.json
       hash: md5
@@ -1528,8 +1528,8 @@ stages:
       size: 7650
     - path: cad/objects/procedural-aa/artifacts/object_list.json
       hash: md5
-      md5: eb9eac814eb403980c443310f98564e6
-      size: 332290
+      md5: 5c4f6debce8268a52b21ff725cf9464a
+      size: 332288
     - path: cad/objects/school_objects-aa/artifacts/object_list.json
       hash: md5
       md5: 9d4fabd2d9beb97515571ae896ec0245
@@ -1653,8 +1653,8 @@ stages:
       size: 1350301
     - path: cad/scenes/grocery_store_half_stocked/artifacts/object_list.json
       hash: md5
-      md5: 297a3068d28bc2dfa74d15487ca97f9d
-      size: 2581746
+      md5: 1637977f4fa36e91d6b12fb5fa61e506
+      size: 2581727
     - path: cad/scenes/hall_arch_wood/artifacts/object_list.json
       hash: md5
       md5: da1a669c5ba809a9ad6363065d633681
@@ -1669,7 +1669,7 @@ stages:
       size: 55063
     - path: cad/scenes/hall_train_station/artifacts/object_list.json
       hash: md5
-      md5: c36c0665b4a2248ff80406a2b4077193
+      md5: 01048f4ceb98e7a3855d92031e36eb16
       size: 100407
     - path: cad/scenes/hotel_gym_spa/artifacts/object_list.json
       hash: md5
@@ -1765,8 +1765,8 @@ stages:
       size: 663369
     - path: cad/scenes/school_chemistry/artifacts/object_list.json
       hash: md5
-      md5: ad22f7d48740b59af399ccd3bc7df07c
-      size: 731780
+      md5: d614401121f4e766c57e38bbee4516da
+      size: 731786
     - path: 
         cad/scenes/school_computer_lab_and_infirmary/artifacts/object_list.json
       hash: md5
@@ -1787,8 +1787,8 @@ stages:
     outs:
     - path: artifacts/pipeline/object_inventory.json
       hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
+      md5: e034a3912357bd604dc3274772abc0bb
+      size: 3240822
   room_object_list@scenes/Beechwood_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Beechwood_0_int/processed.max 
@@ -2917,10 +2917,6 @@ stages:
       cad/scenes/public_restroom_blue/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -2931,22 +2927,18 @@ stages:
       size: 61726
     - path: cad/scenes/public_restroom_blue/processed.max
       hash: md5
-      md5: 752b2a1e870610a2efffb204d2256657
-      size: 11171574
+      md5: 6fa615d47c2df577f83f067c22810a17
+      size: 11518248
     outs:
     - path: cad/scenes/public_restroom_blue/artifacts/sanitycheck.json
       hash: md5
-      md5: 61eb3256eb392f9b823489ad276fdf85
+      md5: baf4c8c471a1a2d347130649c3f9dfb7
       size: 255
   sanitycheck@scenes/grocery_store_half_stocked:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/grocery_store_half_stocked/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -2957,22 +2949,18 @@ stages:
       size: 61726
     - path: cad/scenes/grocery_store_half_stocked/processed.max
       hash: md5
-      md5: 90820ccba1f6f1566e9ab3b4561012c3
-      size: 27341618
+      md5: 978317467db9963f7b1c3b456cd12be9
+      size: 28698274
     outs:
     - path: cad/scenes/grocery_store_half_stocked/artifacts/sanitycheck.json
       hash: md5
-      md5: d662572befdcee30b127136a14a6e3ff
-      size: 397
+      md5: 499921dc8e19bcd399b53033e94fc33c
+      size: 396
   sanitycheck@scenes/commercial_kitchen_pans:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/commercial_kitchen_pans/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -2983,22 +2971,18 @@ stages:
       size: 61726
     - path: cad/scenes/commercial_kitchen_pans/processed.max
       hash: md5
-      md5: 0fd5a49d00f732918989d2fad1120113
-      size: 92930250
+      md5: e66341b254718d59e69b549280d84c70
+      size: 93504254
     outs:
     - path: cad/scenes/commercial_kitchen_pans/artifacts/sanitycheck.json
       hash: md5
-      md5: ced2e60f7bd1ce8b62b6c56de6c30244
+      md5: 261a9d36b75a5401a8c10b5a253ff265
       size: 392
   sanitycheck@scenes/Wainscott_1_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Wainscott_1_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3014,17 +2998,13 @@ stages:
     outs:
     - path: cad/scenes/Wainscott_1_int/artifacts/sanitycheck.json
       hash: md5
-      md5: 885ae702a69fb1a206ff89bca36a75ed
+      md5: 99ad7434e5feb0cb5db3caf6cf0d5991
       size: 1414
   sanitycheck@scenes/house_double_floor_upper:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/house_double_floor_upper/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3035,22 +3015,18 @@ stages:
       size: 61726
     - path: cad/scenes/house_double_floor_upper/processed.max
       hash: md5
-      md5: 0ed38d7d4797ad767ee2e310f8cfc36c
-      size: 190561236
+      md5: 0d727221679cecf47c54d1c588fb6824
+      size: 200568820
     outs:
     - path: cad/scenes/house_double_floor_upper/artifacts/sanitycheck.json
       hash: md5
-      md5: 26cd1ffebcf75aa93278bee351595846
+      md5: bff2684f190fc53a030f3e0a18139b57
       size: 988
   sanitycheck@scenes/office_vendor_machine:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/office_vendor_machine/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3061,21 +3037,17 @@ stages:
       size: 61726
     - path: cad/scenes/office_vendor_machine/processed.max
       hash: md5
-      md5: 19679ea3f6172c6ccee3463b48c08c94
-      size: 83420474
+      md5: a9754eae6cf06a5ba277efe7ee0c16e6
+      size: 85180416
     outs:
     - path: cad/scenes/office_vendor_machine/artifacts/sanitycheck.json
       hash: md5
-      md5: e3d72299765b4fa7f5a39fdaaac81fe0
-      size: 12662
+      md5: 6685f7254220671302c0a273b2478e5f
+      size: 257
   sanitycheck@scenes/Rs_int:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/scenes/Rs_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3091,17 +3063,13 @@ stages:
     outs:
     - path: cad/scenes/Rs_int/artifacts/sanitycheck.json
       hash: md5
-      md5: 4c1b1dfd6080ff220ec3881dccefb5e2
-      size: 688
+      md5: 8a691e15ee00beb882ec91851927bb9e
+      size: 689
   sanitycheck@scenes/Beechwood_1_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Beechwood_1_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3117,17 +3085,13 @@ stages:
     outs:
     - path: cad/scenes/Beechwood_1_int/artifacts/sanitycheck.json
       hash: md5
-      md5: a966a240c1822df2b8c671232779d202
+      md5: f32c3e23636864a85d18d86413b0eda1
       size: 1414
   sanitycheck@scenes/Merom_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Merom_0_int/processed.max b1k_pipeline/max/new_sanity_check.py 
       batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3143,17 +3107,13 @@ stages:
     outs:
     - path: cad/scenes/Merom_0_int/artifacts/sanitycheck.json
       hash: md5
-      md5: 3b99debf8f6e6dc09b5eab777823ce00
+      md5: 34d6c74d8e07877d04a5ccae686b2987
       size: 398
   sanitycheck@scenes/hotel_suite_large:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hotel_suite_large/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3164,22 +3124,18 @@ stages:
       size: 61726
     - path: cad/scenes/hotel_suite_large/processed.max
       hash: md5
-      md5: 3559f4690236583a4fcb8e8e82c0e746
-      size: 139003590
+      md5: 2605b1afdb19c83e1628c3c2166c36ed
+      size: 141687866
     outs:
     - path: cad/scenes/hotel_suite_large/artifacts/sanitycheck.json
       hash: md5
-      md5: c4c0787bf17b081370226cb368bbe242
-      size: 1309
+      md5: c5cefdd76bfa931669c1d3601777121e
+      size: 475
   sanitycheck@scenes/Beechwood_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Beechwood_0_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3195,7 +3151,7 @@ stages:
     outs:
     - path: cad/scenes/Beechwood_0_int/artifacts/sanitycheck.json
       hash: md5
-      md5: 9a47db80a8159b7674e575ea86fa2f78
+      md5: 3054289cd512f2c9ece43ed5085fa01e
       size: 1123
   sanitycheck@scenes/office_cubicles_left:
     cmd: python b1k_pipeline/batch_3dsmax.py 
@@ -3212,22 +3168,18 @@ stages:
       size: 61726
     - path: cad/scenes/office_cubicles_left/processed.max
       hash: md5
-      md5: c5a0f7c676be6c35d7018018443d1d15
-      size: 78682488
+      md5: 386ed0bfe470ef1ad3f88ed5af66c630
+      size: 80871424
     outs:
     - path: cad/scenes/office_cubicles_left/artifacts/sanitycheck.json
       hash: md5
-      md5: b49d1eaffcbe8eaf35cf7a05bc37e82e
-      size: 1654
+      md5: dbfa2065c3e7ef6eb61360cdb6a5b425
+      size: 553
   sanitycheck@scenes/gates_bedroom:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/gates_bedroom/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3243,17 +3195,13 @@ stages:
     outs:
     - path: cad/scenes/gates_bedroom/artifacts/sanitycheck.json
       hash: md5
-      md5: bffe336ecfa23db6f9221f3bd521fa5b
+      md5: a43140c6eec3e815ab954655ff8cd001
       size: 103
   sanitycheck@scenes/grocery_store_asian:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/grocery_store_asian/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3264,22 +3212,18 @@ stages:
       size: 61726
     - path: cad/scenes/grocery_store_asian/processed.max
       hash: md5
-      md5: 58c491f919187e4cb99eb2005c7776bd
-      size: 174402160
+      md5: 28ec32b8c86a5c5ec3a16a171c70e0d4
+      size: 177679600
     outs:
     - path: cad/scenes/grocery_store_asian/artifacts/sanitycheck.json
       hash: md5
-      md5: cb9336f56e6d3769b20365c28c66fb45
-      size: 7206
+      md5: 41ad9db05f813fcd91b6ae08ccf9901a
+      size: 778
   sanitycheck@scenes/Pomaria_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Pomaria_0_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3295,17 +3239,13 @@ stages:
     outs:
     - path: cad/scenes/Pomaria_0_int/artifacts/sanitycheck.json
       hash: md5
-      md5: aedf6b25831933c88e35a5eb79d8016d
+      md5: a0dbd37a75030f249bd818746d15f21a
       size: 688
   sanitycheck@scenes/grocery_store_cafe:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/grocery_store_cafe/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3316,22 +3256,18 @@ stages:
       size: 61726
     - path: cad/scenes/grocery_store_cafe/processed.max
       hash: md5
-      md5: 154434fc71aa87776e0345a24a4f0fbb
-      size: 151893000
+      md5: ad531d4632086d674840052798267bb6
+      size: 166064614
     outs:
     - path: cad/scenes/grocery_store_cafe/artifacts/sanitycheck.json
       hash: md5
-      md5: f100299ca2b70893d77c99fb4de9036e
+      md5: 4c01a67f1b43411a0353be2ad6925a0e
       size: 620
   sanitycheck@scenes/house_double_floor_lower:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/house_double_floor_lower/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3342,22 +3278,18 @@ stages:
       size: 61726
     - path: cad/scenes/house_double_floor_lower/processed.max
       hash: md5
-      md5: 39a0ea3533e44836c01e7ff492f7e953
-      size: 268040516
+      md5: ccd17cedb05189ae3ab1b774d656fa0d
+      size: 272529794
     outs:
     - path: cad/scenes/house_double_floor_lower/artifacts/sanitycheck.json
       hash: md5
-      md5: 9af3f73bb97f2d6542882b7c6d3fbab6
-      size: 1446
+      md5: 841feab204fc377fdffbbee9a4a35fc2
+      size: 776
   sanitycheck@scenes/restaurant_hotel:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/restaurant_hotel/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3368,22 +3300,18 @@ stages:
       size: 61726
     - path: cad/scenes/restaurant_hotel/processed.max
       hash: md5
-      md5: 5aaac755ffdbfa83cad877bd944ca1d1
-      size: 86938520
+      md5: 0ee7ea43cab4dcf16f557b7fdb2c2fcb
+      size: 88424448
     outs:
     - path: cad/scenes/restaurant_hotel/artifacts/sanitycheck.json
       hash: md5
-      md5: edde6cbab7da95364745d0fd768fcbb3
-      size: 1928
+      md5: d722fffda2437d3c95752416ece12f82
+      size: 1350
   sanitycheck@scenes/office_large:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/office_large/processed.max b1k_pipeline/max/new_sanity_check.py
       batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3394,22 +3322,18 @@ stages:
       size: 61726
     - path: cad/scenes/office_large/processed.max
       hash: md5
-      md5: 3d4e9e8e496bfab0cdbef86be3807529
-      size: 131484134
+      md5: 2a0d259aae275e79092036c3fcc2570a
+      size: 133857280
     outs:
     - path: cad/scenes/office_large/artifacts/sanitycheck.json
       hash: md5
-      md5: c335c22e92249505200f67391e5f5448
-      size: 2297
+      md5: 3b46137b9a5708c2826d017cfabeb083
+      size: 1280
   sanitycheck@scenes/hall_glass_ceiling:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hall_glass_ceiling/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3420,22 +3344,18 @@ stages:
       size: 61726
     - path: cad/scenes/hall_glass_ceiling/processed.max
       hash: md5
-      md5: c748835f004da8945c0e9252e1b4451e
-      size: 22168840
+      md5: 75eaa4f3d73b4774836a92995b4b6cfe
+      size: 22806528
     outs:
     - path: cad/scenes/hall_glass_ceiling/artifacts/sanitycheck.json
       hash: md5
-      md5: d97f5a46c507fc9a9165db652a0deacf
-      size: 1773
+      md5: 1fa9d13ee73352cda00e95f7524d88c9
+      size: 175
   sanitycheck@scenes/Pomaria_2_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Pomaria_2_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3451,17 +3371,13 @@ stages:
     outs:
     - path: cad/scenes/Pomaria_2_int/artifacts/sanitycheck.json
       hash: md5
-      md5: d5435284fd88de43ac98455758a454f0
+      md5: 3855c428d06de076ee5e80ce11e90081
       size: 688
   sanitycheck@scenes/restaurant_brunch:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/restaurant_brunch/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3472,22 +3388,18 @@ stages:
       size: 61726
     - path: cad/scenes/restaurant_brunch/processed.max
       hash: md5
-      md5: ae06caf79eb1ffca575c7f084625a6db
-      size: 193734852
+      md5: 1dfc62d1fc849a1dc6e337cd3b045546
+      size: 203309056
     outs:
     - path: cad/scenes/restaurant_brunch/artifacts/sanitycheck.json
       hash: md5
-      md5: f812f096e15798b991eb09d59dc277d7
-      size: 1017
+      md5: 717663e89ef32038a6d67f7d7993cb8a
+      size: 764
   sanitycheck@scenes/office_bike:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/office_bike/processed.max b1k_pipeline/max/new_sanity_check.py 
       batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3498,22 +3410,18 @@ stages:
       size: 61726
     - path: cad/scenes/office_bike/processed.max
       hash: md5
-      md5: 93ca7ce401ad00bd2dca9b3dac86f279
-      size: 169622398
+      md5: abfde40051a20271e19f9f19961ea704
+      size: 171996936
     outs:
     - path: cad/scenes/office_bike/artifacts/sanitycheck.json
       hash: md5
-      md5: 6db3953971250a060f9937c36bb8f8a9
-      size: 1805
+      md5: 1a29d359c3d56b2e2b8b63c7a2e17817
+      size: 1804
   sanitycheck@scenes/school_biology:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/school_biology/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3524,22 +3432,18 @@ stages:
       size: 61726
     - path: cad/scenes/school_biology/processed.max
       hash: md5
-      md5: 6d8327255dd3a085384d7802a32eba9a
-      size: 156021572
+      md5: 00bc6c4fa1435eb7822a33ccca6dca06
+      size: 158529792
     outs:
     - path: cad/scenes/school_biology/artifacts/sanitycheck.json
       hash: md5
-      md5: ca62e55d1c58d5c5d219beaead002207
-      size: 1037
+      md5: f24f8bfd7a979bb94121f11563f76705
+      size: 549
   sanitycheck@scenes/public_restroom_white:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/public_restroom_white/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3550,22 +3454,18 @@ stages:
       size: 61726
     - path: cad/scenes/public_restroom_white/processed.max
       hash: md5
-      md5: 74e43bcc19e90bcf332421c679dde2e7
-      size: 23185552
+      md5: fa0555edecd3489d777023bf323548b6
+      size: 23515316
     outs:
     - path: cad/scenes/public_restroom_white/artifacts/sanitycheck.json
       hash: md5
-      md5: 22470d297ebfe5db17dd25a14963f644
-      size: 256
+      md5: f3c3802af85747fbb846ca7d0302734c
+      size: 255
   sanitycheck@scenes/house_single_floor:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/house_single_floor/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3576,22 +3476,18 @@ stages:
       size: 61726
     - path: cad/scenes/house_single_floor/processed.max
       hash: md5
-      md5: ee31c7c405f409978a4911dfcd5cb939
-      size: 610726760
+      md5: d06f4fef61e9ca76d6c85f7be8ebe832
+      size: 613244928
     outs:
     - path: cad/scenes/house_single_floor/artifacts/sanitycheck.json
       hash: md5
-      md5: f68bdb8f470f9cbdcd559c45d6b1e2d3
-      size: 2694
+      md5: 57ab8a6aec276007c84ed8d489e1ce6f
+      size: 2019
   sanitycheck@scenes/hall_arch_wood:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hall_arch_wood/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3602,22 +3498,18 @@ stages:
       size: 61726
     - path: cad/scenes/hall_arch_wood/processed.max
       hash: md5
-      md5: 462eb72ef87ec0cb5586d31f96142ec2
-      size: 12981484
+      md5: ad4796516f5123c2c24f702c56ad85ad
+      size: 13521136
     outs:
     - path: cad/scenes/hall_arch_wood/artifacts/sanitycheck.json
       hash: md5
-      md5: 54ef34f9a4b0844c9f82def25ef8c166
-      size: 175
+      md5: 7a30da96ddc2c491e712f68102940d09
+      size: 176
   sanitycheck@scenes/public_restroom_futuristic:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/public_restroom_futuristic/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3628,22 +3520,18 @@ stages:
       size: 61726
     - path: cad/scenes/public_restroom_futuristic/processed.max
       hash: md5
-      md5: fe7f9645a8b7f58d480d72c91259a8d9
-      size: 13293820
+      md5: 506fe8e68e74e14dbb68c8f21cbd48df
+      size: 13662618
     outs:
     - path: cad/scenes/public_restroom_futuristic/artifacts/sanitycheck.json
       hash: md5
-      md5: 5c3517eee7257b34b080f4154b5b2b70
+      md5: a0b520a18940fa5bab2cd6f77cb6fbcd
       size: 255
   sanitycheck@scenes/Benevolence_1_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Benevolence_1_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3659,17 +3547,13 @@ stages:
     outs:
     - path: cad/scenes/Benevolence_1_int/artifacts/sanitycheck.json
       hash: md5
-      md5: e2869bc6b8d4dd002f13f6b8b467e1ac
+      md5: 2d0b830529ec76bc05d615172616c98f
       size: 978
   sanitycheck@scenes/Benevolence_2_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Benevolence_2_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3685,17 +3569,13 @@ stages:
     outs:
     - path: cad/scenes/Benevolence_2_int/artifacts/sanitycheck.json
       hash: md5
-      md5: ee524d3bb5cc79879acb97588d002c52
+      md5: 82bfbdca3811f4c431f0b2f0ab2389ef
       size: 398
   sanitycheck@scenes/public_restroom_marble:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/public_restroom_marble/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3706,22 +3586,18 @@ stages:
       size: 61726
     - path: cad/scenes/public_restroom_marble/processed.max
       hash: md5
-      md5: f5a0b3a126682419c86a9bc6dd8d188e
-      size: 12279300
+      md5: 9d33df01e7ddb09efc0a1e212469917c
+      size: 12627168
     outs:
     - path: cad/scenes/public_restroom_marble/artifacts/sanitycheck.json
       hash: md5
-      md5: dae011bd9b735d27dcbc72f01fe7f02d
-      size: 254
+      md5: 714634c4508540ae1eb5e2438ad580d8
+      size: 256
   sanitycheck@scenes/hotel_suite_small:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hotel_suite_small/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3732,22 +3608,18 @@ stages:
       size: 61726
     - path: cad/scenes/hotel_suite_small/processed.max
       hash: md5
-      md5: 18cb90db973346153fbd8c4f8ed1bc9d
-      size: 44054272
+      md5: 3701ecde834e8a138955f4854ab20dcd
+      size: 44955976
     outs:
     - path: cad/scenes/hotel_suite_small/artifacts/sanitycheck.json
       hash: md5
-      md5: 048e70543ed45c6d0f0d8db0df14ea72
+      md5: c17841275e5fe2b05dc667d2edffbeac
       size: 258
   sanitycheck@scenes/restaurant_diner:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/restaurant_diner/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3758,22 +3630,18 @@ stages:
       size: 61726
     - path: cad/scenes/restaurant_diner/processed.max
       hash: md5
-      md5: 1dfb51842f1fb26008d3f28597d9ca38
-      size: 33199730
+      md5: 40087f8b11fe327c49f070a11165bcfd
+      size: 37920886
     outs:
     - path: cad/scenes/restaurant_diner/artifacts/sanitycheck.json
       hash: md5
-      md5: f0e6cf8e5835a62e5e8e616e226f0d78
+      md5: 51e9b39ef4a6bd301f3c8d90525bf409
       size: 259
   sanitycheck@scenes/grocery_store_convenience:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/grocery_store_convenience/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3784,22 +3652,18 @@ stages:
       size: 61726
     - path: cad/scenes/grocery_store_convenience/processed.max
       hash: md5
-      md5: 349dbfcb1daad2439b957386c6e232ff
-      size: 29209454
+      md5: 141fd150bd4c05d8f356c3ec1ea33e70
+      size: 30106298
     outs:
     - path: cad/scenes/grocery_store_convenience/artifacts/sanitycheck.json
       hash: md5
-      md5: bf19f1df2a1038fbf2c876a4f1a79e09
-      size: 326
+      md5: 9396791a957f237a9fd814a562dd5867
+      size: 325
   sanitycheck@scenes/Benevolence_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Benevolence_0_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3815,17 +3679,13 @@ stages:
     outs:
     - path: cad/scenes/Benevolence_0_int/artifacts/sanitycheck.json
       hash: md5
-      md5: 728419ef3e3d875030073946178fbf74
+      md5: 2c127181c6d2073d33576120af7a3efb
       size: 253
   sanitycheck@scenes/commercial_kitchen_fire_extinguisher:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/commercial_kitchen_fire_extinguisher/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3836,22 +3696,18 @@ stages:
       size: 61726
     - path: cad/scenes/commercial_kitchen_fire_extinguisher/processed.max
       hash: md5
-      md5: c13e03f711858af95a319afcefcf9780
-      size: 104709736
+      md5: c4c8f5ba880bf44b0cbb9f08a76f1f01
+      size: 107458560
     outs:
     - path: 
         cad/scenes/commercial_kitchen_fire_extinguisher/artifacts/sanitycheck.json
       hash: md5
-      md5: 85839c3014c5efbe1513fb5584bb4bbd
-      size: 3292
+      md5: dc3d72dba739a49c83991453918c9caa
+      size: 897
   sanitycheck@scenes/Rs_garden:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/scenes/Rs_garden/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3862,22 +3718,18 @@ stages:
       size: 61726
     - path: cad/scenes/Rs_garden/processed.max
       hash: md5
-      md5: 4fbd590db2e98462a6df57df7dcca43a
-      size: 118759786
+      md5: 34874ef379bd1921ea4f54412eded3ce
+      size: 119577172
     outs:
     - path: cad/scenes/Rs_garden/artifacts/sanitycheck.json
       hash: md5
-      md5: 64d65c9c17e54f723c946941d24b1647
-      size: 689
+      md5: c8b5b50782b5905acc2d66b8336b31ad
+      size: 688
   sanitycheck@scenes/hall_train_station:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hall_train_station/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3888,22 +3740,18 @@ stages:
       size: 61726
     - path: cad/scenes/hall_train_station/processed.max
       hash: md5
-      md5: 9a7913fccde2c9d40be8b04a42817702
-      size: 60768042
+      md5: 00e5fcf79b22295d57adcaf74227e1c3
+      size: 62071734
     outs:
     - path: cad/scenes/hall_train_station/artifacts/sanitycheck.json
       hash: md5
-      md5: 8784eeb6b52e0221b7c77c761c323741
+      md5: 8bf77d0110a4115b3137765627e22e8b
       size: 177
   sanitycheck@scenes/Ihlen_1_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Ihlen_1_int/processed.max b1k_pipeline/max/new_sanity_check.py 
       batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3919,17 +3767,13 @@ stages:
     outs:
     - path: cad/scenes/Ihlen_1_int/artifacts/sanitycheck.json
       hash: md5
-      md5: fc71abb7d39ba1a573d69a878a3aa992
+      md5: 49306a0e9bee5227f0d1de9af90c9655
       size: 1269
   sanitycheck@scenes/Wainscott_0_garden:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Wainscott_0_garden/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3940,21 +3784,17 @@ stages:
       size: 61726
     - path: cad/scenes/Wainscott_0_garden/processed.max
       hash: md5
-      md5: bd90aa28bc65a3647bb8c41ed9435981
-      size: 259095472
+      md5: 6ece685a3afce330c9b90600b1c3a66f
+      size: 259732878
     outs:
     - path: cad/scenes/Wainscott_0_garden/artifacts/sanitycheck.json
       hash: md5
-      md5: 7c74b5353a9e4e38b0fdbac180077e5b
-      size: 3309
+      md5: 84ca0482dd169812b17a0784f67780a0
+      size: 3310
   sanitycheck@scenes/school_gym:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/scenes/school_gym/processed.max
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3965,22 +3805,18 @@ stages:
       size: 61726
     - path: cad/scenes/school_gym/processed.max
       hash: md5
-      md5: b1fbf49491d7c2879a1194d4069922ee
-      size: 59688640
+      md5: 1048b00862f2e3abaf2639603c4678da
+      size: 59522680
     outs:
     - path: cad/scenes/school_gym/artifacts/sanitycheck.json
       hash: md5
-      md5: af700b68c24b4e90aef8d9d97d4b517e
-      size: 1968
+      md5: d4bd7403d64719663c3398b97b35fb0c
+      size: 326
   sanitycheck@scenes/Merom_0_garden:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Merom_0_garden/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -3991,22 +3827,18 @@ stages:
       size: 61726
     - path: cad/scenes/Merom_0_garden/processed.max
       hash: md5
-      md5: 9f72abcf00e10c7e024b367ce30ed57b
-      size: 119469504
+      md5: 26d1ede00dfb70906ea3195a78fe6ada
+      size: 120144566
     outs:
     - path: cad/scenes/Merom_0_garden/artifacts/sanitycheck.json
       hash: md5
-      md5: 74b02d55913f577eecd6ad7a0ca2c886
-      size: 1699
+      md5: e4d370112eebad5e9a02ad51e002307d
+      size: 623
   sanitycheck@scenes/hotel_gym_spa:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hotel_gym_spa/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4017,22 +3849,18 @@ stages:
       size: 61726
     - path: cad/scenes/hotel_gym_spa/processed.max
       hash: md5
-      md5: d8e2f9b34998ebb32d5fc6a3be975f06
-      size: 170681190
+      md5: 3d47e15a7492e30d7f047b7ba7c6b733
+      size: 174804516
     outs:
     - path: cad/scenes/hotel_gym_spa/artifacts/sanitycheck.json
       hash: md5
-      md5: 2b7e4c35c185ec3e2429e8fef118745e
-      size: 1842
+      md5: 561748d48ad877d5a85982d2c1ee8220
+      size: 846
   sanitycheck@scenes/Ihlen_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Ihlen_0_int/processed.max b1k_pipeline/max/new_sanity_check.py 
       batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4043,22 +3871,18 @@ stages:
       size: 61726
     - path: cad/scenes/Ihlen_0_int/processed.max
       hash: md5
-      md5: 508111fbfe9408579439519b5d3ec20d
-      size: 47455100
+      md5: 45487a26746a312d5ae7d03c9d921444
+      size: 47870788
     outs:
     - path: cad/scenes/Ihlen_0_int/artifacts/sanitycheck.json
       hash: md5
-      md5: c5549f3abf9928927714e67a5388f60f
-      size: 543
+      md5: a2ac6af56b85070bd1cfce3b4bf9bfc6
+      size: 544
   sanitycheck@scenes/office_cubicles_right:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/office_cubicles_right/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4069,22 +3893,18 @@ stages:
       size: 61726
     - path: cad/scenes/office_cubicles_right/processed.max
       hash: md5
-      md5: 55e58f89bcc156b8cf88aa175a391336
-      size: 62597734
+      md5: b4241d6c515f15b5ea337c837aac6f5e
+      size: 68767398
     outs:
     - path: cad/scenes/office_cubicles_right/artifacts/sanitycheck.json
       hash: md5
-      md5: 5736d6a881f1612bac99cb30fbd4a84c
+      md5: 92b6cf20abcb886837980e5af561dfad
       size: 398
   sanitycheck@scenes/Pomaria_0_garden:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Pomaria_0_garden/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4095,22 +3915,18 @@ stages:
       size: 61726
     - path: cad/scenes/Pomaria_0_garden/processed.max
       hash: md5
-      md5: bc7c386dc482823b97a4683a48bb5d10
-      size: 194387088
+      md5: c7b81b1a6da3382a23eafb86fd791188
+      size: 197607424
     outs:
     - path: cad/scenes/Pomaria_0_garden/artifacts/sanitycheck.json
       hash: md5
-      md5: 2861bb2fdc489c4cdebc6259021bb27d
-      size: 1721
+      md5: 6f44f8105f0c7ee9c4b627eca019df58
+      size: 772
   sanitycheck@scenes/Wainscott_0_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Wainscott_0_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4126,17 +3942,13 @@ stages:
     outs:
     - path: cad/scenes/Wainscott_0_int/artifacts/sanitycheck.json
       hash: md5
-      md5: cbc222ee42dd47e64401cb43ef9d98d9
+      md5: 8c352e383060231ae292881421cc7707
       size: 2139
   sanitycheck@scenes/Beechwood_0_garden:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Beechwood_0_garden/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4147,22 +3959,18 @@ stages:
       size: 61726
     - path: cad/scenes/Beechwood_0_garden/processed.max
       hash: md5
-      md5: e278f3ff13a00032c9dd57afb5f17b95
-      size: 254476128
+      md5: f106df4ff3b85429ba5a99a308336923
+      size: 258809856
     outs:
     - path: cad/scenes/Beechwood_0_garden/artifacts/sanitycheck.json
       hash: md5
-      md5: ecc2c7d5e1bdd8323a7efc8cd4ace41a
-      size: 3086
+      md5: 2f06b0c3ea7e4561f81bc6ff2871e8ae
+      size: 2008
   sanitycheck@scenes/restaurant_urban:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/restaurant_urban/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4173,22 +3981,18 @@ stages:
       size: 61726
     - path: cad/scenes/restaurant_urban/processed.max
       hash: md5
-      md5: ca8cc026c873eca4c0180bdb6aae4cfe
-      size: 206430818
+      md5: e63c6c2af7ac1ab5ee86bfa16fda3ac0
+      size: 371134464
     outs:
     - path: cad/scenes/restaurant_urban/artifacts/sanitycheck.json
       hash: md5
-      md5: 537e8799b8a941f5f5df97b8b594524a
-      size: 1503
+      md5: 084b0c75c9eb21be20bbe4a7a4c965b6
+      size: 779
   sanitycheck@scenes/school_geography:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/school_geography/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4199,22 +4003,18 @@ stages:
       size: 61726
     - path: cad/scenes/school_geography/processed.max
       hash: md5
-      md5: 7c9b3fd49217d1432cfa38ae485d8a89
-      size: 95849448
+      md5: 3f980ad7c366c569131221a2979ba61c
+      size: 97241910
     outs:
     - path: cad/scenes/school_geography/artifacts/sanitycheck.json
       hash: md5
-      md5: ec3e6183b1ecc05bbff7648ae226cc7e
-      size: 906
+      md5: 0f93a2eb0d574cd99a53ca48a8f142bc
+      size: 253
   sanitycheck@scenes/restaurant_asian:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/restaurant_asian/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4225,22 +4025,18 @@ stages:
       size: 61726
     - path: cad/scenes/restaurant_asian/processed.max
       hash: md5
-      md5: dff805cb9a3edf95fa85993f27ce1337
-      size: 89018652
+      md5: 5328ff33d44ddfb2290d3b3c47917970
+      size: 117999920
     outs:
     - path: cad/scenes/restaurant_asian/artifacts/sanitycheck.json
       hash: md5
-      md5: dee0854535aeacb3766bd886a1a105b7
-      size: 702
+      md5: 3dd2148942277fc9c444626eccecb572
+      size: 400
   sanitycheck@scenes/hall_conference_large:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/hall_conference_large/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4251,22 +4047,18 @@ stages:
       size: 61726
     - path: cad/scenes/hall_conference_large/processed.max
       hash: md5
-      md5: d423dc3a145594174e00237b238c2e4a
-      size: 31177456
+      md5: 84f1af741d6d60f6c269e7c0828b1497
+      size: 31575048
     outs:
     - path: cad/scenes/hall_conference_large/artifacts/sanitycheck.json
       hash: md5
-      md5: 146047a893b0688b6a22362435fef6bc
+      md5: daf58f40f674ee57ac405da03af6b73b
       size: 183
   sanitycheck@scenes/restaurant_cafeteria:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/restaurant_cafeteria/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4277,22 +4069,18 @@ stages:
       size: 61726
     - path: cad/scenes/restaurant_cafeteria/processed.max
       hash: md5
-      md5: 766ddc8a97d17dc1ae10b0b70ae29c02
-      size: 130489516
+      md5: bb7d42f817a5b995a6432a664ebce93f
+      size: 132780032
     outs:
     - path: cad/scenes/restaurant_cafeteria/artifacts/sanitycheck.json
       hash: md5
-      md5: 36d3393b226a653f29e7cc14be2fe8a7
-      size: 411
+      md5: afff00bc6fbc24a6f5126966705ed6d0
+      size: 183
   sanitycheck@scenes/Merom_1_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Merom_1_int/processed.max b1k_pipeline/max/new_sanity_check.py 
       batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4308,7 +4096,7 @@ stages:
     outs:
     - path: cad/scenes/Merom_1_int/artifacts/sanitycheck.json
       hash: md5
-      md5: 9fbe1c040b4531c52fd570f8127dbe9b
+      md5: 1228ea897eed5068ed9d00b29f50059f
       size: 1124
   sanitycheck@scenes/public_restroom_brown:
     cmd: python b1k_pipeline/batch_3dsmax.py 
@@ -4330,17 +4118,13 @@ stages:
     outs:
     - path: cad/scenes/public_restroom_brown/artifacts/sanitycheck.json
       hash: md5
-      md5: 32047ce9f1b8775376f1d51a0a57703b
-      size: 182
+      md5: a68403badab2a3c8d27bc9aa4b6f29dc
+      size: 183
   sanitycheck@scenes/school_chemistry:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/school_chemistry/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4351,22 +4135,18 @@ stages:
       size: 61726
     - path: cad/scenes/school_chemistry/processed.max
       hash: md5
-      md5: 5831a3c89fbb69ddfeaef5433a60093a
-      size: 143808264
+      md5: ca001c174e3f57c47968681adf1d22d7
+      size: 147023766
     outs:
     - path: cad/scenes/school_chemistry/artifacts/sanitycheck.json
       hash: md5
-      md5: a96269471571507ce16e6ccfa1f454d6
-      size: 1032
+      md5: 8ff02cee3ee36d2cde935c0f1df3bc78
+      size: 544
   sanitycheck@scenes/school_computer_lab_and_infirmary:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/school_computer_lab_and_infirmary/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: 61f110fa429057a29f036f07836d6f3d
-      size: 3240854
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4377,23 +4157,19 @@ stages:
       size: 61726
     - path: cad/scenes/school_computer_lab_and_infirmary/processed.max
       hash: md5
-      md5: 3f95eea9adc5d59d9cf35336cb71d7db
-      size: 123118664
+      md5: feda4187b40e20ed5d67778465bb1083
+      size: 125939078
     outs:
     - path: 
         cad/scenes/school_computer_lab_and_infirmary/artifacts/sanitycheck.json
       hash: md5
-      md5: 2c77c869f97af785f552a835b68a72eb
-      size: 1583
+      md5: aa5b00de020ea6106b8565fedd51f7a0
+      size: 768
   sanitycheck@scenes/Pomaria_1_int:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/Pomaria_1_int/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -4409,8 +4185,8 @@ stages:
     outs:
     - path: cad/scenes/Pomaria_1_int/artifacts/sanitycheck.json
       hash: md5
-      md5: ef18e17540f300abc18fff0d82ca9fd2
-      size: 1703
+      md5: 140bd0faacae60a8f0d3f508ca3cd6fc
+      size: 1704
   sanitycheck_success:
     cmd: python -m b1k_pipeline.check_success_aggregate 
       artifacts/sanitycheck.json artifacts/pipeline/sanitycheck.success
@@ -5596,10 +5372,6 @@ stages:
       cad/objects/legacy_batch-00/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5615,17 +5387,13 @@ stages:
     outs:
     - path: cad/objects/legacy_batch-00/artifacts/sanitycheck.json
       hash: md5
-      md5: 2ba2e1f4a3cdfc5041d6015fb3e78ae0
-      size: 104
+      md5: f5da30733e4338bcde317677d8a7eac2
+      size: 103
   sanitycheck@objects/legacy_batch-01:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-01/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5641,17 +5409,13 @@ stages:
     outs:
     - path: cad/objects/legacy_batch-01/artifacts/sanitycheck.json
       hash: md5
-      md5: 812ce82cd5276390a4cd526876b8bd65
-      size: 1166
+      md5: a8821d5c461a6e3ccd52fbec183a5e3f
+      size: 1165
   sanitycheck@objects/legacy_batch-02:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-02/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5662,22 +5426,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-02/processed.max
       hash: md5
-      md5: aac63c6af7b89e673e3a867cb839fca5
-      size: 177818928
+      md5: d00e94c6b97ad381fb9bf7a8bf9899d0
+      size: 178327552
     outs:
     - path: cad/objects/legacy_batch-02/artifacts/sanitycheck.json
       hash: md5
-      md5: 3ca76844522852df2fea8701cd3c054c
-      size: 1231
+      md5: b238c133bc6c242caefc5e9b1bc2d8e5
+      size: 627
   sanitycheck@objects/legacy_batch-03:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-03/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5688,22 +5448,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-03/processed.max
       hash: md5
-      md5: 3fc6e62265656a2590815bb509a4c21a
-      size: 297258216
+      md5: f94c453fd6a88aeef013535c8eda3d02
+      size: 298197170
     outs:
     - path: cad/objects/legacy_batch-03/artifacts/sanitycheck.json
       hash: md5
-      md5: 61241d752b9c83eaad9344befccc6a26
-      size: 1203
+      md5: 93ed774891c2cdcf8572313612fb0137
+      size: 1026
   sanitycheck@objects/legacy_batch-04:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-04/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5719,17 +5475,13 @@ stages:
     outs:
     - path: cad/objects/legacy_batch-04/artifacts/sanitycheck.json
       hash: md5
-      md5: c3a47584f0e20ad4f440662ebf903277
+      md5: 748e3d3b5e252f4008da64f3ba2288fd
       size: 1198
   sanitycheck@objects/legacy_batch-05:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-05/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5740,22 +5492,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-05/processed.max
       hash: md5
-      md5: 744631a3c25b709c6f44d001c968c17b
-      size: 162612404
+      md5: 78dfca9e5a2c28fdc67bb60071e540ee
+      size: 163815424
     outs:
     - path: cad/objects/legacy_batch-05/artifacts/sanitycheck.json
       hash: md5
-      md5: 1d5080075a164ee47a1514ae901468a8
-      size: 5800
+      md5: 8c858300101cb5bf81532e13471191c8
+      size: 182
   sanitycheck@objects/legacy_batch-06:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-06/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5766,22 +5514,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-06/processed.max
       hash: md5
-      md5: f89311f6a56d75f64e78d1232ea8ecaa
-      size: 248240300
+      md5: dbfc599e78b89b6e702ef24180511d7a
+      size: 249095012
     outs:
     - path: cad/objects/legacy_batch-06/artifacts/sanitycheck.json
       hash: md5
-      md5: 9a24beaad6492e2944c39272cbd9f714
-      size: 998
+      md5: 26a87dbcbadd942881c121878d626503
+      size: 805
   sanitycheck@objects/legacy_batch-07:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-07/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5792,22 +5536,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-07/processed.max
       hash: md5
-      md5: 71bbbebb0fc9be379a18ab9590781254
-      size: 165760486
+      md5: d64fccaef8df73a4a848dd8d4567d314
+      size: 166482046
     outs:
     - path: cad/objects/legacy_batch-07/artifacts/sanitycheck.json
       hash: md5
-      md5: 1ce3b2c56c170b470c7ef130518ae468
-      size: 401
+      md5: 1d72cd8130a390517c551573a565b51c
+      size: 400
   sanitycheck@objects/legacy_batch-08:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-08/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5823,17 +5563,13 @@ stages:
     outs:
     - path: cad/objects/legacy_batch-08/artifacts/sanitycheck.json
       hash: md5
-      md5: d4a31940ef56c03fd8a732b3a78cc28b
-      size: 591
+      md5: 7cc3e17eb4dfcd841f06d8b7600eb485
+      size: 590
   sanitycheck@objects/legacy_batch-09:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-09/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5844,22 +5580,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-09/processed.max
       hash: md5
-      md5: 355baad901d4a90cb60377dcbe4bf951
-      size: 131230312
+      md5: 849df24582f91800da94e92b16727f7f
+      size: 131702784
     outs:
     - path: cad/objects/legacy_batch-09/artifacts/sanitycheck.json
       hash: md5
-      md5: 88092914dabb6dcb35f21f56638f59cb
-      size: 2331
+      md5: 1c8f205e510227c666e771067a255aab
+      size: 636
   sanitycheck@objects/legacy_batch-10:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-10/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5870,22 +5602,18 @@ stages:
       size: 61726
     - path: cad/objects/legacy_batch-10/processed.max
       hash: md5
-      md5: 2aaa59e216f9b7ae9d0d3bf0b68c50d7
-      size: 279320858
+      md5: 9611a362ddfee95e71c216d2c0ee8c24
+      size: 279818240
     outs:
     - path: cad/objects/legacy_batch-10/artifacts/sanitycheck.json
       hash: md5
-      md5: 777602267b2db1b630abe0e5697042a1
-      size: 1175
+      md5: ee3afec03bb772798ce3df8dc26cd19d
+      size: 587
   sanitycheck@objects/legacy_batch-11:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-11/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5901,17 +5629,13 @@ stages:
     outs:
     - path: cad/objects/legacy_batch-11/artifacts/sanitycheck.json
       hash: md5
-      md5: 35f69257f30962051d8e3f1244bbe752
-      size: 417
+      md5: 73968251bb8b3c9a5de77375fbc856cb
+      size: 418
   sanitycheck@objects/legacy_batch-12:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/legacy_batch-12/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -5927,8 +5651,8 @@ stages:
     outs:
     - path: cad/objects/legacy_batch-12/artifacts/sanitycheck.json
       hash: md5
-      md5: 988aea89c1c4fd568d762de2ccfd836c
-      size: 103
+      md5: a1f4288ff2a88c6412f7ef3f79b327ba
+      size: 102
   export_meshes@scenes/public_restroom_marble:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/scenes/public_restroom_marble/processed.max 
@@ -6112,8 +5836,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-10/processed.max
       hash: md5
-      md5: 2aaa59e216f9b7ae9d0d3bf0b68c50d7
-      size: 279320858
+      md5: 9611a362ddfee95e71c216d2c0ee8c24
+      size: 279818240
     outs:
     - path: cad/objects/legacy_batch-10/artifacts/object_list.json
       hash: md5
@@ -6155,8 +5879,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-06/processed.max
       hash: md5
-      md5: f89311f6a56d75f64e78d1232ea8ecaa
-      size: 248240300
+      md5: dbfc599e78b89b6e702ef24180511d7a
+      size: 249095012
     outs:
     - path: cad/objects/legacy_batch-06/artifacts/object_list.json
       hash: md5
@@ -6241,8 +5965,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-09/processed.max
       hash: md5
-      md5: 355baad901d4a90cb60377dcbe4bf951
-      size: 131230312
+      md5: 849df24582f91800da94e92b16727f7f
+      size: 131702784
     outs:
     - path: cad/objects/legacy_batch-09/artifacts/object_list.json
       hash: md5
@@ -6284,8 +6008,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-07/processed.max
       hash: md5
-      md5: 71bbbebb0fc9be379a18ab9590781254
-      size: 165760486
+      md5: d64fccaef8df73a4a848dd8d4567d314
+      size: 166482046
     outs:
     - path: cad/objects/legacy_batch-07/artifacts/object_list.json
       hash: md5
@@ -6370,8 +6094,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-03/processed.max
       hash: md5
-      md5: 3fc6e62265656a2590815bb509a4c21a
-      size: 297258216
+      md5: f94c453fd6a88aeef013535c8eda3d02
+      size: 298197170
     outs:
     - path: cad/objects/legacy_batch-03/artifacts/object_list.json
       hash: md5
@@ -6456,8 +6180,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-02/processed.max
       hash: md5
-      md5: aac63c6af7b89e673e3a867cb839fca5
-      size: 177818928
+      md5: d00e94c6b97ad381fb9bf7a8bf9899d0
+      size: 178327552
     outs:
     - path: cad/objects/legacy_batch-02/artifacts/object_list.json
       hash: md5
@@ -6585,8 +6309,8 @@ stages:
       size: 17969
     - path: cad/objects/legacy_batch-05/processed.max
       hash: md5
-      md5: 744631a3c25b709c6f44d001c968c17b
-      size: 162612404
+      md5: 78dfca9e5a2c28fdc67bb60071e540ee
+      size: 163815424
     outs:
     - path: cad/objects/legacy_batch-05/artifacts/object_list.json
       hash: md5
@@ -6622,10 +6346,6 @@ stages:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-00/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6636,21 +6356,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-00/processed.max
       hash: md5
-      md5: 3c844fad4c6bb0eee71a7dd37dc79d2b
-      size: 190878614
+      md5: 3c0b6db75cd737f0901cc6689f2d75ac
+      size: 209490554
     outs:
     - path: cad/objects/batch-00/artifacts/sanitycheck.json
       hash: md5
-      md5: 3c2c32cbb057f3c913bbf2e9db37b936
-      size: 937
+      md5: ab6a5e0400688e0d78b3c57da7d7318c
+      size: 535
   sanitycheck@objects/batch-01:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-01/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6661,21 +6377,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-01/processed.max
       hash: md5
-      md5: 06b5e2840f4e8532d989f49195397724
-      size: 185647670
+      md5: a22b3eb48d039ea0368330f9992e4232
+      size: 208301972
     outs:
     - path: cad/objects/batch-01/artifacts/sanitycheck.json
       hash: md5
-      md5: c237048ecb2851722f7e46129acd909f
-      size: 544
+      md5: 9043fff7d5950665f3c2d0666d30d1bb
+      size: 545
   sanitycheck@objects/batch-02:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-02/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6686,21 +6398,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-02/processed.max
       hash: md5
-      md5: ead7a7562300c6d1c9f44668b7885e37
-      size: 220964020
+      md5: b7e8a3e95cf6e0237838c12f0c13a3db
+      size: 226627584
     outs:
     - path: cad/objects/batch-02/artifacts/sanitycheck.json
       hash: md5
-      md5: f73917e65b01f68e504eecac7dc744c6
-      size: 659
+      md5: 24c14d749402018fa4c564ffa68ca2a1
+      size: 175
   sanitycheck@objects/batch-03:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-03/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6711,21 +6419,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-03/processed.max
       hash: md5
-      md5: 106a4adc25c7ca47264153c430bf21f8
-      size: 149935868
+      md5: f9d5302d1ab3b56260f38649b892caf7
+      size: 185734320
     outs:
     - path: cad/objects/batch-03/artifacts/sanitycheck.json
       hash: md5
-      md5: 0082fbff1bb24897745a399390cf5554
-      size: 104
+      md5: 06162c7236bfa567e45bf26c1853030d
+      size: 103
   sanitycheck@objects/batch-04:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-04/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6736,21 +6440,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-04/processed.max
       hash: md5
-      md5: c81c753298df1b6ac0f33b7c85b84d3b
-      size: 164054012
+      md5: f6362677ac7a05fe3b84edec7c99f755
+      size: 169450298
     outs:
     - path: cad/objects/batch-04/artifacts/sanitycheck.json
       hash: md5
-      md5: 51572767b2f65e8cc130847f3ad0f1f5
-      size: 258
+      md5: d909ab4a80e697fee973b9d2b875dcff
+      size: 259
   sanitycheck@objects/batch-05:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-05/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6761,21 +6461,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-05/processed.max
       hash: md5
-      md5: eb02dec053017190692d64b770a795b0
-      size: 162068740
+      md5: e378fa221fd7c025deeb4e0b67b51704
+      size: 164208316
     outs:
     - path: cad/objects/batch-05/artifacts/sanitycheck.json
       hash: md5
-      md5: 6c5396cfc29c86cf84ae64082a6dda92
-      size: 992
+      md5: 5c0ebae6da458afe5add3ad5938abe1b
+      size: 331
   sanitycheck@objects/batch-06:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-06/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6786,21 +6482,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-06/processed.max
       hash: md5
-      md5: 550cb414e108097a392e86c2f6c801d1
-      size: 179411764
+      md5: 47af5881f368c0bbde1deb030c203e5e
+      size: 179881128
     outs:
     - path: cad/objects/batch-06/artifacts/sanitycheck.json
       hash: md5
-      md5: 9d55d0bf9abd8a9949c08758dccbe4de
-      size: 1352
+      md5: 1de55daa87b2e5243c38fbf4c95770c3
+      size: 251
   sanitycheck@objects/batch-07:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-07/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6811,21 +6503,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-07/processed.max
       hash: md5
-      md5: f90a91ed75e9911c9ca7c8859a63bb06
-      size: 167836276
+      md5: 5250ee6e50515439b2e8ec7c41ae7458
+      size: 169533440
     outs:
     - path: cad/objects/batch-07/artifacts/sanitycheck.json
       hash: md5
-      md5: 920c37d7ad1951270df24a9191fc36c8
-      size: 2585
+      md5: 90dafa8c1e36b76f34a90784d8bfe353
+      size: 337
   sanitycheck@objects/batch-08:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-08/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6836,21 +6524,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-08/processed.max
       hash: md5
-      md5: a23e9d2ee1221afc874f0c051cfbdb1d
-      size: 218889370
+      md5: c1138d874650cf2c58611665bf496406
+      size: 232228988
     outs:
     - path: cad/objects/batch-08/artifacts/sanitycheck.json
       hash: md5
-      md5: 261a33114f052db7b516736b4b6b8edc
+      md5: 8ccea60a9fc9415011145abb5ffec403
       size: 342
   sanitycheck@objects/batch-09:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-09/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6861,21 +6545,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-09/processed.max
       hash: md5
-      md5: 074feea11989ad51e849c995504f03f9
-      size: 140772198
+      md5: 6ee5064c1a35962b409f8dfb68daec64
+      size: 148632262
     outs:
     - path: cad/objects/batch-09/artifacts/sanitycheck.json
       hash: md5
-      md5: f2c5793f2f5d2973e2afd9f271e03a11
-      size: 104
+      md5: e33f2ec6924e5d663dc34ff6383fdce0
+      size: 103
   sanitycheck@objects/batch-10:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-10/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6886,21 +6566,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-10/processed.max
       hash: md5
-      md5: 607f42ffda4d51fbe8ab455c49a0f013
-      size: 186604896
+      md5: f30e05e68b945fc6e558001ba4327192
+      size: 188325748
     outs:
     - path: cad/objects/batch-10/artifacts/sanitycheck.json
       hash: md5
-      md5: 96f909dfb57fa00fc63833ba7967ddd3
+      md5: 85f5f10f04015a5f641633f3ecf02313
       size: 331
   sanitycheck@objects/batch-11:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-11/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6911,21 +6587,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-11/processed.max
       hash: md5
-      md5: 2b1e25e1514b1fcbcfc7398ddbef9ce2
-      size: 177870720
+      md5: eedcf7b807fe483caa6f5a8a435dbfa2
+      size: 178438570
     outs:
     - path: cad/objects/batch-11/artifacts/sanitycheck.json
       hash: md5
-      md5: c4471745aad881c00ec963178ece2cad
+      md5: 468b0b1e526e31512a906eaa0a7000fe
       size: 257
   sanitycheck@objects/batch-12:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-12/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6936,21 +6608,17 @@ stages:
       size: 61726
     - path: cad/objects/batch-12/processed.max
       hash: md5
-      md5: 54f5926a9e95c991e96bed99ff99fc3f
-      size: 146730200
+      md5: 2555d665573c7a070f09c34ce20e2e13
+      size: 148740180
     outs:
     - path: cad/objects/batch-12/artifacts/sanitycheck.json
       hash: md5
-      md5: f728eacde4680fade989362d3ce2bbf6
-      size: 2216
+      md5: 7b781c30442ddc2f31e1909e8bdeabfd
+      size: 371
   sanitycheck@objects/batch-13:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-13/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -6961,13 +6629,13 @@ stages:
       size: 61726
     - path: cad/objects/batch-13/processed.max
       hash: md5
-      md5: a1aa11405aadca154f451bdb975a0177
-      size: 169694486
+      md5: 970aef308aced4d92c9e297bb52fbfe1
+      size: 215814144
     outs:
     - path: cad/objects/batch-13/artifacts/sanitycheck.json
       hash: md5
-      md5: a9b3de5063dfc23462e7e3d12f972fa6
-      size: 340
+      md5: e3650d45867d263d48fb0461b648e642
+      size: 103
   object_list@objects/batch-00:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-00/processed.max 
       b1k_pipeline/max/object_list.py
@@ -6978,8 +6646,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-00/processed.max
       hash: md5
-      md5: 3c844fad4c6bb0eee71a7dd37dc79d2b
-      size: 190878614
+      md5: 3c0b6db75cd737f0901cc6689f2d75ac
+      size: 209490554
     outs:
     - path: cad/objects/batch-00/artifacts/object_list.json
       hash: md5
@@ -6995,8 +6663,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-01/processed.max
       hash: md5
-      md5: 06b5e2840f4e8532d989f49195397724
-      size: 185647670
+      md5: a22b3eb48d039ea0368330f9992e4232
+      size: 208301972
     outs:
     - path: cad/objects/batch-01/artifacts/object_list.json
       hash: md5
@@ -7012,8 +6680,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-02/processed.max
       hash: md5
-      md5: ead7a7562300c6d1c9f44668b7885e37
-      size: 220964020
+      md5: b7e8a3e95cf6e0237838c12f0c13a3db
+      size: 226627584
     outs:
     - path: cad/objects/batch-02/artifacts/object_list.json
       hash: md5
@@ -7029,8 +6697,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-03/processed.max
       hash: md5
-      md5: 106a4adc25c7ca47264153c430bf21f8
-      size: 149935868
+      md5: f9d5302d1ab3b56260f38649b892caf7
+      size: 185734320
     outs:
     - path: cad/objects/batch-03/artifacts/object_list.json
       hash: md5
@@ -7046,8 +6714,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-04/processed.max
       hash: md5
-      md5: c81c753298df1b6ac0f33b7c85b84d3b
-      size: 164054012
+      md5: f6362677ac7a05fe3b84edec7c99f755
+      size: 169450298
     outs:
     - path: cad/objects/batch-04/artifacts/object_list.json
       hash: md5
@@ -7063,8 +6731,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-05/processed.max
       hash: md5
-      md5: eb02dec053017190692d64b770a795b0
-      size: 162068740
+      md5: e378fa221fd7c025deeb4e0b67b51704
+      size: 164208316
     outs:
     - path: cad/objects/batch-05/artifacts/object_list.json
       hash: md5
@@ -7080,8 +6748,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-06/processed.max
       hash: md5
-      md5: 550cb414e108097a392e86c2f6c801d1
-      size: 179411764
+      md5: 47af5881f368c0bbde1deb030c203e5e
+      size: 179881128
     outs:
     - path: cad/objects/batch-06/artifacts/object_list.json
       hash: md5
@@ -7097,8 +6765,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-07/processed.max
       hash: md5
-      md5: f90a91ed75e9911c9ca7c8859a63bb06
-      size: 167836276
+      md5: 5250ee6e50515439b2e8ec7c41ae7458
+      size: 169533440
     outs:
     - path: cad/objects/batch-07/artifacts/object_list.json
       hash: md5
@@ -7114,8 +6782,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-08/processed.max
       hash: md5
-      md5: a23e9d2ee1221afc874f0c051cfbdb1d
-      size: 218889370
+      md5: c1138d874650cf2c58611665bf496406
+      size: 232228988
     outs:
     - path: cad/objects/batch-08/artifacts/object_list.json
       hash: md5
@@ -7131,8 +6799,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-09/processed.max
       hash: md5
-      md5: 074feea11989ad51e849c995504f03f9
-      size: 140772198
+      md5: 6ee5064c1a35962b409f8dfb68daec64
+      size: 148632262
     outs:
     - path: cad/objects/batch-09/artifacts/object_list.json
       hash: md5
@@ -7148,8 +6816,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-10/processed.max
       hash: md5
-      md5: 607f42ffda4d51fbe8ab455c49a0f013
-      size: 186604896
+      md5: f30e05e68b945fc6e558001ba4327192
+      size: 188325748
     outs:
     - path: cad/objects/batch-10/artifacts/object_list.json
       hash: md5
@@ -7165,8 +6833,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-11/processed.max
       hash: md5
-      md5: 2b1e25e1514b1fcbcfc7398ddbef9ce2
-      size: 177870720
+      md5: eedcf7b807fe483caa6f5a8a435dbfa2
+      size: 178438570
     outs:
     - path: cad/objects/batch-11/artifacts/object_list.json
       hash: md5
@@ -7182,8 +6850,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-12/processed.max
       hash: md5
-      md5: 54f5926a9e95c991e96bed99ff99fc3f
-      size: 146730200
+      md5: 2555d665573c7a070f09c34ce20e2e13
+      size: 148740180
     outs:
     - path: cad/objects/batch-12/artifacts/object_list.json
       hash: md5
@@ -7199,8 +6867,8 @@ stages:
       size: 17969
     - path: cad/objects/batch-13/processed.max
       hash: md5
-      md5: a1aa11405aadca154f451bdb975a0177
-      size: 169694486
+      md5: 970aef308aced4d92c9e297bb52fbfe1
+      size: 215814144
     outs:
     - path: cad/objects/batch-13/artifacts/object_list.json
       hash: md5
@@ -7444,8 +7112,8 @@ stages:
       size: 17969
     - path: cad/objects/task_relevant-xy/processed.max
       hash: md5
-      md5: ef8a9c51854420aaf1b444d0d13be15b
-      size: 280980494
+      md5: 71964a7746ba66c6b44c5a97fdaaeda6
+      size: 293834506
     outs:
     - path: cad/objects/task_relevant-xy/artifacts/object_list.json
       hash: md5
@@ -7456,10 +7124,6 @@ stages:
       cad/objects/task_relevant-xy/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -7470,13 +7134,13 @@ stages:
       size: 61726
     - path: cad/objects/task_relevant-xy/processed.max
       hash: md5
-      md5: ef8a9c51854420aaf1b444d0d13be15b
-      size: 280980494
+      md5: 71964a7746ba66c6b44c5a97fdaaeda6
+      size: 293834506
     outs:
     - path: cad/objects/task_relevant-xy/artifacts/sanitycheck.json
       hash: md5
-      md5: 76f50621b3756647368b31d8ca0441e2
-      size: 817
+      md5: ac7e19a6930fcd47a14eff29cfc11769
+      size: 186
   export_meshes@objects/batch-08:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/batch-08/processed.max 
       b1k_pipeline/max/export_meshes.py
@@ -8218,10 +7882,6 @@ stages:
       cad/objects/substances-01/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -8237,17 +7897,13 @@ stages:
     outs:
     - path: cad/objects/substances-01/artifacts/sanitycheck.json
       hash: md5
-      md5: 2cc229a08dfbd810baa287909b764681
-      size: 102
+      md5: 88efe61c344b241cd6db3e6c4e07380f
+      size: 103
   sanitycheck@objects/task_relavant-ab:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/task_relavant-ab/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -8258,13 +7914,13 @@ stages:
       size: 61726
     - path: cad/objects/task_relavant-ab/processed.max
       hash: md5
-      md5: 29d8649c304922006fb957b6725a7219
-      size: 176607838
+      md5: 66ecc9777a8f74feb9248959df877dab
+      size: 177751260
     outs:
     - path: cad/objects/task_relavant-ab/artifacts/sanitycheck.json
       hash: md5
-      md5: ff00c175c3668a3543930f4ef61b6b27
-      size: 143766
+      md5: 458f29ff93c6928f528ae49dde2071c0
+      size: 667
   object_list@objects/substances-01:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/substances-01/processed.max b1k_pipeline/max/object_list.py
@@ -8317,8 +7973,8 @@ stages:
       size: 17969
     - path: cad/objects/task_relavant-ab/processed.max
       hash: md5
-      md5: 29d8649c304922006fb957b6725a7219
-      size: 176607838
+      md5: 66ecc9777a8f74feb9248959df877dab
+      size: 177751260
     outs:
     - path: cad/objects/task_relavant-ab/artifacts/object_list.json
       hash: md5
@@ -8437,13 +8093,13 @@ stages:
       size: 17969
     - path: cad/objects/procedural-aa/processed.max
       hash: md5
-      md5: ab4a3323d8e0c6745f235553f7597268
-      size: 356382550
+      md5: 6eb6ad0649f9b136031c9149114df653
+      size: 361997854
     outs:
     - path: cad/objects/procedural-aa/artifacts/object_list.json
       hash: md5
-      md5: eb9eac814eb403980c443310f98564e6
-      size: 332290
+      md5: 5c4f6debce8268a52b21ff725cf9464a
+      size: 332288
   export_objs_global:
     cmd: python -m b1k_pipeline.export_objs_global
     deps:
@@ -10114,10 +9770,6 @@ stages:
       cad/objects/procedural-aa/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -10128,12 +9780,12 @@ stages:
       size: 61726
     - path: cad/objects/procedural-aa/processed.max
       hash: md5
-      md5: ab4a3323d8e0c6745f235553f7597268
-      size: 356382550
+      md5: 6eb6ad0649f9b136031c9149114df653
+      size: 361997854
     outs:
     - path: cad/objects/procedural-aa/artifacts/sanitycheck.json
       hash: md5
-      md5: 155c36efb416f0ae877b55b457152769
+      md5: 5d3678a4fd21da5c2e50f6da253c5fd3
       size: 2820
   sanitycheck@objects/substances-02:
     cmd: python b1k_pipeline/batch_3dsmax.py 
@@ -13832,8 +13484,8 @@ stages:
     deps:
     - path: artifacts/pipeline/object_inventory.json
       hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
+      md5: e034a3912357bd604dc3274772abc0bb
+      size: 3240822
     - path: b1k_pipeline/check_success.py
       hash: md5
       md5: 47b1c054d498a29a625e4db238eb9293
@@ -17423,10 +17075,6 @@ stages:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/custom-aa/processed.max
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -17442,7 +17090,7 @@ stages:
     outs:
     - path: cad/objects/custom-aa/artifacts/sanitycheck.json
       hash: md5
-      md5: 65da1646c064ec85dbc1005980aafcc7
+      md5: 9b3a86c138cedf977401201fbcffb81d
       size: 104
   object_list@objects/custom-aa:
     cmd: python b1k_pipeline/batch_3dsmax.py cad/objects/custom-aa/processed.max
@@ -18536,8 +18184,8 @@ stages:
       size: 17969
     - path: cad/objects/school_objects-aa/processed.max
       hash: md5
-      md5: 685ade948f7150f9ee470e71d7b10737
-      size: 97135272
+      md5: 188b7522332849dacde295f7063e03da
+      size: 94495272
     outs:
     - path: cad/objects/school_objects-aa/artifacts/object_list.json
       hash: md5
@@ -18548,10 +18196,6 @@ stages:
       cad/objects/school_objects-aa/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -18562,13 +18206,13 @@ stages:
       size: 61726
     - path: cad/objects/school_objects-aa/processed.max
       hash: md5
-      md5: 685ade948f7150f9ee470e71d7b10737
-      size: 97135272
+      md5: 188b7522332849dacde295f7063e03da
+      size: 94495272
     outs:
     - path: cad/objects/school_objects-aa/artifacts/sanitycheck.json
       hash: md5
-      md5: df9f0f732f80d4ed6fb9eb3a860b93f0
-      size: 2658
+      md5: 2f8dfc45c698f189b75eecb607197fae
+      size: 555
   export_meshes@objects/school_objects-aa:
     cmd: python b1k_pipeline/batch_3dsmax.py 
       cad/objects/school_objects-aa/processed.max 
@@ -22087,10 +21731,6 @@ stages:
       cad/objects/ping_pong-ab/processed.max 
       b1k_pipeline/max/new_sanity_check.py batch=true
     deps:
-    - path: artifacts/pipeline/object_inventory.json
-      hash: md5
-      md5: c1224016e23d48a631e08b84c885f197
-      size: 3240823
     - path: artifacts/pipeline/object_list.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -22106,7 +21746,7 @@ stages:
     outs:
     - path: cad/objects/ping_pong-ab/artifacts/sanitycheck.json
       hash: md5
-      md5: 7f9840b110fc1d11ba58fcad547b08ea
+      md5: 244d541c6632723511e8f6eca2b76d3f
       size: 193
   export_meshes@objects/ping_pong-ab:
     cmd: python b1k_pipeline/batch_3dsmax.py 
