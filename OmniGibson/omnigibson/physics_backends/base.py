@@ -22,6 +22,9 @@ class PhysicsBackend(ABC):
     """
 
     supports_contact_reporting = False
+    # Whether set_dof_*_targets / set_dof_actuation_forces take their data as a tensor on the simulation device, so that
+    # controller writes can be merged into the current targets there instead of reading the targets to the host first
+    merges_control_targets_on_device = False
     # How far (m) above a collider a physical particle may come to rest, which particle contact checks allow for
     particle_contact_slack = 0.0
 
