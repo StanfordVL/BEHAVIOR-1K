@@ -1,3 +1,4 @@
+import numpy as np
 import torch as th
 import warp as wp
 
@@ -132,8 +133,10 @@ class TensorizedState:
             return
         cls.PREV_VALUES.copy_(cls.VALUES_CPU)
 
-        if cls._dt is not None:
+        # Only rewritten when dt changes (pre_update is its only writer; states may share one array)
+        if cls._dt is not None and getattr(cls._dt, "_og_dt", None) != dt:
             cls._dt.fill_(dt)
+            cls._dt._og_dt = dt
 
     @classmethod
     def global_update(cls):
@@ -170,18 +173,26 @@ class TensorizedState:
         """
         if cls.VALUES_CPU is None or cls.VALUES_CPU.numel() == 0:
             return
-        S = cls.VALUES_CPU.shape[0]
+        for s_idx, obj_idx in cls._changed_rows():
+            obj = cls.IDX_OBJS[s_idx][obj_idx]
+            if obj is None:
+                # Column vacated in this scene (e.g. mid-play object removal) but kept
+                # alive by another scene sharing the relative prim path — see IDX_OBJS.
+                continue
+            obj.state_updated()
 
-        diff = cls.VALUES_CPU != cls.PREV_VALUES
-        changed_mask = th.any(diff, dim=tuple(range(2, diff.ndim))) if diff.ndim > 2 else diff
-        for s_idx in range(S):
-            for obj_idx in th.where(changed_mask[s_idx])[0].tolist():
-                obj = cls.IDX_OBJS[s_idx][obj_idx]
-                if obj is None:
-                    # Column vacated in this scene (e.g. mid-play object removal) but kept
-                    # alive by another scene sharing the relative prim path — see IDX_OBJS.
-                    continue
-                obj.state_updated()
+    @classmethod
+    def _changed_rows(cls):
+        """
+        Returns:
+            list: [scene index, object index] of every (scene, object) row whose values differ between VALUES_CPU and
+                PREV_VALUES (any cell of the row), scene by scene in object order
+        """
+        # numpy on these small host arrays: a fraction of torch's per-call overhead
+        diff = cls.VALUES_CPU.numpy() != cls.PREV_VALUES.numpy()
+        if diff.ndim > 2:
+            diff = diff.any(axis=tuple(range(2, diff.ndim)))
+        return np.argwhere(diff).tolist()
 
     @classmethod
     def _update_values(cls, values):
