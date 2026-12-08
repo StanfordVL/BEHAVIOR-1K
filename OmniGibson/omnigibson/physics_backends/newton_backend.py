@@ -4820,7 +4820,10 @@ class NewtonBackend(PhysicsBackend):
         view._refresh_if_stale()
         if view.count == 0:
             return th.zeros((len(slots), 0, 7), device=self.sim.device)
-        return self._contact_snaps["body_q"][slots][:, view._body_indices]
+        body_q = self._contact_snaps["body_q"]
+        # A slice when the slots are consecutive: indexing with a list copies it to the GPU, which waits for the GPU
+        consecutive = slots == list(range(slots[0], slots[0] + len(slots)))
+        return (body_q[slots[0] : slots[0] + len(slots)] if consecutive else body_q[slots])[:, view._body_indices]
 
     def create_attachment_constraint(
         self,
