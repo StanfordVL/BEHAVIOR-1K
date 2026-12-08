@@ -3966,7 +3966,6 @@ class NewtonBackend(PhysicsBackend):
         Pulls the surface @vertices that a collider separates from their nearest particle in [@start, @end) back
         through it, since the surface kernel reaches through thin walls. Returns the indices of the triangles left.
         """
-        import newton
         import warp as wp
 
         verts = wp.to_torch(vertices)
@@ -3982,7 +3981,7 @@ class NewtonBackend(PhysicsBackend):
         device = self._model.device
         hit_dist = wp.zeros(n, dtype=wp.float32, device=device)
         hit_shape = wp.full(n, -1, dtype=wp.int32, device=device)
-        newton.intersect_ray(
+        newton_raycast.intersect_ray(
             self._model,
             ray_origins=wp.from_torch(origins.contiguous(), dtype=wp.vec3),
             ray_directions=wp.from_torch(directions.contiguous(), dtype=wp.vec3),
