@@ -1,0 +1,58 @@
+{
+  "object": "walls/kknxpz",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/kknxpz__base_link",
+      "obj_sha256": "07712197430654aa7c9beda59d401a6936254234be86e04f3eefe9b9724b93e8",
+      "uv_sha256": "3c834b66e1db42e2564f43dccb2ca1116fdf363e95f21c426afa9bd2435d23a3",
+      "face_material_ids": [
+        2, 2, 1, 3
+      ],
+      "materials": {
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "B1KDielectricInterface",
+          "inputs": {
+            "direction_sign": 1.0,
+            "refractive_index": 1.56
+          },
+          "volume_output": true
+        },
+        "2": {
+          "name": "Optical_base_link_Slot2",
+          "shader": "B1KCornerCoating",
+          "inputs": {
+            "corner_one": [
+              3.098539249444556,
+              -2.003932316384441,
+              0.9989494467521152
+            ],
+            "corner_two": [
+              3.098539249444556,
+              2.0039322360695504,
+              -1.0050012255731762
+            ],
+            "side_sign": 1.0,
+            "reflectance": 0.085
+          },
+          "volume_output": true
+        },
+        "3": {
+          "name": "Optical_base_link_Slot3",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 0.0,
+            "geometry_opacity": 0.0,
+            "enable_opacity": true
+          },
+          "volume_output": true
+        }
+      }
+    }
+  ],
+  "shader_resources": {
+    "converted_surface_shaders.usda": "22267143982be425417f490299d615e6868f44bbf2251eb03c6559e6dd420a64",
+    "converted_surfaces.mdl": "6df442f2114e92994bea601f93300b9cad88b0e5f299813ffe400087c7c8a0c4"
+  }
+}
