@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "fab32931349356192bb2fbc2bb1635a4ef52deeb4a08aaae5a4c103eebe3c18a",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "wczokr",
+    "obj_sha256": "0767539cf9975440193c482ebd8543bc581abe7c907eb9c98f4c10522903ba27",
+    "reference_usd_sha256": "a65fd53a50ef5399654f9f948e464dbaa3a90ed4c69785b5c328383df0727028",
+    "sha256": "fe9e88be27c1f13856f3b28fea7687d7ff659349b37aef1f95b4d242fb3cd50b",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "raincoat/wczokr",
+  "textures": {}
+}

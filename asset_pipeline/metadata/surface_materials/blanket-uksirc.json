@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "6c8e7762a35897ca45f76d2d7bd60deeba33008784376b526d5d3e73f51d2a67",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "uksirc",
+    "obj_sha256": "a511cb0558f65140888fca679ee49e6f228383f5b8719d11ca9d9095e8c15029",
+    "reference_usd_sha256": "39507c69f7ae42c24f5667b36cb06c9e54abace7d848ef3a98b075a9c3e51253",
+    "sha256": "9bf1231840c749f124ed1109dfb5a81d4d5de10e4bf7baa30c7030c69a0708c0",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "blanket/uksirc",
+  "textures": {}
+}

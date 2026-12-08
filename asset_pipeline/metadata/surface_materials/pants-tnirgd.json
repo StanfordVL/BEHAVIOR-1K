@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "6647fb3f81575d74568e8ac3c4c3349453d07c3acbed3feb43acf0a2281ca2a4",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "tnirgd",
+    "obj_sha256": "81fa66a7d0a804cc80b90324626afb5cd0825a5a91718b0e9efb14badac6102a",
+    "reference_usd_sha256": "904ab12466db939a54396a134610ff86736c1bc84e5e657194091353b3fded86",
+    "sha256": "4425cf4debc4927878526ae54ee209211e522215f9043d7b779468663cb246d9",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "pants/tnirgd",
+  "textures": {}
+}

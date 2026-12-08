@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "de0b722afdb8c4539ad6e256f8fede93c54767814551713ea032a23f9566afa1",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "htcikj",
+    "obj_sha256": "709aa754660d4552dc0ca11022756e7713f94fccd35628ad0d7deaa81172ad67",
+    "reference_usd_sha256": "6521115de5c45fd5d360145e5d6607879fb0a70655b82bf0055f2da80f7dd0a0",
+    "sha256": "d3624c2dc59bf8d35c81dc2812bca8cced88911cffbf07861c95975750766f9b",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "blouse/htcikj",
+  "textures": {}
+}

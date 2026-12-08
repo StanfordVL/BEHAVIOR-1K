@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "f7a950f330c657561af92cacb5f8e3aa7b485c0117df919ea1687c4656509a68",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "vwzlnn",
+    "obj_sha256": "dc585d78988fbf587e4e7dcab08aeb7ce8fad97fded0fc419f0668935a3e60bf",
+    "reference_usd_sha256": "cdef55c393b12dcd3aeaabf47ab9276a108c5648737786a1d6ce0dd39e342fc4",
+    "sha256": "b71f6a00b5820fa540b8d70f1e9e8564d244583ff61c6a0faac719e6c53ed50f",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "blanket/vwzlnn",
+  "textures": {}
+}

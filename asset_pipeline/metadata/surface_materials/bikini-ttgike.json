@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "0fabf401e990865be8672f38ea8485997f57f16fd1e839c333f31ebbe9c92e98",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "ttgike",
+    "obj_sha256": "c2db0b7c18df5f41e866e26ac3adc0efe7317cff2ebbcaee89c62de3d31a652c",
+    "reference_usd_sha256": "53ffe112da69e7e2f79c74252a94a602fbfb901361c1f0491d32b93490628818",
+    "sha256": "50806b6e0af934dbff3e70938e9f02c67c731f87ebd72d6b00429d626731e89e",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "bikini/ttgike",
+  "textures": {}
+}

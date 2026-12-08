@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "ea3699c3ca8846fbaebf713ad4cf154480d6638ee5765c5a6b7241c1a8391030",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "omsbux",
+    "obj_sha256": "09e1ffd24432d77dde51082e3285887bc2b9693e946357b98d04fa38f479d9e9",
+    "reference_usd_sha256": "17f6339f4aa7505bfbd891aa514c38db728bd2262f5b17b0db0b8d1417d63c51",
+    "sha256": "e1da70749cd71de94f25da1d1aac30f602633c9bebe9178ffb2615d7b02760e6",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "bed_sheet/omsbux",
+  "textures": {}
+}

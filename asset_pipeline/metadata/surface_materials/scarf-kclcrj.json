@@ -1,0 +1,93 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "69861da2af27012e63a29aab336d7396ff9a12538215513636683673f629c02e",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "kclcrj",
+    "obj_sha256": "db33e2df0b08178a8bc357d5b8e13116120877f0a55c8d3857518291ab033b49",
+    "padded_textures": {
+      "kclcrj__base_link__diffuse.png": {
+        "file": "kclcrj__base_link__diffuse.cloth.png",
+        "sha256": "d8527d6a02720df01786def65b79eb0e6cd368532b94a0edf0535524fe53acec",
+        "source_sha256": "75f3662f866e2a0b0d8de6c5190115c2fb9a29b0379d61d76230c805625da5c3"
+      },
+      "kclcrj__base_link__metalness.png": {
+        "file": "kclcrj__base_link__metalness.cloth.png",
+        "sha256": "3cd0df43ca6412d223982ba331521d85fd30facce6f546f7923323bc67101bd3",
+        "source_sha256": "2945e3ddf2469e9fafc3926fd52c8de10ac9ab6e1d103512b99dee5bceb05c86"
+      },
+      "kclcrj__base_link__normal.png": {
+        "file": "kclcrj__base_link__normal.cloth.png",
+        "sha256": "bf8f6c252a93eb58c28a953e94e55083e4bd95120425e9f9d25e66b28268302d",
+        "source_sha256": "6e5ae3180d20e0f3eeb2017d83d88f0bc6bfdd1b7a62277a0a334afaba3f6496"
+      },
+      "kclcrj__base_link__reflection.png": {
+        "file": "kclcrj__base_link__reflection.cloth.png",
+        "sha256": "9d1085985d4e04fca26835ef19181978730526f3f5ba44213cdff1cc4a664f59",
+        "source_sha256": "d52957fa1e7d1f6dedc001128952bb45c4558fef49b45eebd81d69725b415e84"
+      },
+      "kclcrj__base_link__refraction.png": {
+        "file": "kclcrj__base_link__refraction.cloth.png",
+        "sha256": "3cd0df43ca6412d223982ba331521d85fd30facce6f546f7923323bc67101bd3",
+        "source_sha256": "2945e3ddf2469e9fafc3926fd52c8de10ac9ab6e1d103512b99dee5bceb05c86"
+      },
+      "kclcrj__base_link__roughness.png": {
+        "file": "kclcrj__base_link__roughness.cloth.png",
+        "sha256": "4b6e661b2bb3fe725707331a18d521bc1e83000cd99b8c6aff89ce7d97465f4d",
+        "source_sha256": "7da8986ef60398f8da20a6997c9cf9087cc297abeb833a7c3586b93c35908790"
+      }
+    },
+    "reference_usd_sha256": "0c1f33d6031ea3adb707e023e462d61139df659a94fa7db361e2fb2b31be6f08",
+    "sha256": "3006adfededb97830d8b29fb54a14cbebdfa517842f9aac59cc841f7cdaea629",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {
+    "kclcrj__base_link__diffuse.png": "75f3662f866e2a0b0d8de6c5190115c2fb9a29b0379d61d76230c805625da5c3",
+    "kclcrj__base_link__metalness.png": "2945e3ddf2469e9fafc3926fd52c8de10ac9ab6e1d103512b99dee5bceb05c86",
+    "kclcrj__base_link__normal.png": "6e5ae3180d20e0f3eeb2017d83d88f0bc6bfdd1b7a62277a0a334afaba3f6496",
+    "kclcrj__base_link__reflection.png": "d52957fa1e7d1f6dedc001128952bb45c4558fef49b45eebd81d69725b415e84",
+    "kclcrj__base_link__refraction.png": "2945e3ddf2469e9fafc3926fd52c8de10ac9ab6e1d103512b99dee5bceb05c86",
+    "kclcrj__base_link__roughness.png": "7da8986ef60398f8da20a6997c9cf9087cc297abeb833a7c3586b93c35908790"
+  },
+  "object": "scarf/kclcrj",
+  "textures": {
+    "kclcrj__base_link__diffuse.cloth.png": "d8527d6a02720df01786def65b79eb0e6cd368532b94a0edf0535524fe53acec",
+    "kclcrj__base_link__metalness.cloth.png": "3cd0df43ca6412d223982ba331521d85fd30facce6f546f7923323bc67101bd3",
+    "kclcrj__base_link__normal.cloth.png": "bf8f6c252a93eb58c28a953e94e55083e4bd95120425e9f9d25e66b28268302d",
+    "kclcrj__base_link__reflection.cloth.png": "9d1085985d4e04fca26835ef19181978730526f3f5ba44213cdff1cc4a664f59",
+    "kclcrj__base_link__refraction.cloth.png": "3cd0df43ca6412d223982ba331521d85fd30facce6f546f7923323bc67101bd3",
+    "kclcrj__base_link__roughness.cloth.png": "4b6e661b2bb3fe725707331a18d521bc1e83000cd99b8c6aff89ce7d97465f4d"
+  }
+}

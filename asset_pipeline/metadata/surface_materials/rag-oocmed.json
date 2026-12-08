@@ -1,0 +1,100 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "10a84b0a7e15f8d50fc872f30de30fec8c8a7f3bfe93152b8216c45c674fe5f2",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "oocmed",
+    "obj_sha256": "70c2095aa1c293034cb05f9207e1931809a489b26d701a8337d1a0e15b7c1dba",
+    "padded_textures": {
+      "oocmed__base_link__diffuse.png": {
+        "file": "oocmed__base_link__diffuse.cloth.png",
+        "sha256": "7e93633ffa864e931c7c909389183fbe9ff51efb0cef7a2f6759f04a99679916",
+        "source_sha256": "48a10c3276e7949732c677b61e2c3d74ffc81c750e2daf864b30be89d1fab548"
+      },
+      "oocmed__base_link__ior.exr": {
+        "file": "oocmed__base_link__ior.cloth.exr",
+        "sha256": "094442fd2d9a627ceecf44d39ac20ecaf0fc8f9f1887772e844305d3ce803400",
+        "source_sha256": "9e254e20d742b64ec29a30bd1fe16cc1935734db2c6ccf2929c56901d08038a1"
+      },
+      "oocmed__base_link__metalness.png": {
+        "file": "oocmed__base_link__metalness.cloth.png",
+        "sha256": "b3137accadb7e502c5d0c2b0248150e1036878b862cd88d0e40f67a995cfa333",
+        "source_sha256": "656c02fccb0d085062441897d9550351af9f1acb4a1457cfb295197cb482bbcf"
+      },
+      "oocmed__base_link__normal.png": {
+        "file": "oocmed__base_link__normal.cloth.png",
+        "sha256": "7b521b9521ba87d4f3ce2c7b08bbd560f7b91d68fbcae4a8467630939aff4209",
+        "source_sha256": "627447907e42d9425d436b7c6b6fd2fd20d28410d415024590c2672eebd06740"
+      },
+      "oocmed__base_link__reflection.png": {
+        "file": "oocmed__base_link__reflection.cloth.png",
+        "sha256": "a46106b86d3e5e322925832f3f661a31ee4d51d712411f940d61507fa0f1213d",
+        "source_sha256": "d449334c75f1a486693832442ca7c748c24b96255ab88eca06b890bcfa4b481a"
+      },
+      "oocmed__base_link__refraction.png": {
+        "file": "oocmed__base_link__refraction.cloth.png",
+        "sha256": "b3137accadb7e502c5d0c2b0248150e1036878b862cd88d0e40f67a995cfa333",
+        "source_sha256": "656c02fccb0d085062441897d9550351af9f1acb4a1457cfb295197cb482bbcf"
+      },
+      "oocmed__base_link__roughness.png": {
+        "file": "oocmed__base_link__roughness.cloth.png",
+        "sha256": "08ec484ff87e24fcb6ad67593840f9d929ae4c9ae826ab9e00744058359a8eb8",
+        "source_sha256": "07ec36d4044dc6b5ccd033e95a4ce2a8e71cbf2ae76a4deab5538f63a5403347"
+      }
+    },
+    "reference_usd_sha256": "732677fea4ca1e96c8b71f843249e2b5740287542aae48245871d7a6daeb7068",
+    "sha256": "88633183a0b9c52959989e361681954ca618520f8c3e8c7ce53df42950576812",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {
+    "oocmed__base_link__diffuse.png": "48a10c3276e7949732c677b61e2c3d74ffc81c750e2daf864b30be89d1fab548",
+    "oocmed__base_link__ior.exr": "9e254e20d742b64ec29a30bd1fe16cc1935734db2c6ccf2929c56901d08038a1",
+    "oocmed__base_link__metalness.png": "656c02fccb0d085062441897d9550351af9f1acb4a1457cfb295197cb482bbcf",
+    "oocmed__base_link__normal.png": "627447907e42d9425d436b7c6b6fd2fd20d28410d415024590c2672eebd06740",
+    "oocmed__base_link__reflection.png": "d449334c75f1a486693832442ca7c748c24b96255ab88eca06b890bcfa4b481a",
+    "oocmed__base_link__refraction.png": "656c02fccb0d085062441897d9550351af9f1acb4a1457cfb295197cb482bbcf",
+    "oocmed__base_link__roughness.png": "07ec36d4044dc6b5ccd033e95a4ce2a8e71cbf2ae76a4deab5538f63a5403347"
+  },
+  "object": "rag/oocmed",
+  "textures": {
+    "oocmed__base_link__diffuse.cloth.png": "7e93633ffa864e931c7c909389183fbe9ff51efb0cef7a2f6759f04a99679916",
+    "oocmed__base_link__ior.cloth.exr": "094442fd2d9a627ceecf44d39ac20ecaf0fc8f9f1887772e844305d3ce803400",
+    "oocmed__base_link__metalness.cloth.png": "b3137accadb7e502c5d0c2b0248150e1036878b862cd88d0e40f67a995cfa333",
+    "oocmed__base_link__normal.cloth.png": "7b521b9521ba87d4f3ce2c7b08bbd560f7b91d68fbcae4a8467630939aff4209",
+    "oocmed__base_link__reflection.cloth.png": "a46106b86d3e5e322925832f3f661a31ee4d51d712411f940d61507fa0f1213d",
+    "oocmed__base_link__refraction.cloth.png": "b3137accadb7e502c5d0c2b0248150e1036878b862cd88d0e40f67a995cfa333",
+    "oocmed__base_link__roughness.cloth.png": "08ec484ff87e24fcb6ad67593840f9d929ae4c9ae826ab9e00744058359a8eb8"
+  }
+}

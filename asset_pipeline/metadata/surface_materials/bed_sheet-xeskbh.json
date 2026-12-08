@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "10e531d7307b4a9f5b28a23a08122e8f8b14112bacf50c0de2e28cadebe7419c",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "xeskbh",
+    "obj_sha256": "5e97ebf68ea271b66bb9a1244f410b9333d1ab41e3e0b396c9113277cce5e633",
+    "reference_usd_sha256": "e663f5cfd5973ab9255d5ba2e7de2a50978358beb526dd376183d6de4d508ae2",
+    "sha256": "c5854005ec69fb80cbcf9ea3333036a6166660c8a7441ef9578bc6f4f2b7d048",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "bed_sheet/xeskbh",
+  "textures": {}
+}

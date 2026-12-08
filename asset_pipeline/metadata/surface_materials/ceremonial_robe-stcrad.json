@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "15c80686bb0a302e8686fad08c4679ff696c218ee3defea3fd28d558511a7f06",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "stcrad",
+    "obj_sha256": "b3049edaa8bd829d83091b29e821fabb2202ed0df78a07aa92de9601fd097633",
+    "reference_usd_sha256": "8bc9ef60e882f765c35cab3b4d66cfa128e233ee0b7b3f99405a274cd562b612",
+    "sha256": "ae7f5f924812c2295efbe733df82293f1552bad62407ab7ad84e61b2f17952d9",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "ceremonial_robe/stcrad",
+  "textures": {}
+}

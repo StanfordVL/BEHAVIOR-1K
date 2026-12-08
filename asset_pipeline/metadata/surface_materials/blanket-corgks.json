@@ -1,0 +1,93 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "97cdc2b04b4a7c43fb9df7f950496835a34ad32f0a3c867af7d97191ee9a0663",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "corgks",
+    "obj_sha256": "194ec88c8602b2ceb18962d582fc844e5b7d6fd8bf8a914a00833f743b051a6a",
+    "padded_textures": {
+      "corgks__base_link__diffuse.png": {
+        "file": "corgks__base_link__diffuse.cloth.png",
+        "sha256": "6757fb129edfd726d6d4a1d78ddbb74053a3f2f34a7a8e5fe1cf8de5a7d1f7ad",
+        "source_sha256": "516821b62a28f1ecb2b77da5a8538ea81f89e0d4d865237b438dd980a96b4156"
+      },
+      "corgks__base_link__metalness.png": {
+        "file": "corgks__base_link__metalness.cloth.png",
+        "sha256": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+        "source_sha256": "7bd99397e56c9cda79213892fb066ba15370b58e1c68290f69d1226c2c4c5c15"
+      },
+      "corgks__base_link__normal.png": {
+        "file": "corgks__base_link__normal.cloth.png",
+        "sha256": "fcfbf6447ec9805f8ee23c5e879a22e6f26dbfc4cd90a398591a9f053157f858",
+        "source_sha256": "54fc1a585f853c3001c1e00d4bb2ef65fa34d11f07889b5ad9af2f3fb31d9ed5"
+      },
+      "corgks__base_link__reflection.png": {
+        "file": "corgks__base_link__reflection.cloth.png",
+        "sha256": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+        "source_sha256": "7bd99397e56c9cda79213892fb066ba15370b58e1c68290f69d1226c2c4c5c15"
+      },
+      "corgks__base_link__refraction.png": {
+        "file": "corgks__base_link__refraction.cloth.png",
+        "sha256": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+        "source_sha256": "7bd99397e56c9cda79213892fb066ba15370b58e1c68290f69d1226c2c4c5c15"
+      },
+      "corgks__base_link__roughness.png": {
+        "file": "corgks__base_link__roughness.cloth.png",
+        "sha256": "f4d33edc9c3f4c2924b262bf56c8d285572f898fc216965116d6f1e6de3ad9e0",
+        "source_sha256": "a35a384d1d28131dc2adefdbdcf34edb9eaf6aca80b5a61383d5beaf04e7b9b0"
+      }
+    },
+    "reference_usd_sha256": "8b12596919a64843222ae6866ab94803a5c38f7d69d59f5f7ad797d0a5170ef8",
+    "sha256": "f88ef365e13784c05b711c76112afd4f25213b6943216a61529804fd1c93a4bc",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {
+    "corgks__base_link__diffuse.png": "516821b62a28f1ecb2b77da5a8538ea81f89e0d4d865237b438dd980a96b4156",
+    "corgks__base_link__metalness.png": "7bd99397e56c9cda79213892fb066ba15370b58e1c68290f69d1226c2c4c5c15",
+    "corgks__base_link__normal.png": "54fc1a585f853c3001c1e00d4bb2ef65fa34d11f07889b5ad9af2f3fb31d9ed5",
+    "corgks__base_link__reflection.png": "7bd99397e56c9cda79213892fb066ba15370b58e1c68290f69d1226c2c4c5c15",
+    "corgks__base_link__refraction.png": "7bd99397e56c9cda79213892fb066ba15370b58e1c68290f69d1226c2c4c5c15",
+    "corgks__base_link__roughness.png": "a35a384d1d28131dc2adefdbdcf34edb9eaf6aca80b5a61383d5beaf04e7b9b0"
+  },
+  "object": "blanket/corgks",
+  "textures": {
+    "corgks__base_link__diffuse.cloth.png": "6757fb129edfd726d6d4a1d78ddbb74053a3f2f34a7a8e5fe1cf8de5a7d1f7ad",
+    "corgks__base_link__metalness.cloth.png": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+    "corgks__base_link__normal.cloth.png": "fcfbf6447ec9805f8ee23c5e879a22e6f26dbfc4cd90a398591a9f053157f858",
+    "corgks__base_link__reflection.cloth.png": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+    "corgks__base_link__refraction.cloth.png": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+    "corgks__base_link__roughness.cloth.png": "f4d33edc9c3f4c2924b262bf56c8d285572f898fc216965116d6f1e6de3ad9e0"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "eb6c90057cd7ba0aecfc31555cdc1062127cf890dc34f4574458e29bb654fbc0",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "ldpbcu",
+    "obj_sha256": "790bf8445dfa033f975f8c858e158f191f2e18ec636d0ffd682655c886e86b17",
+    "reference_usd_sha256": "78760562928f4f80d08d5713d905de0b43f8e7bded982624a5be7d2433014e57",
+    "sha256": "afdf9bf3f532235bce8a1e06a954b6b448a2bd6f9bf3325badf6080d4aa8921a",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "bed_sheet/ldpbcu",
+  "textures": {}
+}

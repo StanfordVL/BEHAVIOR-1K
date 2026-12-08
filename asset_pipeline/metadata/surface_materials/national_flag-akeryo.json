@@ -1,0 +1,100 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "9fe2767da0dbf50846136735a037cbde728db2e573e04c528e2ec0f19fb1d00e",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "akeryo",
+    "obj_sha256": "44856fa968b8317da6de4e4c89332f25cf6a1353bb3da571f5a5dd8b68ddc27f",
+    "padded_textures": {
+      "akeryo__base_link__diffuse.png": {
+        "file": "akeryo__base_link__diffuse.planar.png",
+        "sha256": "5df6e9418b5cc5d1a9bd193ef520ceba287cc275bb5a30f4209e1b315d101f2d",
+        "source_sha256": "a9fb912a2efa2677f0c09667f5dd90b6b17e6bcff842be5cf8b51f8efd9ab3d3"
+      },
+      "akeryo__base_link__ior.exr": {
+        "file": "akeryo__base_link__ior.planar.exr",
+        "sha256": "bc5f1070bef5aeb052f486f4951197b44a4e7009feb929bba607635434587818",
+        "source_sha256": "a1252e60a4c707ee38c2aaab33b76735ed74cc687c347303e969fc0d40ea07db"
+      },
+      "akeryo__base_link__metalness.png": {
+        "file": "akeryo__base_link__metalness.planar.png",
+        "sha256": "d1065ff64701073fa934f99a4b04a121dd49eae191bdc501aca14a47b6380b98",
+        "source_sha256": "bbb7706a2f4a7cefe914a5b2c3c72af696007842382dce369b5feeed2cf19961"
+      },
+      "akeryo__base_link__normal.png": {
+        "file": "akeryo__base_link__normal.planar.png",
+        "sha256": "823108b25c917790df649c28583c849b117e905799a4150de9e53fc76807fb2f",
+        "source_sha256": "20ad24e74d7914872f551effaf8a539a1dd71c44c1464484ec8f3e4d61cf7e0d"
+      },
+      "akeryo__base_link__reflection.png": {
+        "file": "akeryo__base_link__reflection.planar.png",
+        "sha256": "a4c4111d8de59be98c7d60437a8b2cd75d93c0707bd90655860eeccacefedc33",
+        "source_sha256": "420309ccd7e4d2549283d92553094644443cea16092b8b44dd9d768b69d60e43"
+      },
+      "akeryo__base_link__refraction.png": {
+        "file": "akeryo__base_link__refraction.planar.png",
+        "sha256": "d1065ff64701073fa934f99a4b04a121dd49eae191bdc501aca14a47b6380b98",
+        "source_sha256": "bbb7706a2f4a7cefe914a5b2c3c72af696007842382dce369b5feeed2cf19961"
+      },
+      "akeryo__base_link__roughness.png": {
+        "file": "akeryo__base_link__roughness.planar.png",
+        "sha256": "317196f9fc5dffd376b0f8fb3817bd59f81d17dbdaf1a28e3dfad54364bcbfe1",
+        "source_sha256": "0aa97fad5ccf7f98fe9e0c075d4757716482f4d541ef83d228cfec1a548decb8"
+      }
+    },
+    "reference_usd_sha256": "12242b4ca3515068b2acba52d0241bb5450c266f0d146902c933b59467d61205",
+    "sha256": "24b0874b41fa8b67dbf0e90cb955443dc17c856b9d1ccac53aa8ede6cc7e5d04",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {
+    "akeryo__base_link__diffuse.png": "a9fb912a2efa2677f0c09667f5dd90b6b17e6bcff842be5cf8b51f8efd9ab3d3",
+    "akeryo__base_link__ior.exr": "a1252e60a4c707ee38c2aaab33b76735ed74cc687c347303e969fc0d40ea07db",
+    "akeryo__base_link__metalness.png": "bbb7706a2f4a7cefe914a5b2c3c72af696007842382dce369b5feeed2cf19961",
+    "akeryo__base_link__normal.png": "20ad24e74d7914872f551effaf8a539a1dd71c44c1464484ec8f3e4d61cf7e0d",
+    "akeryo__base_link__reflection.png": "420309ccd7e4d2549283d92553094644443cea16092b8b44dd9d768b69d60e43",
+    "akeryo__base_link__refraction.png": "bbb7706a2f4a7cefe914a5b2c3c72af696007842382dce369b5feeed2cf19961",
+    "akeryo__base_link__roughness.png": "0aa97fad5ccf7f98fe9e0c075d4757716482f4d541ef83d228cfec1a548decb8"
+  },
+  "object": "national_flag/akeryo",
+  "textures": {
+    "akeryo__base_link__diffuse.planar.png": "5df6e9418b5cc5d1a9bd193ef520ceba287cc275bb5a30f4209e1b315d101f2d",
+    "akeryo__base_link__ior.planar.exr": "bc5f1070bef5aeb052f486f4951197b44a4e7009feb929bba607635434587818",
+    "akeryo__base_link__metalness.planar.png": "d1065ff64701073fa934f99a4b04a121dd49eae191bdc501aca14a47b6380b98",
+    "akeryo__base_link__normal.planar.png": "823108b25c917790df649c28583c849b117e905799a4150de9e53fc76807fb2f",
+    "akeryo__base_link__reflection.planar.png": "a4c4111d8de59be98c7d60437a8b2cd75d93c0707bd90655860eeccacefedc33",
+    "akeryo__base_link__refraction.planar.png": "d1065ff64701073fa934f99a4b04a121dd49eae191bdc501aca14a47b6380b98",
+    "akeryo__base_link__roughness.planar.png": "317196f9fc5dffd376b0f8fb3817bd59f81d17dbdaf1a28e3dfad54364bcbfe1"
+  }
+}

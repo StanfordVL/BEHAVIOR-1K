@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "ae98bed4f6837cfdd1c310947ff5f47b50b4dff7f8987f3c1e3ce5f84441b246",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "jfsovh",
+    "obj_sha256": "0dfb9c657ca6ecf04b75db68d07c9e912eaff27baa950a014b2477a6f0dc2ddc",
+    "reference_usd_sha256": "098c8f9c2fb628aea4ec271c717d073cc447c957e680d40c82b80471b7de1aed",
+    "sha256": "275fa50312c22d10e29dcbe7a3613ca8b1aba832f3a44a207f1881e24cbd1449",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "bed_sheet/jfsovh",
+  "textures": {}
+}

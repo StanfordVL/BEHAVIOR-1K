@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "ef7d32bcdd28087a9b3988e527806f8c8a0f75da6779e8fec905d4b8f56af7a6",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "qmpgsg",
+    "obj_sha256": "8ca586468b3c862d841e3670b8f81f98bf2d85a11f75beebcb23781384428c73",
+    "reference_usd_sha256": "409e3b324748d9fdabab69194e4e4f8af11a9d8d69ffa59ec98884d39e06568f",
+    "sha256": "6a9623e4bbe1182a0ea300dd500f2514592b5e2db43fdd4188553df140124aa2",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "dinner_napkin/qmpgsg",
+  "textures": {}
+}

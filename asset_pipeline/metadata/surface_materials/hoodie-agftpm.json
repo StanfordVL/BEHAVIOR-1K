@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "38bb019bda491e9b20a2dddcd18e9d645a68848d638a4aae2f7445c524c2a4cc",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "agftpm",
+    "obj_sha256": "42579185e412bc27628cb39d7f450cabff37f0d71c69177004a6b5d222c4577c",
+    "reference_usd_sha256": "164ef308e1bcfb4c3661d4b76dbaf2fc70878cedb85ed7cbc234148878ed3389",
+    "sha256": "21248ae572c554cd6da12b207d2b7aeed66360e1c02dd48321d812f840b18121",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "hoodie/agftpm",
+  "textures": {}
+}

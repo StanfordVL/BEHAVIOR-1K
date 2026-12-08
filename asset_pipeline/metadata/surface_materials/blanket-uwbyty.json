@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "6893ca04f5e564e79d9c2c5ea554b46472231eec62cc36d73624e16b0c5dcc90",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "uwbyty",
+    "obj_sha256": "2ace345497df3acc4c6c444a60314aaec5dd54ca0bcb173d72b541a3b08ecc2e",
+    "reference_usd_sha256": "f4f97abef3852916d7b5288f577d1130f5552ac45de1dba27c82149a1375a133",
+    "sha256": "32bb12d797834281a55beafaae644ebc758828c110e8917edc50517d1070728e",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "blanket/uwbyty",
+  "textures": {}
+}

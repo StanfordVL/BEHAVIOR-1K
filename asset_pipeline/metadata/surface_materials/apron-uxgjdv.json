@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "6edcf5457b21a5ced41b08694f0ab4533e12b89c86927fcb3bef608255afa3de",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "uxgjdv",
+    "obj_sha256": "97fa6ee15b40c360a6dd62490f332a3d8a08e851126f90e1b5ee3c26a34a588a",
+    "reference_usd_sha256": "c5583b428a20c64a039e24bc3d7bf130ddc41c2d876ab5b861778c05d170b593",
+    "sha256": "d8b57e76d6cd22187e22f3f8e6ec0b0b95aace0849df4bfc92599f2042f86a1d",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "apron/uxgjdv",
+  "textures": {}
+}

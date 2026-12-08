@@ -1,0 +1,100 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "19363c433589b18600e0dbac5e9367325c97aee8661c6927371a1534e34aa484",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "jkdfea",
+    "obj_sha256": "0770b99f0d92cd7e52c64dd1dc80991e3d7d9f0c2a87b71174b653dbf0f898eb",
+    "padded_textures": {
+      "jkdfea__base_link__diffuse.png": {
+        "file": "jkdfea__base_link__diffuse.cloth.png",
+        "sha256": "6ed1c5f779f1c2471f43aa24b4b9bcb1b9a73f030473a12928f43d41728af093",
+        "source_sha256": "a5a51b49fc66884ab8b524d7e37affeb951bd56599708024dc5464b8d31f2b76"
+      },
+      "jkdfea__base_link__ior.exr": {
+        "file": "jkdfea__base_link__ior.cloth.exr",
+        "sha256": "76d849712b00d44f348941bef7ac517171f80a6d117a3eff2b764ad435c4cff9",
+        "source_sha256": "a68623646ee411cffd9373bece8de752d241ac4a4382d285f508601175bced72"
+      },
+      "jkdfea__base_link__metalness.png": {
+        "file": "jkdfea__base_link__metalness.cloth.png",
+        "sha256": "3934a1543a36a5e7ef6ed5ace6814442c06616fd7c30df99a35a40eb701df7ec",
+        "source_sha256": "c261bda312a33bb6943b220f8af857d7c4a632f6ce887a7c50574a6aa38bf289"
+      },
+      "jkdfea__base_link__normal.png": {
+        "file": "jkdfea__base_link__normal.cloth.png",
+        "sha256": "89b0744e4e494b5369c2d9e8cfc3cf6a87dee46f7ee25e9696765526a9409a40",
+        "source_sha256": "fa52242a03323f172c8fdf72d6a4d9cd01bc251a02fed2a65dbd52bd89b6405e"
+      },
+      "jkdfea__base_link__reflection.png": {
+        "file": "jkdfea__base_link__reflection.cloth.png",
+        "sha256": "09f4e32e25e1ddd868b6be7fed1d5c7446b76864f37e4460eb0d7967fe491931",
+        "source_sha256": "15dfeaa7d6079fe554ed29fd74f9e110907524af5bd753f1b8f376b83725fb27"
+      },
+      "jkdfea__base_link__refraction.png": {
+        "file": "jkdfea__base_link__refraction.cloth.png",
+        "sha256": "3934a1543a36a5e7ef6ed5ace6814442c06616fd7c30df99a35a40eb701df7ec",
+        "source_sha256": "c261bda312a33bb6943b220f8af857d7c4a632f6ce887a7c50574a6aa38bf289"
+      },
+      "jkdfea__base_link__roughness.png": {
+        "file": "jkdfea__base_link__roughness.cloth.png",
+        "sha256": "15e964d0c61c9403ecdadd6f6046228a7cbee48a508731e05965cb3900b4883f",
+        "source_sha256": "cfc43ac5b478b1c874af724a87e6f62c913236c808e9077bf62d2468b1f596a4"
+      }
+    },
+    "reference_usd_sha256": "364fb40f26c3a76eb165b96852e002a4a54fc54b25155500a6c5e2b691bdae22",
+    "sha256": "84423c8442f27acbdbdd7ce07b004bf5d66b317dbc9e8b30dae0c3f8ab5aed99",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {
+    "jkdfea__base_link__diffuse.png": "a5a51b49fc66884ab8b524d7e37affeb951bd56599708024dc5464b8d31f2b76",
+    "jkdfea__base_link__ior.exr": "a68623646ee411cffd9373bece8de752d241ac4a4382d285f508601175bced72",
+    "jkdfea__base_link__metalness.png": "c261bda312a33bb6943b220f8af857d7c4a632f6ce887a7c50574a6aa38bf289",
+    "jkdfea__base_link__normal.png": "fa52242a03323f172c8fdf72d6a4d9cd01bc251a02fed2a65dbd52bd89b6405e",
+    "jkdfea__base_link__reflection.png": "15dfeaa7d6079fe554ed29fd74f9e110907524af5bd753f1b8f376b83725fb27",
+    "jkdfea__base_link__refraction.png": "c261bda312a33bb6943b220f8af857d7c4a632f6ce887a7c50574a6aa38bf289",
+    "jkdfea__base_link__roughness.png": "cfc43ac5b478b1c874af724a87e6f62c913236c808e9077bf62d2468b1f596a4"
+  },
+  "object": "rubber_glove/jkdfea",
+  "textures": {
+    "jkdfea__base_link__diffuse.cloth.png": "6ed1c5f779f1c2471f43aa24b4b9bcb1b9a73f030473a12928f43d41728af093",
+    "jkdfea__base_link__ior.cloth.exr": "76d849712b00d44f348941bef7ac517171f80a6d117a3eff2b764ad435c4cff9",
+    "jkdfea__base_link__metalness.cloth.png": "3934a1543a36a5e7ef6ed5ace6814442c06616fd7c30df99a35a40eb701df7ec",
+    "jkdfea__base_link__normal.cloth.png": "89b0744e4e494b5369c2d9e8cfc3cf6a87dee46f7ee25e9696765526a9409a40",
+    "jkdfea__base_link__reflection.cloth.png": "09f4e32e25e1ddd868b6be7fed1d5c7446b76864f37e4460eb0d7967fe491931",
+    "jkdfea__base_link__refraction.cloth.png": "3934a1543a36a5e7ef6ed5ace6814442c06616fd7c30df99a35a40eb701df7ec",
+    "jkdfea__base_link__roughness.cloth.png": "15e964d0c61c9403ecdadd6f6046228a7cbee48a508731e05965cb3900b4883f"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "be77a8b4b2100757afd091ee2a4e858db1450af3cfd9029411d7832242a90da3",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "trwest",
+    "obj_sha256": "992cf921307db194b53524892116516ea0d9e22dbba092ee364a22a567ec7562",
+    "reference_usd_sha256": "85200543eafb8be3520c78192c77b8eae07ea567a9b34fca645f428672077326",
+    "sha256": "55911bb6636874cf2c715581580346548b3e9f9696fb7f703358e3cf53d6182f",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "curtain/trwest",
+  "textures": {}
+}

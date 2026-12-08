@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "4cde5ab8956dd4f9b7ced7fe6d31d6389b3565c10c0b5655aa92727b3e96410e",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "padfds",
+    "obj_sha256": "821f60c8634d0fe386efe6eb5526f8f856ce7b0536b453b3328f2381e3182baa",
+    "reference_usd_sha256": "4686c7a54136ddefb8b409681473ed16e04f40ff8ef1f49280824f90d5449b5e",
+    "sha256": "60530c8cc5078dbb3e1d170d6fcb30b0de33c536c30e06ae0bded81138b031a1",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "bed_sheet/padfds",
+  "textures": {}
+}

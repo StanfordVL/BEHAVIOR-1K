@@ -1,0 +1,47 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "18834b82cd8f395ba82268ade98df809b82ce601c444758053333fed9911cd83",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "rygqoc",
+    "obj_sha256": "1d6bd55dce19d7540361c485e7449c77c2e861f849ddb94ca41e32356487e3f4",
+    "reference_usd_sha256": "2c9eaf481dc82c4dcd702d6707ad1d36deae241a69bdedf5a812eca349998423",
+    "sha256": "a215d033ca24acf27d4a286fcde94d6258e549f48ea0e8903669bf317de1680b",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {},
+  "object": "maillot/rygqoc",
+  "textures": {}
+}

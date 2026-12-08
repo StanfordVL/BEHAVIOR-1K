@@ -1,0 +1,93 @@
+{
+  "cloth": {
+    "configurations": [
+      "default",
+      "settled",
+      "folded",
+      "crumpled"
+    ],
+    "input_surface_sha256": "291ec4d165bc2719a82b0eb2908647ad98e4e219d0f61a41e0b3b8a484a4671c",
+    "link_to_root": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "meters_per_unit": 1.0,
+    "model": "yscwot",
+    "obj_sha256": "7e55f02455e5f0fade93b0dee5a56cbec491472cbe10927629d58ab796092cfa",
+    "padded_textures": {
+      "yscwot__base_link__diffuse.png": {
+        "file": "yscwot__base_link__diffuse.cloth.png",
+        "sha256": "919a6e6684bf99d0a1143b779b108e49b1ddceb194f162d2e18ea8045ea8bdfc",
+        "source_sha256": "5c5da9b5cd7f6808d74f64d5e47ad3261a50ad4b8973a7c48172869e80baa31d"
+      },
+      "yscwot__base_link__metalness.png": {
+        "file": "yscwot__base_link__metalness.cloth.png",
+        "sha256": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+        "source_sha256": "a6bc96e6aa540b275f6b9030431481db8a29cfd91933a83a83a983fb3a6c6d7d"
+      },
+      "yscwot__base_link__normal.png": {
+        "file": "yscwot__base_link__normal.cloth.png",
+        "sha256": "8098d43ce698a43489b02b492ed8cb212080e5bb2c071f274e876dc7503e49f6",
+        "source_sha256": "5d9614f3232653604a42ef1f4a4916a44e392ac6a9c48201758d6c66bfa56db1"
+      },
+      "yscwot__base_link__reflection.png": {
+        "file": "yscwot__base_link__reflection.cloth.png",
+        "sha256": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+        "source_sha256": "bb39648a3ce3ff45111f1e7dffcce32b2f610c3607e050c16f7fecb37f44b5a4"
+      },
+      "yscwot__base_link__refraction.png": {
+        "file": "yscwot__base_link__refraction.cloth.png",
+        "sha256": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+        "source_sha256": "a6bc96e6aa540b275f6b9030431481db8a29cfd91933a83a83a983fb3a6c6d7d"
+      },
+      "yscwot__base_link__roughness.png": {
+        "file": "yscwot__base_link__roughness.cloth.png",
+        "sha256": "c2496d7e5b8acaf1291e0e73788e9326c21b5e983b5ce7a7ce74b752b7679514",
+        "source_sha256": "18ff594e3596f98bae2d67622cd204a300ef84599a840c69f1756d7a4baeebd6"
+      }
+    },
+    "reference_usd_sha256": "d109dc412d751ff12933b509a42b30db0429c2f45e6cea5cbd93f538ea87ebad",
+    "sha256": "e0072afdbdce6d18091cdb8fbff9aecf0dcbaad85b2f959ffe02c00ea2eac909",
+    "up_axis": "Z"
+  },
+  "meshes": [],
+  "native_textures": {
+    "yscwot__base_link__diffuse.png": "5c5da9b5cd7f6808d74f64d5e47ad3261a50ad4b8973a7c48172869e80baa31d",
+    "yscwot__base_link__metalness.png": "a6bc96e6aa540b275f6b9030431481db8a29cfd91933a83a83a983fb3a6c6d7d",
+    "yscwot__base_link__normal.png": "5d9614f3232653604a42ef1f4a4916a44e392ac6a9c48201758d6c66bfa56db1",
+    "yscwot__base_link__reflection.png": "bb39648a3ce3ff45111f1e7dffcce32b2f610c3607e050c16f7fecb37f44b5a4",
+    "yscwot__base_link__refraction.png": "a6bc96e6aa540b275f6b9030431481db8a29cfd91933a83a83a983fb3a6c6d7d",
+    "yscwot__base_link__roughness.png": "18ff594e3596f98bae2d67622cd204a300ef84599a840c69f1756d7a4baeebd6"
+  },
+  "object": "blanket/yscwot",
+  "textures": {
+    "yscwot__base_link__diffuse.cloth.png": "919a6e6684bf99d0a1143b779b108e49b1ddceb194f162d2e18ea8045ea8bdfc",
+    "yscwot__base_link__metalness.cloth.png": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+    "yscwot__base_link__normal.cloth.png": "8098d43ce698a43489b02b492ed8cb212080e5bb2c071f274e876dc7503e49f6",
+    "yscwot__base_link__reflection.cloth.png": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+    "yscwot__base_link__refraction.cloth.png": "0533c09d9b7b24ad1c636cffff184d4bc66b08686fe6314881d43b17136476b2",
+    "yscwot__base_link__roughness.cloth.png": "c2496d7e5b8acaf1291e0e73788e9326c21b5e983b5ce7a7ce74b752b7679514"
+  }
+}
