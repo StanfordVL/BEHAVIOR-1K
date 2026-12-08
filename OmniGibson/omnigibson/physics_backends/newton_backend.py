@@ -181,6 +181,10 @@ def _gather_body_states_kernel():
     return gather_body_states
 
 
+# Joint properties the backend applies to the model as they are written, so authoring them never needs a rebuild
+_LIVE_JOINT_PROPERTY_PREFIXES = ("physxJoint:", "drive:", "physics:lowerLimit", "physics:upperLimit")
+
+
 def _interpolate_body_poses(body_q_a, body_q_b, t):
     """(N, 7) body poses @t of the way from @body_q_a to @body_q_b (rotations normalized-linearly)."""
     if t == 0.0:
@@ -1326,6 +1330,10 @@ class NewtonBackend(PhysicsBackend):
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
         self._mass_properties_dirty = False
+        # Joint gains / limits / friction written since the last step, for the solver to pick up (one notify for all)
+        self._dof_properties_dirty = False
+        # Whether the stage changed since the last stop(), so the next play() has to rebuild the model
+        self._stage_edited_while_stopped = True
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
         self._known_macro_particle_paths = frozenset()
@@ -1475,6 +1483,8 @@ class NewtonBackend(PhysicsBackend):
 
     def stop(self):
         self._sim_context.stop()
+        # Any stage edit from here on (the cloth write-back below included) means the next play() must rebuild
+        self._stage_edited_while_stopped = False
         # Stopped, cloth lives in its USD points as on PhysX, and the next play() rebuilds from them
         cloth_positions = {path: self.get_cloth_particle_positions(path) for path in self._path_cloth_particle_map}
         self._path_cloth_particle_map = {}
@@ -1612,6 +1622,13 @@ class NewtonBackend(PhysicsBackend):
         if self._joints_dirty:
             self._joints_dirty = False
             self._rebuild()
+        if self._dof_properties_dirty:
+            self._dof_properties_dirty = False
+            if self._solver is not None:
+                import newton
+
+                self._solver.notify_model_changed(newton.ModelFlags.JOINT_DOF_PROPERTIES)
+                self._step_graphs = {}
 
         if self._pre_step_cb is not None:
             self._pre_step_cb()
@@ -1947,6 +1964,10 @@ class NewtonBackend(PhysicsBackend):
         self._bvh_dirty = True
 
     def before_play(self, sim):
+        # Nothing on the stage changed since stop(): the model still matches it, and a rebuild (which keeps the live
+        # state) would only take time; loading an environment stops and plays once without touching the stage
+        if self._model is not None and not self._stage_edited_while_stopped and not self._joints_dirty:
+            return
         self._rebuild()
 
     def on_subtree_moved(self, prim_path, delta_pos, delta_quat):
@@ -2014,9 +2035,15 @@ class NewtonBackend(PhysicsBackend):
             self._rebuilding = False
 
     def _on_usd_joint_changed(self, notice, stage):
+        if self.is_stopped():
+            self._stage_edited_while_stopped = True
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
+            # A joint property authored for the first time (friction, limits, drive gains while objects initialize)
+            # resyncs, but the setters apply it to the model directly, as they do any later change
+            if path.IsPropertyPath() and path.name.startswith(_LIVE_JOINT_PROPERTY_PREFIXES):
+                continue
             prim = stage.GetPrimAtPath(path.GetPrimPath())
             # Removed visual particles (e.g. wiped-off dust) have no physics, and rebuilding for them reset the cloth
             if (not prim or not prim.IsValid()) and self._is_visual_particle_path(path.GetPrimPath()):
@@ -2228,9 +2255,9 @@ class NewtonBackend(PhysicsBackend):
                     if bounding[approximation]:
                         builder.approximate_meshes(method, shape_indices=bounding[approximation])
 
-            if gm.RENDER_BACKEND != "kit":
+            if gm.RENDER_BACKEND not in ("kit", "none"):
                 # add_usd()'s own visual import is off; bake textured render-only shapes for Newton's viewers.
-                # Kit renders the stage's own visual meshes instead.
+                # Kit renders the stage's own visual meshes instead, and nothing renders them without a renderer.
                 add_usd_visual_shapes(newton, builder, self.sim.stage, obj.prim_path, info["path_body_map"])
 
             path_body_map.update(info["path_body_map"])
@@ -3911,11 +3938,9 @@ class NewtonBackend(PhysicsBackend):
         _assign(model.joint_effort_limit, idx, th.where(is_robot, limit, current))
 
     def _notify_dof_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.JOINT_DOF_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step: each notify reruns MuJoCo's set_const (~1 s), and loading writes joint gains,
+        # limits and friction one joint at a time
+        self._dof_properties_dirty = True
 
     def create_articulation_view(self, prim_path):
         handle = NewtonArticulationHandle(self, prim_path)
