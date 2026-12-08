@@ -47,9 +47,6 @@ class RenderBackend(ABC):
     def close(self):
         """Release standalone windows and rendering resources on clear or shutdown."""
 
-    def enable_viewer_camera_teleoperation(self):
-        """Enable this backend's camera navigation, returning a controller if applicable."""
-
     @property
     def viewer_window(self):
         """Return the backend's open Pyglet window for keyboard input, if available."""

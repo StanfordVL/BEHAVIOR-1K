@@ -178,7 +178,6 @@ def _launch_simulator(*args, **kwargs):
             self._sim_step_dt = sim_step_dt
             self._n_steps_per_loop = int(sim_step_dt // rendering_dt)
             self._viewer_camera = None
-            self._camera_mover = None
             self._render_on_step = True
             self.currently_stepping = (
                 False  # Whether we are currently in a physics step lifecycle, including pre-and-post-step callbacks.
@@ -331,10 +330,6 @@ def _launch_simulator(*args, **kwargs):
                 position=th.tensor(m.DEFAULT_VIEWER_CAMERA_POS),
                 orientation=th.tensor(m.DEFAULT_VIEWER_CAMERA_QUAT),
             )
-
-            # Also need to potentially update our camera mover if it already exists
-            if self._camera_mover is not None:
-                self._camera_mover.set_cam(cam=self._viewer_camera)
 
         def _set_physics_engine_settings(self):
             """
@@ -580,14 +575,6 @@ def _launch_simulator(*args, **kwargs):
                 mode (LightingMode): Lighting mode to set
             """
             lazy.omni.kit.commands.execute("SetLightingMenuModeCommand", lighting_mode=mode)
-
-        def enable_viewer_camera_teleoperation(self):
-            """
-            Enables keyboard control of the active viewer camera for this simulation
-            """
-            assert gm.RENDER_VIEWER_CAMERA, "Viewer camera must be enabled to enable teleoperation!"
-            self._camera_mover = self._render_backend.enable_viewer_camera_teleoperation()
-            return self._camera_mover
 
         def import_scene(self, scenes):
             """
@@ -1657,14 +1644,6 @@ def _launch_simulator(*args, **kwargs):
             return self._viewer_camera
 
         @property
-        def camera_mover(self):
-            """
-            Returns:
-                None or CameraMover: If enabled, the teleoperation interface for controlling the active viewer camera
-            """
-            return self._camera_mover
-
-        @property
         def world_prim(self):
             """
             Returns:
@@ -1814,9 +1793,6 @@ def _launch_simulator(*args, **kwargs):
 
             if self._viewer_camera is not None:
                 self._viewer_camera.remove()
-
-            if self._camera_mover is not None:
-                self._camera_mover.clear()
 
             # Clear the vision sensor cache
             VisionSensor.clear()
