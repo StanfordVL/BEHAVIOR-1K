@@ -4,8 +4,6 @@ Example script demo'ing robot control.
 Options for random actions, as well as selection of robot action space
 """
 
-import os
-
 import numpy as np
 import torch as th
 
@@ -29,55 +27,12 @@ SCENES = dict(
 gm.USE_GPU_DYNAMICS = False
 
 
-class RobotCameraWindow:
-    """
-    Show robot cameras side by side and receive teleoperation input when the renderer has no interactive viewer.
-    """
-
-    def __init__(self, height=512):
-        import pyglet
-
-        self._pyglet = pyglet
-        self._height = height
-        self.window = pyglet.window.Window(width=height, height=height, caption="Robot cameras", resizable=True)
-        # Closing the window quits the demo, like ESC
-        self.window.push_handlers(on_close=og.shutdown)
-        self._texture = None
-
-    def show(self, obs):
-        """
-        Draws every rgb image found in @obs side by side, and processes the window's pending input events
-
-        Args:
-            obs (dict or list): Observation returned by env.step()
-        """
-        rgbs = [frame for _, frame in _rgb_frames(obs)]
-        self.window.switch_to()
-        if len(rgbs) > 0:
-            # Pad every image to the tallest one's height, then tile them left to right
-            h = max(rgb.shape[0] for rgb in rgbs)
-            rgb = np.concatenate(
-                [np.pad(rgb[..., :4], ((0, h - rgb.shape[0]), (0, 0), (0, 0))) for rgb in rgbs], axis=1
-            )
-            w = rgb.shape[1]
-            if self._texture is None:
-                # Keep the cameras' aspect ratio
-                self.window.set_size(int(self._height * w / h), self._height)
-            # Negative pitch flips rows top-to-bottom, since pyglet's origin is the bottom-left corner
-            image = self._pyglet.image.ImageData(w, h, "RGBA", np.ascontiguousarray(rgb).tobytes(), pitch=-w * 4)
-            self._texture = image.get_texture()
-        self.window.clear()
-        if self._texture is not None:
-            self._texture.blit(0, 0, width=self.window.width, height=self.window.height)
-        self.window.flip()
-        self.window.dispatch_events()
-
-
 def _rgb_frames(obs, name="Camera"):
     """Yield named CPU camera images from nested observations as they are requested."""
     if isinstance(obs, dict):
         if "rgb" in obs:
             rgb = obs["rgb"]
+            # Robot sensor names use robot:link:sensor_type:index. Show the link name in the dock.
             parts = name.split(":")
             label = parts[1].replace("_", " ").title() if len(parts) == 4 else name
             yield label, rgb.cpu().numpy() if isinstance(rgb, th.Tensor) else np.asarray(rgb)
@@ -138,15 +93,6 @@ def main(
     backend_type = RENDER_BACKENDS[gm.RENDER_BACKEND]
     captures_rgb = backend_type.supports_camera_capture
     headless = headless or gm.HEADLESS
-    has_window = captures_rgb and not headless and (backend_type.supports_viewport or bool(os.environ.get("DISPLAY")))
-    if not has_window and not gm.HEADLESS:
-        with gm.unlocked():
-            gm.HEADLESS = True
-    if captures_rgb and not backend_type.supports_viewport and not has_window:
-        import pyglet
-
-        # Render the cameras through EGL, which needs no display.
-        pyglet.options["headless"] = True
 
     # Choose scene to load
     scene_model = "Rs_int"
@@ -193,17 +139,7 @@ def main(
     if not quickstart:
         controller_choices = choose_controllers(robot=robot, random_selection=random_selection)
 
-    # Choose control mode
-    if not has_window:
-        control_mode = "random"
-    elif random_selection:
-        control_mode = "random"
-    elif quickstart:
-        control_mode = "teleop"
-    else:
-        control_mode = choose_from_options(options=CONTROL_MODES, name="control mode")
-
-    # Update the control mode of the robot
+    # Update the robot's controllers
     controller_config = {component: {"name": name} for component, name in controller_choices.items()}
     robot.reload_controllers(controller_config=controller_config)
 
@@ -223,13 +159,17 @@ def main(
     robot.reset()
 
     backend = og.sim.render_backend
-    camera_window = None
+    window = None if headless else backend.viewer_window
+    has_window = not headless and (backend.supports_viewport or window is not None)
+    if not has_window or random_selection:
+        control_mode = "random"
+    elif quickstart:
+        control_mode = "teleop"
+    else:
+        control_mode = choose_from_options(options=CONTROL_MODES, name="control mode")
+
     action_generator = None
     if has_window:
-        window = backend.viewer_window
-        if window is None and not backend.supports_viewport:
-            camera_window = RobotCameraWindow()
-            window = camera_window.window
         action_generator = KeyboardRobotController(robot=robot, window=window)
 
         # Register custom binding to reset the environment
@@ -245,7 +185,8 @@ def main(
 
     # Other helpful user info
     print("Running demo.")
-    print("Press ESC to quit")
+    if has_window:
+        print("Press ESC to quit")
 
     # Loop control until user quits
     max_steps = -1 if not short_exec else 100
@@ -262,9 +203,7 @@ def main(
             action = action_generator.get_teleop_action()
 
         obs, *_ = env.step(action=action)
-        if camera_window is not None:
-            camera_window.show(obs)
-        elif has_window:
+        if has_window:
             backend.set_viewer_camera_frames(named_frames=_rgb_frames(obs))
         step += 1
 
