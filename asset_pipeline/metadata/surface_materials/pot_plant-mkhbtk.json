@@ -1,0 +1,399 @@
+{
+  "object": "pot_plant/mkhbtk",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/mkhbtk__base_link",
+      "obj_sha256": "8e6c9e6354e781899d7049303f2daf3569f73785b7d64e9cec62005aee031397",
+      "material_corners_sha256": "424e85661e97e8de36cb733d2d88b660c1bc994b325ef8e21c30edc427eac44c",
+      "materials": {
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "3": {
+          "name": "Optical_base_link_Slot3",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.33,
+            "specular_reflection_roughness": 0.41,
+            "thin_walled": false
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "5": {
+          "name": "Optical_base_link_Slot5",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "7": {
+          "name": "Optical_base_link_Slot7",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true,
+            "enable_opacity": true,
+            "geometry_opacity": 1.0,
+            "geometry_opacity_threshold": 0.16,
+            "geometry_opacity_image_alpha_mode": 1,
+            "enable_diffuse_transmission": true,
+            "diffuse_transmission_weight": 0.4,
+            "diffuse_transmission_color": [
+              0.6,
+              0.75,
+              0.34
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "geometry_opacity_image": {
+              "file": "mkhbtk__base_link__refraction.png",
+              "color_space": "raw"
+            }
+          }
+        },
+        "9": {
+          "name": "Optical_base_link_Slot9",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "11": {
+          "name": "Optical_base_link_Slot11",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true,
+            "enable_opacity": true,
+            "geometry_opacity": 1.0,
+            "geometry_opacity_threshold": 0.16,
+            "geometry_opacity_image_alpha_mode": 1,
+            "enable_diffuse_transmission": true,
+            "diffuse_transmission_weight": 0.4,
+            "diffuse_transmission_color": [
+              0.6,
+              0.75,
+              0.34
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "geometry_opacity_image": {
+              "file": "mkhbtk__base_link__refraction.png",
+              "color_space": "raw"
+            }
+          }
+        },
+        "13": {
+          "name": "Optical_base_link_Slot13",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "2": {
+          "name": "Optical_base_link_Slot2",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.33,
+            "specular_reflection_roughness": 0.41,
+            "thin_walled": false
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "4": {
+          "name": "Optical_base_link_Slot4",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "6": {
+          "name": "Optical_base_link_Slot6",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "8": {
+          "name": "Optical_base_link_Slot8",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true,
+            "enable_opacity": true,
+            "geometry_opacity": 1.0,
+            "geometry_opacity_threshold": 0.16,
+            "geometry_opacity_image_alpha_mode": 1,
+            "enable_diffuse_transmission": true,
+            "diffuse_transmission_weight": 0.4,
+            "diffuse_transmission_color": [
+              0.6,
+              0.75,
+              0.34
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "geometry_opacity_image": {
+              "file": "mkhbtk__base_link__refraction.png",
+              "color_space": "raw"
+            }
+          }
+        },
+        "10": {
+          "name": "Optical_base_link_Slot10",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true,
+            "enable_opacity": true,
+            "geometry_opacity": 1.0,
+            "geometry_opacity_threshold": 0.16,
+            "geometry_opacity_image_alpha_mode": 1,
+            "enable_diffuse_transmission": true,
+            "diffuse_transmission_weight": 0.4,
+            "diffuse_transmission_color": [
+              0.6,
+              0.75,
+              0.34
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "geometry_opacity_image": {
+              "file": "mkhbtk__base_link__refraction.png",
+              "color_space": "raw"
+            }
+          }
+        },
+        "12": {
+          "name": "Optical_base_link_Slot12",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            }
+          }
+        },
+        "14": {
+          "name": "Optical_base_link_Slot14",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 1.0,
+            "diffuse_reflection_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "specular_reflection_weight": 0.16,
+            "specular_reflection_roughness": 0.52,
+            "thin_walled": true,
+            "enable_opacity": true,
+            "geometry_opacity": 1.0,
+            "geometry_opacity_threshold": 0.16,
+            "geometry_opacity_image_alpha_mode": 1,
+            "enable_diffuse_transmission": true,
+            "diffuse_transmission_weight": 0.4,
+            "diffuse_transmission_color": [
+              0.6,
+              0.75,
+              0.34
+            ]
+          },
+          "volume_output": true,
+          "textures": {
+            "diffuse_reflection_color_image": {
+              "file": "mkhbtk__base_link__diffuse.png",
+              "color_space": "sRGB"
+            },
+            "geometry_opacity_image": {
+              "file": "mkhbtk__base_link__refraction.png",
+              "color_space": "raw"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "mkhbtk__base_link__diffuse.png": "abe6bab0a2dd1c1de308ab8ff33fdbddcb74bfa772ea895b23389f5c6812dbe5",
+    "mkhbtk__base_link__refraction.png": "f66863c442966c0d0d1891b9597830f8a8f9fa1004c7f610b2c3638c2cf524c4"
+  }
+}

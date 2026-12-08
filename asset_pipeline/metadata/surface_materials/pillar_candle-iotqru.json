@@ -1,0 +1,59 @@
+{
+  "object": "pillar_candle/iotqru",
+  "meshes": [
+    {
+      "mesh": "base_link/visuals/iotqru__base_link",
+      "obj_sha256": "56bf41362c3d812f7cbb71368c21b6b329008221648bc0b9f32aebef9b06d031",
+      "material_corners_sha256": "b300665d67a267051e50eda8c98023382b234f92490c37d00420fa6bacb9cfb9",
+      "materials": {
+        "1": {
+          "name": "Optical_base_link_Slot1",
+          "shader": "OmniSurface",
+          "inputs": {
+            "diffuse_reflection_weight": 0.0,
+            "specular_reflection_weight": 0.0,
+            "emission_weight": 1.0,
+            "emission_color": [
+              1.0,
+              1.0,
+              1.0
+            ],
+            "emission_intensity": 3000.0
+          },
+          "volume_output": true,
+          "textures": {
+            "emission_color_image": {
+              "file": "iotqru__base_link__emission.exr",
+              "color_space": "raw"
+            }
+          }
+        },
+        "0": {
+          "name": "Optical_base_link_Slot0",
+          "use_baked_material": true
+        },
+        "2": {
+          "name": "Optical_base_link_Slot2",
+          "shader": "OmniEmissive",
+          "inputs": {
+            "backface_emission": true,
+            "emission_intensity": 20.0
+          },
+          "volume_output": true,
+          "textures": {
+            "emissive_color_texture": {
+              "file": "iotqru__base_link__flame-cutout.png",
+              "color_space": "sRGB"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "native_textures": {
+    "iotqru__base_link__emission.exr": "d38daf6ef3d061055939d85b6f9adbd2e2ac6d686a729376749dfec08a1f1cf1"
+  },
+  "textures": {
+    "iotqru__base_link__flame-cutout.png": "133decedb661bf166547ef14756c607b2cb4bea1787bdea6eb9e5b4738f5a4e3"
+  }
+}
