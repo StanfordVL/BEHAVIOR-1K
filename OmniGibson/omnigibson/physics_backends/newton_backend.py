@@ -185,6 +185,29 @@ def _gather_body_states_kernel():
 _LIVE_JOINT_PROPERTY_PREFIXES = ("physxJoint:", "drive:", "physics:lowerLimit", "physics:upperLimit")
 
 
+def _skip_shapeless_body_excludes(newton):
+    """
+    Before newton 1.9, SolverMuJoCo excluded every body without a colliding shape from contact with every other body
+    (vacuously all-filtered): ~300k MuJoCo excludes in a house scene, which took over an hour to build. Such bodies
+    get no geoms, so their excludes do nothing; drop them first, as newton 1.9 does. Remove with the 1.9 upgrade.
+    """
+    import numpy as np
+    from packaging.version import Version
+
+    solver_cls = newton.solvers.SolverMuJoCo
+    find = getattr(solver_cls, "_find_body_collision_filter_pairs", None)
+    if Version(newton.__version__) >= Version("1.9.0rc1") or find is None or getattr(find, "_og_patched", False):
+        return
+
+    def find_skipping_shapeless(model, selected_bodies, colliding_shapes):
+        with_shapes = set(model.shape_body.numpy()[np.asarray(colliding_shapes, dtype=np.int64)].tolist())
+        selected_bodies = np.asarray(selected_bodies)
+        return find(model, selected_bodies[[int(body) in with_shapes for body in selected_bodies]], colliding_shapes)
+
+    find_skipping_shapeless._og_patched = True
+    solver_cls._find_body_collision_filter_pairs = staticmethod(find_skipping_shapeless)
+
+
 def _interpolate_body_poses(body_q_a, body_q_b, t):
     """(N, 7) body poses @t of the way from @body_q_a to @body_q_b (rotations normalized-linearly)."""
     if t == 0.0:
@@ -2024,6 +2047,7 @@ class NewtonBackend(PhysicsBackend):
         # Every joint target here is indexed by DOF (qd). newton>=1.7 defaults to coordinate-shaped targets, which shifts
         # every target after a free joint (7 coords, 6 DOFs) by one slot.
         newton.use_coord_layout_targets = False
+        _skip_shapeless_body_excludes(newton)
 
         self._joints_dirty = False
         self._step_graphs = {}
