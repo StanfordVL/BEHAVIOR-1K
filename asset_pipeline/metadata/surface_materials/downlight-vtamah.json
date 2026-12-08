@@ -1,0 +1,17 @@
+{
+  "meshes": [
+    {
+      "baked_emission": {
+        "color": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "intensity": 30000.0
+      },
+      "mesh": "base_link/visuals/vtamah__base_link",
+      "obj_sha256": "d0ccfd10bc6b968f6c36a9ca746635bde21def039e021be92beb368d1c70add1"
+    }
+  ],
+  "object": "downlight/vtamah"
+}

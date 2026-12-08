@@ -70,6 +70,36 @@
     },
     "reference_usd_sha256": "0c1f33d6031ea3adb707e023e462d61139df659a94fa7db361e2fb2b31be6f08",
     "sha256": "3006adfededb97830d8b29fb54a14cbebdfa517842f9aac59cc841f7cdaea629",
+    "surface_material": {
+      "definition": {
+        "inputs": {
+          "diffuse_reflection_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "diffuse_reflection_weight": 1.0,
+          "enable_opacity": true,
+          "geometry_opacity": 1.0,
+          "geometry_opacity_image_alpha_mode": 1,
+          "geometry_opacity_threshold": 0.4631869431828613,
+          "metalness": 0.0,
+          "specular_reflection_ior": 1.6,
+          "specular_reflection_roughness": 0.5,
+          "thin_walled": true
+        },
+        "name": "Optical_base_link_Slot1",
+        "shader": "OmniSurface",
+        "textures": {
+          "geometry_opacity_image": {
+            "color_space": "sRGB",
+            "file": "kclcrj__base_link__weave_coverage.png"
+          }
+        },
+        "volume_output": true
+      },
+      "face_count": 1798
+    },
     "up_axis": "Z"
   },
   "meshes": [],
@@ -88,6 +118,7 @@
     "kclcrj__base_link__normal.cloth.png": "bf8f6c252a93eb58c28a953e94e55083e4bd95120425e9f9d25e66b28268302d",
     "kclcrj__base_link__reflection.cloth.png": "9d1085985d4e04fca26835ef19181978730526f3f5ba44213cdff1cc4a664f59",
     "kclcrj__base_link__refraction.cloth.png": "3cd0df43ca6412d223982ba331521d85fd30facce6f546f7923323bc67101bd3",
-    "kclcrj__base_link__roughness.cloth.png": "4b6e661b2bb3fe725707331a18d521bc1e83000cd99b8c6aff89ce7d97465f4d"
+    "kclcrj__base_link__roughness.cloth.png": "4b6e661b2bb3fe725707331a18d521bc1e83000cd99b8c6aff89ce7d97465f4d",
+    "kclcrj__base_link__weave_coverage.png": "cb62fee703b47b56b98e62d3839cfb4c7b3815465e35875fd4a8a533d2217630"
   }
 }
