@@ -187,16 +187,15 @@ _LIVE_JOINT_PROPERTY_PREFIXES = ("physxJoint:", "drive:", "physics:lowerLimit", 
 
 def _skip_shapeless_body_excludes(newton):
     """
-    Before newton 1.9, SolverMuJoCo excluded every body without a colliding shape from contact with every other body
-    (vacuously all-filtered): ~300k MuJoCo excludes in a house scene, which took over an hour to build. Such bodies
-    get no geoms, so their excludes do nothing; drop them first, as newton 1.9 does. Remove with the 1.9 upgrade.
+    Before newton 1.9, SolverMuJoCo excludes every body without a colliding shape from contact with every other body:
+    ~300k no-op excludes in a house scene, over an hour to build. Drop them as 1.9 does; remove with the 1.9 upgrade.
     """
     import numpy as np
     from packaging.version import Version
 
     solver_cls = newton.solvers.SolverMuJoCo
-    find = getattr(solver_cls, "_find_body_collision_filter_pairs", None)
-    if Version(newton.__version__) >= Version("1.9.0rc1") or find is None or getattr(find, "_og_patched", False):
+    find = solver_cls._find_body_collision_filter_pairs
+    if Version(newton.__version__) >= Version("1.9.0rc1") or getattr(find, "_og_patched", False):
         return
 
     def find_skipping_shapeless(model, selected_bodies, colliding_shapes):
@@ -1992,8 +1991,7 @@ class NewtonBackend(PhysicsBackend):
         self._bvh_dirty = True
 
     def before_play(self, sim):
-        # Nothing on the stage changed since stop(): the model still matches it, and a rebuild (which keeps the live
-        # state) would only take time; loading an environment stops and plays once without touching the stage
+        # Nothing on the stage changed since stop(), so the model still matches it
         if self._model is not None and not self._stage_edited_while_stopped and not self._joints_dirty:
             return
         self._rebuild()
@@ -2286,7 +2284,7 @@ class NewtonBackend(PhysicsBackend):
 
             if gm.RENDER_BACKEND not in ("kit", "none"):
                 # add_usd()'s own visual import is off; bake textured render-only shapes for Newton's viewers.
-                # Kit renders the stage's own visual meshes instead, and nothing renders them without a renderer.
+                # Kit renders the stage's own visual meshes instead.
                 add_usd_visual_shapes(newton, builder, self.sim.stage, obj.prim_path, info["path_body_map"])
 
             path_body_map.update(info["path_body_map"])

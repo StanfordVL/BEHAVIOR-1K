@@ -20,7 +20,6 @@ import time
 
 T_START = time.perf_counter()
 
-import psutil  # noqa: E402
 import torch as th  # noqa: E402
 
 import omnigibson as og  # noqa: E402
@@ -128,9 +127,8 @@ def main():
         # The simulator exists only once the environment has launched it
         timed(og.sim, "play", "sim.play")
         backend = type(og.sim.physics_backend)
-        for name in ("_rebuild", "update_handles"):
-            if hasattr(backend, name):
-                timed(backend, name, f"backend.{name}")
+        if hasattr(backend, "_rebuild"):
+            timed(backend, "_rebuild", "backend._rebuild")
         return load(self)
 
     Environment.load = load_timing_sim
@@ -179,8 +177,6 @@ def main():
             "median": steady[len(steady) // 2],
             "p95": steady[int(0.95 * (len(steady) - 1))],
         },
-        "peak_rss_gb": psutil.Process(os.getpid()).memory_info().rss / 1e9,
-        "cuda_peak_gb": th.cuda.max_memory_allocated() / 1e9 if th.cuda.is_available() else None,
     }
 
     print(f"\n{args.task} ({results['scene']}, {results['objects']} objects, {gm.PHYSICS_BACKEND})")
