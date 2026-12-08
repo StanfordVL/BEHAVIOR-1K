@@ -3200,21 +3200,54 @@ class Robot(USDObject, GymObservable):
         rows = [(i, arm) for i, robot in enumerate(robots) if robot.is_manipulation for arm in robot.arm_names]
         if len(rows) < 2:
             return None
-        eef = [robots[i].eef_links[arm].get_position_orientation() for i, arm in rows]
-        base = {i: robots[i].get_position_orientation() for i in {i for i, _ in rows}}
-        device = eef[0][0].device
-        pos, quat = T.relative_pose_transform_batched(
-            th.stack([p for p, _ in eef]).to(device),
-            th.stack([q for _, q in eef]).to(device),
-            th.stack([base[i][0] for i, _ in rows]).to(device),
-            th.stack([base[i][1] for i, _ in rows]).to(device),
-        )
+        poses = Robot._batched_eef_and_base_world_poses(robots, rows)
+        if poses is None:
+            eef = [robots[i].eef_links[arm].get_position_orientation() for i, arm in rows]
+            base = {i: robots[i].get_position_orientation() for i in {i for i, _ in rows}}
+            poses = (
+                th.stack([p for p, _ in eef]),
+                th.stack([q for _, q in eef]),
+                th.stack([base[i][0] for i, _ in rows]),
+                th.stack([base[i][1] for i, _ in rows]),
+            )
+        device = poses[0].device
+        pos, quat = T.relative_pose_transform_batched(*(x.to(device) for x in poses))
         out = [None] * len(robots)
         for k, (i, arm) in enumerate(rows):
             if out[i] is None:
                 out[i] = {}
             out[i][arm] = (pos[k], quat[k])
         return out
+
+    @staticmethod
+    def _batched_eef_and_base_world_poses(robots, rows):
+        """
+        World poses of the eef link of each (robot index, arm) in @rows and of its robot's base, as four stacked tensors
+        (eef pos, eef quat, base pos, base quat), read in one go from the physics backend; the same values as the
+        links' get_position_orientation(). None when the backend reads links one by one, or a robot overrides how its
+        base pose is read.
+        """
+        bases = {}
+        for i, _ in rows:
+            robot = robots[i]
+            if i not in bases:
+                if type(robot).get_position_orientation is not Robot.get_position_orientation:
+                    return None
+                bases[i] = robot.base_footprint_link if robot.is_holonomic_base else robot.root_link
+        links = [robots[i].eef_links[arm] for i, arm in rows] + [bases[i] for i, _ in rows]
+        if any(type(link).get_position_orientation is not RigidDynamicPrim.get_position_orientation for link in links):
+            return None
+        poses = og.sim.physics_backend.get_world_poses_batched(links)
+        if poses is None:
+            return None
+        pos, quat = poses
+        # Same check as RigidDynamicPrim.get_position_orientation, for all of them at once
+        norms = th.linalg.norm(quat, dim=1)
+        if not bool(((norms - 1).abs() <= 1e-3).all()):
+            bad = int(th.argmax((norms - 1).abs()))
+            raise AssertionError(f"{links[bad].prim_path} orientation {quat[bad]} is not a unit quaternion.")
+        n = len(rows)
+        return pos[:n], quat[:n], pos[n:], quat[n:]
 
     def get_relative_eef_position(self, arm="default"):
         """

@@ -1362,6 +1362,8 @@ class NewtonBackend(PhysicsBackend):
         self._solver = None
         self._collision_pipeline = None
         self._mpm_in_place = False
+        # Body index tensors of get_world_poses_batched(), by body indices and device
+        self._pose_rows_cache = {}
         # Fluid solver stepped after the cloth substeps when a scene has both
         self._fluid_solver = None
         # SolverCoupledProxy stepping it against the rigid bodies
@@ -4094,6 +4096,28 @@ class NewtonBackend(PhysicsBackend):
         handle = NewtonArticulationHandle(self, prim_path)
         self._articulation_handles[prim_path] = handle
         return handle
+
+    def get_world_poses_batched(self, prims):
+        """Every prim's body pose from one gather of body_q (the values NewtonRigidBodyHandle.get_world_poses gives)."""
+        if self.is_stopped():
+            return None
+        idx = []
+        for prim in prims:
+            view = getattr(prim, "_rigid_prim_view", None)
+            if not isinstance(view, NewtonRigidBodyHandle) or not view._valid:
+                return None
+            idx.append(view._body_idx)
+        body_q = _wp_to_torch(self._state_0.body_q)
+        key = (tuple(idx), str(body_q.device))
+        rows = self._pose_rows_cache.get(key)
+        if rows is None:
+            if len(self._pose_rows_cache) > 64:
+                self._pose_rows_cache.clear()
+            # Copying the indices to the device waits for the GPU, so it happens once per set of prims
+            rows = th.tensor(idx, dtype=th.long).to(body_q.device)
+            self._pose_rows_cache[key] = rows
+        q = body_q[rows]
+        return q[:, :3].contiguous(), q[:, 3:7].contiguous()
 
     def create_rigid_body_view(self, prim_path):
         handle = NewtonRigidBodyHandle(self, prim_path)

@@ -432,6 +432,17 @@ class PhysicsBackend(ABC):
         enable/disable.
         """
 
+    def get_world_poses_batched(self, prims):
+        """
+        Args:
+            prims (list of RigidDynamicPrim): rigid prims to read
+
+        Returns:
+            None or 2-tuple: (N, 3) world positions and (N, 4) (x,y,z,w) quaternions of @prims, the same values as each
+                prim's get_position_orientation(), from one read; None if the backend reads them one by one
+        """
+        return None
+
     # ---- Sleep / wake ----
 
     @abstractmethod
