@@ -148,6 +148,7 @@ class WarpRenderBackend(NullRenderBackend):
             # Newton also clips the isosurface against moving rigid colliders.
             if revision == self._water_surface_revision and np.array_equal(self._body_q, self._water_body_q):
                 return
+            # TODO: Reconstruct other fluid systems with their own materials and segmentation labels.
             surfaces = {
                 path: mesh
                 for path, mesh in physics.get_fluid_surface_meshes(system="water").items()
