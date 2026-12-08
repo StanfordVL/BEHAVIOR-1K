@@ -619,9 +619,18 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
             # Proprioception
             if self._robot_has_proprio.get(robot_name, False):
-                for i, env_idx in enumerate(env_indices):
-                    robot = self._scenes[env_idx].robots[robot_idx]
-                    all_obs[i][robot_name]["proprio"], all_info[i][robot_name]["proprio"] = robot.get_proprioception()
+                robots = [self._scenes[env_idx].robots[robot_idx] for env_idx in env_indices]
+                # The eef poses of every env's robot in one batched transform, rather than one call per arm
+                eef_poses = Robot.batched_relative_eef_poses(robots)
+                try:
+                    for i, robot in enumerate(robots):
+                        robot._proprio_eef_poses = None if eef_poses is None else eef_poses[i]
+                        all_obs[i][robot_name]["proprio"], all_info[i][robot_name]["proprio"] = (
+                            robot.get_proprioception()
+                        )
+                finally:
+                    for robot in robots:
+                        robot._proprio_eef_poses = None
 
         # --- Task observations ---
         if maxdim(self._task.observation_space) > 0:

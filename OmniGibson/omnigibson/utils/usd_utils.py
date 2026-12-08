@@ -1187,6 +1187,8 @@ class RigidContactAPIImpl:
         # Accumulated impulse matrices and transforms from individual physics steps,
         # collected between consecutive update calls.
         self._PENDING_STEPS = 0
+        # Pending steps whose data the physics backend holds as snapshots, not yet in the pending buffers
+        self._SNAPSHOT_STEPS = []
         self._PENDING_IMPULSES = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
@@ -1440,6 +1442,7 @@ class RigidContactAPIImpl:
                 # This TODO can be accomplished after the follow-up PR removes RigidContactAPI use in assisted grasping.
                 n_physics_steps = og.sim.n_physics_timesteps_per_render
                 self._PENDING_STEPS = 0
+                self._SNAPSHOT_STEPS = []
                 self._PENDING_IMPULSES[scene_idx] = th.zeros(
                     n_physics_steps,
                     self._CONTACT_MATRIX[scene_idx].shape[0],
@@ -1481,6 +1484,16 @@ class RigidContactAPIImpl:
         assert self._PENDING_STEPS < og.sim.n_physics_timesteps_per_render, "Pending steps buffer is full"
 
         scene_idx_list = list(self._CONTACT_VIEW.keys())
+        backend = og.sim.physics_backend
+        if scene_idx_list and hasattr(backend, "snapshot_contacts"):
+            # The backend keeps this step's raw contacts and poses; process_snapshots() fills the pending buffers
+            # from them before they are read, for all scenes and steps at once
+            backend.snapshot_contacts(self._PENDING_STEPS, og.sim.n_physics_timesteps_per_render)
+            self._SNAPSHOT_STEPS.append(self._PENDING_STEPS)
+            self._PENDING_STEPS += 1
+            self._N_STEPS_TORCH.fill_(self._PENDING_STEPS)
+            return
+
         dt = og.sim.get_physics_dt()
         for scene_idx in scene_idx_list:
             try:
@@ -1517,6 +1530,33 @@ class RigidContactAPIImpl:
         if scene_idx_list:
             self._PENDING_STEPS += 1
             self._N_STEPS_TORCH.fill_(self._PENDING_STEPS)
+        # Wait for the copies above (snapshots need no wait: they are processed later, after one sync)
+        wp.synchronize_stream(wp.get_stream())
+
+    def process_snapshots(self):
+        """
+        Fills the pending buffers of the physics steps read as backend snapshots (see read_from_physx) with their
+        contact force matrices, net contact forces and body transforms: the same values the per-step reads give, with
+        one GPU sync for all steps. Must run before the pending buffers are read (update()) and before the physics
+        backend's model changes.
+        """
+        slots = self._SNAPSHOT_STEPS
+        if not slots:
+            return
+        self._SNAPSHOT_STEPS = []
+        backend = og.sim.physics_backend
+        backend.read_snapshot_counts()
+        scene_ids = list(self._CONTACT_VIEW.keys())
+        views = [self._CONTACT_VIEW[i] for i in scene_ids]
+        matrices = backend.snapshot_contact_results(slots, views, "matrix")
+        net_forces = backend.snapshot_contact_results(slots, views, "net")
+        idx = slice(slots[0], slots[-1] + 1) if slots == list(range(slots[0], slots[-1] + 1)) else slots
+        for scene_idx, view in zip(scene_ids, views):
+            self._PENDING_IMPULSES[scene_idx][idx] = matrices[id(view)]
+            self._PENDING_NET_FORCES[scene_idx][idx] = net_forces[id(view)]
+            self._PENDING_TRANSFORMS[scene_idx][idx] = backend.snapshot_body_transforms(
+                slots, self._RIGID_BODY_VIEW[scene_idx]
+            )
 
     def update(self):
         """
@@ -1955,6 +1995,8 @@ class RigidContactAPIImpl:
         self._BODY_TRANSFORMS = dict()
         self._BODY_TRANSFORMS_WP = dict()
         self._PENDING_STEPS = 0
+        # Pending steps whose data the physics backend holds as snapshots, not yet in the pending buffers
+        self._SNAPSHOT_STEPS = []
         self._PENDING_IMPULSES = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
@@ -2210,6 +2252,57 @@ def get_local_pose_with_scale(prim_path):
     return th.tensor(_get_local_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
 
 
+class _DeferredHostCache(dict):
+    """
+    Read cache whose entries may still be pending as private CUDA tensors. The numpy compute backend copies every
+    cached tensor to the host (a GPU sync each); pending entries are copied only when one is first read, and then
+    all of them in a single transfer. The values are the same, only copied later (each pending tensor is a private
+    clone, so nothing changes it in between).
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._pending = {}
+
+    def defer(self, key, tensor):
+        dict.pop(self, key, None)
+        self._pending[key] = tensor.clone()
+
+    def take_pending(self, key):
+        """Moves @key's pending tensor out of this cache, or returns None if it is not pending."""
+        return self._pending.pop(key, None)
+
+    def _materialize(self):
+        pending, self._pending = self._pending, {}
+        by_dtype = collections.defaultdict(list)
+        for key, tensor in pending.items():
+            by_dtype[tensor.dtype].append((key, tensor))
+        for items in by_dtype.values():
+            flat = th.cat([tensor.reshape(-1) for _, tensor in items]).cpu().numpy()
+            offset = 0
+            for key, tensor in items:
+                n = tensor.numel()
+                dict.__setitem__(self, key, flat[offset : offset + n].reshape(tuple(tensor.shape)))
+                offset += n
+
+    def __contains__(self, key):
+        return key in self._pending or dict.__contains__(self, key)
+
+    def __getitem__(self, key):
+        if key in self._pending:
+            self._materialize()
+        return dict.__getitem__(self, key)
+
+    def __setitem__(self, key, value):
+        self._pending.pop(key, None)
+        dict.__setitem__(self, key, value)
+
+
+def _defers_host_copies(tensor):
+    """Whether caching @tensor through the compute backend would copy it from the GPU to the host."""
+    return tensor.is_cuda and cb.arr_type is np.ndarray
+
+
 class BatchControlViewAPIImpl:
     """
     A centralized view that allows for reading and writing to an ArticulationView that covers multiple
@@ -2231,11 +2324,17 @@ class BatchControlViewAPIImpl:
 
         # Cache for all of the view functions' return values within the same simulation step.
         # Keyed by function name without get_, the value is the return value of the function.
-        self._read_cache = {}
+        self._read_cache = _DeferredHostCache()
 
         # Cache for all of the view functions' write values within the same simulation step.
         # Keyed by the function name without set_, the value is the set of indices that need to be updated.
         self._write_idx_cache = collections.defaultdict(set)
+
+        # Per written attribute: (sorted written rows, their compute-backend index array), reused while the rows stay the
+        # same (see _written_rows)
+        self._written_rows_cache = dict()
+        # Index arrays of written view rows, keyed by the rows (see _row_index)
+        self._row_index_cache = dict()
 
         # Mapping from prim path to index in the view.
         self._idx = {}
@@ -2258,11 +2357,15 @@ class BatchControlViewAPIImpl:
             and "link_transforms" in self._read_cache
             and "dof_positions" in self._read_cache
         ):
-            self._last_state = {
-                "root_transforms": cb.copy(self._read_cache["root_transforms"]),
-                "link_transforms": cb.copy(self._read_cache["link_transforms"]),
-                "dof_positions": cb.copy(self._read_cache["dof_positions"]),
-            }
+            # Entries still pending on the GPU move over as they are (private clones nobody has read); the rest are
+            # copied
+            self._last_state = _DeferredHostCache()
+            for key in ("root_transforms", "link_transforms", "dof_positions"):
+                tensor = self._read_cache.take_pending(key)
+                if tensor is not None:
+                    self._last_state._pending[key] = tensor
+                else:
+                    self._last_state[key] = cb.copy(self._read_cache[key])
         else:
             # We don't have enough info to populate the history, so simply clear it instead
             self._last_state = None
@@ -2271,7 +2374,7 @@ class BatchControlViewAPIImpl:
         self.clear(keep_last_pose=True)
 
     def clear(self, keep_last_pose=False):
-        self._read_cache = {}
+        self._read_cache = _DeferredHostCache()
         self._write_idx_cache = collections.defaultdict(set)
 
         # Clear our last timestep's cached values by default
@@ -2279,29 +2382,57 @@ class BatchControlViewAPIImpl:
             self._last_state = None
 
         # Cache the (now current) transforms so that they're guaranteed to exist throughout the duration of this
-        # timestep, and available for caching during the next timestep's post_physics_step() call
+        # timestep, and available for caching during the next timestep's post_physics_step() call. GPU tensors
+        # bound for the host are snapshotted on the GPU and copied over only when read (see _DeferredHostCache).
         if og.sim.is_playing():
-            self._read_cache["root_transforms"] = cb.from_torch(self._view.get_root_transforms())
-            self._read_cache["link_transforms"] = cb.from_torch(self._view.get_link_transforms())
-            self._read_cache["dof_positions"] = cb.from_torch(self._view.get_dof_positions())
+            for key, getter in (
+                ("root_transforms", self._view.get_root_transforms),
+                ("link_transforms", self._view.get_link_transforms),
+                ("dof_positions", self._view.get_dof_positions),
+            ):
+                tensor = getter()
+                if _defers_host_copies(tensor):
+                    self._read_cache.defer(key, tensor)
+                else:
+                    self._read_cache[key] = cb.from_torch(tensor)
+
+    def _written_rows(self, key):
+        """
+        Args:
+            key (str): written attribute, e.g. "dof_position_targets"
+
+        Returns:
+            cb.arr_type: sorted rows written for @key this step, as a compute-backend int array. Reused while the rows
+                stay the same: creating it copies it to the device, which waits for the GPU. A torch array also carries
+                the rows as a list (_host_rows) for backends that need them on the host.
+        """
+        rows = tuple(sorted(self._write_idx_cache[key]))
+        cached = self._written_rows_cache.get(key)
+        if cached is None or cached[0] != rows:
+            arr = cb.int_array(list(rows))
+            if isinstance(arr, th.Tensor):
+                arr._host_rows = list(rows)
+            cached = (rows, arr)
+            self._written_rows_cache[key] = cached
+        return cached[1]
 
     def flush_control(self):
         if "dof_position_targets" in self._write_idx_cache:
-            pos_indices = cb.int_array(sorted(self._write_idx_cache["dof_position_targets"]))
+            pos_indices = self._written_rows("dof_position_targets")
             pos_targets = self._read_cache["dof_position_targets"]
             og.sim.physics_backend.set_dof_position_targets(
                 self._view, cb.to_torch(pos_targets), cb.to_torch(pos_indices)
             )
 
         if "dof_velocity_targets" in self._write_idx_cache:
-            vel_indices = cb.int_array(sorted(self._write_idx_cache["dof_velocity_targets"]))
+            vel_indices = self._written_rows("dof_velocity_targets")
             vel_targets = self._read_cache["dof_velocity_targets"]
             og.sim.physics_backend.set_dof_velocity_targets(
                 self._view, cb.to_torch(vel_targets), cb.to_torch(vel_indices)
             )
 
         if "dof_actuation_forces" in self._write_idx_cache:
-            eff_indices = cb.int_array(sorted(self._write_idx_cache["dof_actuation_forces"]))
+            eff_indices = self._written_rows("dof_actuation_forces")
             eff_targets = self._read_cache["dof_actuation_forces"]
             og.sim.physics_backend.set_dof_actuation_forces(
                 self._view, cb.to_torch(eff_targets), cb.to_torch(eff_indices)
@@ -2394,6 +2525,24 @@ class BatchControlViewAPIImpl:
         """Return view row index for each prim_path (in input order)."""
         return [self._idx[p] for p in prim_paths]
 
+    def _row_index(self, rows):
+        """
+        Args:
+            rows (list of int): view rows
+
+        Returns:
+            cb.arr_type: @rows as a (len(rows), 1) compute-backend int array, cached (creating it copies it to the
+                device, which waits for the GPU)
+        """
+        key = tuple(rows)
+        row_idx = self._row_index_cache.get(key)
+        if row_idx is None:
+            if len(self._row_index_cache) > 64:
+                self._row_index_cache.clear()
+            row_idx = cb.int_array(list(key)).reshape(-1, 1)
+            self._row_index_cache[key] = row_idx
+        return row_idx
+
     def set_all_joint_position_targets(self, enabled_rows, controls, dof_idx):
         """
         Args:
@@ -2404,7 +2553,7 @@ class BatchControlViewAPIImpl:
         if "dof_position_targets" not in self._read_cache:
             self._read_cache["dof_position_targets"] = cb.from_torch(self._view.get_dof_position_targets())
         targets = self._read_cache["dof_position_targets"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = controls
         self._write_idx_cache["dof_position_targets"].update(enabled_rows)
 
@@ -2412,7 +2561,7 @@ class BatchControlViewAPIImpl:
         if "dof_velocity_targets" not in self._read_cache:
             self._read_cache["dof_velocity_targets"] = cb.from_torch(self._view.get_dof_velocity_targets())
         targets = self._read_cache["dof_velocity_targets"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = velocities
         self._write_idx_cache["dof_velocity_targets"].update(enabled_rows)
 
@@ -2420,7 +2569,7 @@ class BatchControlViewAPIImpl:
         if "dof_actuation_forces" not in self._read_cache:
             self._read_cache["dof_actuation_forces"] = cb.from_torch(self._view.get_dof_actuation_forces())
         targets = self._read_cache["dof_actuation_forces"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = efforts
         self._write_idx_cache["dof_actuation_forces"].update(enabled_rows)
 
