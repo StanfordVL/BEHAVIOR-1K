@@ -76,8 +76,8 @@
             "specular_reflection_weight": 0.14,
             "specular_reflection_roughness": 0.36,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.52,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.52,
+            "subsurface_transmission_color": [
               0.98,
               0.98,
               0.98

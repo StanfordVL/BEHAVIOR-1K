@@ -19,15 +19,15 @@
             "specular_reflection_weight": 0.09,
             "specular_reflection_roughness": 0.42,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.82,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.82,
+            "subsurface_transmission_color": [
               0.93,
               0.91,
               0.85
             ],
             "enable_opacity": false,
             "thin_walled": true,
-            "diffuse_transmission_weight_image_alpha_mode": 1
+            "subsurface_weight_image_alpha_mode": 1
           },
           "volume_output": true,
           "textures": {
@@ -35,7 +35,7 @@
               "file": "hhmaur__base_link__reflection.png",
               "color_space": "sRGB"
             },
-            "diffuse_transmission_weight_image": {
+            "subsurface_weight_image": {
               "file": "hhmaur__base_link__metalness.png",
               "color_space": "raw"
             }

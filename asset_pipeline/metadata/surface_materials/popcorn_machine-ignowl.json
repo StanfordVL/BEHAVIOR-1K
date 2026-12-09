@@ -545,7 +545,7 @@
               0.0,
               0.0
             ],
-            "emissive_intensity": 1950.0,
+            "emission_intensity": 1950.0,
             "backface_emission": false
           },
           "volume_output": true
@@ -559,7 +559,7 @@
               1.0,
               0.6
             ],
-            "emissive_intensity": 325.0,
+            "emission_intensity": 325.0,
             "backface_emission": false
           },
           "volume_output": true
@@ -577,8 +577,8 @@
             "specular_reflection_weight": 0.12,
             "specular_reflection_roughness": 0.63,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.25,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.25,
+            "subsurface_transmission_color": [
               0.96,
               0.92,
               0.78
@@ -606,8 +606,8 @@
             "specular_reflection_weight": 0.12,
             "specular_reflection_roughness": 0.63,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.25,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.25,
+            "subsurface_transmission_color": [
               0.96,
               0.92,
               0.78
@@ -748,5 +748,19 @@
     "ignowl__base_link__ior.exr": "6287f51446681835744faa237dcda8481aa354aa8854964373ee5f59dc6767b5",
     "ignowl__base_link__emission.exr": "fd90065151e726070e85736942830e9be17b35108973c635233389bf3d336aa0",
     "ignowl__base_link__metalness.png": "d4f6908dc688d70339c70484f8a739a32b458205d18ee5542ad25f7fa51d43ae"
+  },
+  "local_vray": {
+    "files": {
+      "b1k_local_vray.usda": "d44038693047c06970115b5ccf72531b0f88b242795e1bb11126780f38f70758",
+      "b1k_local_vray.mdl": "34184a4e8afb25fe4d61b5df5e10253ea2c8ace394b0994ec0140ac73dec4fa8",
+      "b1k_local_vray_materials.mdl": "f8a0c3469a84edf4b68cf69449378197fe1a75ee5129ad6d82480b615e37e0eb",
+      "b1k_local_vray_maps.mdl": "279d9e8ded03c2db928033c843b40a04b104f3fd6fc7ccd284aadc6459a2aa1c"
+    },
+    "shaders": {
+      "Looks/ignowl__base_link_BakedSurface/Shader": {
+        "emission_map_gain": "(1, 1, 1)",
+        "emission_texture": "@../material/ignowl__base_link__emission.exr@"
+      }
+    }
   }
 }

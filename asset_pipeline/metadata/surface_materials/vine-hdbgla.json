@@ -462,5 +462,18 @@
     "hdbgla__base_link__normal.png": "4ad676643749e01de76b31dd37fb319d6ce312e84b3e6fe4caa9ab6557dbef47",
     "hdbgla__base_link__ior.exr": "66a09fe3113e54a094d19fdb3ef0fa5a9533ec01d5da57ea7734ed399053c449",
     "hdbgla__base_link__refraction.png": "762651ee1c9c10032140db35224933bace1b764817d2088d3dd8444ba96fd540"
+  },
+  "local_vray": {
+    "files": {
+      "b1k_local_vray.usda": "d44038693047c06970115b5ccf72531b0f88b242795e1bb11126780f38f70758",
+      "b1k_local_vray.mdl": "34184a4e8afb25fe4d61b5df5e10253ea2c8ace394b0994ec0140ac73dec4fa8",
+      "b1k_local_vray_materials.mdl": "f8a0c3469a84edf4b68cf69449378197fe1a75ee5129ad6d82480b615e37e0eb",
+      "b1k_local_vray_maps.mdl": "279d9e8ded03c2db928033c843b40a04b104f3fd6fc7ccd284aadc6459a2aa1c"
+    },
+    "shaders": {
+      "Looks/hdbgla__base_link_BakedSurface/Shader": {
+        "opacity_texture": "@../material/hdbgla__base_link__opacity.png@"
+      }
+    }
   }
 }

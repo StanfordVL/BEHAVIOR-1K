@@ -90,8 +90,8 @@
             "geometry_opacity_threshold": 0.16,
             "geometry_opacity_image_alpha_mode": 1,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.4,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.4,
+            "subsurface_transmission_color": [
               0.6,
               0.75,
               0.34
@@ -149,8 +149,8 @@
             "geometry_opacity_threshold": 0.16,
             "geometry_opacity_image_alpha_mode": 1,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.4,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.4,
+            "subsurface_transmission_color": [
               0.6,
               0.75,
               0.34
@@ -274,8 +274,8 @@
             "geometry_opacity_threshold": 0.16,
             "geometry_opacity_image_alpha_mode": 1,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.4,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.4,
+            "subsurface_transmission_color": [
               0.6,
               0.75,
               0.34
@@ -311,8 +311,8 @@
             "geometry_opacity_threshold": 0.16,
             "geometry_opacity_image_alpha_mode": 1,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.4,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.4,
+            "subsurface_transmission_color": [
               0.6,
               0.75,
               0.34
@@ -370,8 +370,8 @@
             "geometry_opacity_threshold": 0.16,
             "geometry_opacity_image_alpha_mode": 1,
             "enable_diffuse_transmission": true,
-            "diffuse_transmission_weight": 0.4,
-            "diffuse_transmission_color": [
+            "subsurface_weight": 0.4,
+            "subsurface_transmission_color": [
               0.6,
               0.75,
               0.34

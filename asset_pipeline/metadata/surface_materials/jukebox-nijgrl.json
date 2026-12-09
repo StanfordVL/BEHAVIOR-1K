@@ -502,7 +502,6 @@
               0.82
             ],
             "metalness": 0.13,
-            "enable_emission": true,
             "emission_weight": 0.85,
             "emission_intensity": 2450.0,
             "emission_color": [
@@ -548,7 +547,6 @@
             "specular_reflection_weight": 0.05,
             "specular_reflection_roughness": 0.5,
             "thin_walled": false,
-            "enable_emission": true,
             "emission_weight": 0.85,
             "emission_intensity": 1600.0,
             "emission_color": [
@@ -646,7 +644,7 @@
               0.976,
               0.369
             ],
-            "emissive_intensity": 800.0,
+            "emission_intensity": 800.0,
             "backface_emission": false
           },
           "volume_output": true
@@ -782,5 +780,20 @@
     "nijgrl__base_link__ior.exr": "8d39c44675c7928116950cf9fd479dcbea8aee32a8045c551c0f693bbcd5a269",
     "nijgrl__base_link__emission.exr": "c1cf256bdf19886487c2e260181274de5fecaf7b04865af749e85d2b9f2be43c",
     "nijgrl__base_link__metalness.png": "1c5fb2b9aeee65c9f0839acdad18f0199acc054f16384ecb0a1d21e532db01a3"
+  },
+  "local_vray": {
+    "files": {
+      "b1k_local_vray.usda": "d44038693047c06970115b5ccf72531b0f88b242795e1bb11126780f38f70758",
+      "b1k_local_vray.mdl": "34184a4e8afb25fe4d61b5df5e10253ea2c8ace394b0994ec0140ac73dec4fa8",
+      "b1k_local_vray_materials.mdl": "f8a0c3469a84edf4b68cf69449378197fe1a75ee5129ad6d82480b615e37e0eb",
+      "b1k_local_vray_maps.mdl": "279d9e8ded03c2db928033c843b40a04b104f3fd6fc7ccd284aadc6459a2aa1c"
+    },
+    "shaders": {
+      "Looks/nijgrl__base_link_BakedSurface/Shader": {
+        "emission_map_gain": "(1, 1, 1)",
+        "emission_texture": "@../material/nijgrl__base_link__emission.exr@",
+        "use_baked_transmission": "True"
+      }
+    }
   }
 }

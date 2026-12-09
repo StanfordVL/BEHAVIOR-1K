@@ -696,7 +696,7 @@
               0.78,
               0.57
             ],
-            "specular_transmission_scatter": [
+            "specular_transmission_scattering_color": [
               0.48,
               0.5,
               0.42

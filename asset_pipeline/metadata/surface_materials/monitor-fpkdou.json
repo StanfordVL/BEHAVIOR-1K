@@ -269,5 +269,20 @@
     "fpkdou__base_link__ior.exr": "800f60716af57c03526c699557b9c86c36fc0b7c13f10436362c294609dadc5b",
     "fpkdou__base_link__reflection.png": "b19db229dc21f3aa484a8b9ae930ca8f6ae617d4dcd2c034b31834aa4f6524d1",
     "fpkdou__base_link__refraction.png": "7736495ff92fa03934c4f79c464c33b95ac8a7f43be4b787b61b88d5788f61f1"
+  },
+  "local_vray": {
+    "files": {
+      "b1k_local_vray.usda": "d44038693047c06970115b5ccf72531b0f88b242795e1bb11126780f38f70758",
+      "b1k_local_vray.mdl": "34184a4e8afb25fe4d61b5df5e10253ea2c8ace394b0994ec0140ac73dec4fa8",
+      "b1k_local_vray_materials.mdl": "f8a0c3469a84edf4b68cf69449378197fe1a75ee5129ad6d82480b615e37e0eb",
+      "b1k_local_vray_maps.mdl": "279d9e8ded03c2db928033c843b40a04b104f3fd6fc7ccd284aadc6459a2aa1c"
+    },
+    "shaders": {
+      "Looks/fpkdou__base_link_BakedSurface/Shader": {
+        "emission_map_gain": "(1, 1, 1)",
+        "emission_texture": "@../material/fpkdou__base_link__emission.exr@",
+        "use_baked_transmission": "True"
+      }
+    }
   }
 }

@@ -443,5 +443,20 @@
     "wogoig__base_link__ior.exr": "d28c651826ec6d6df4400808070b7572a814f6945d1755242a1a948ce5951c07",
     "wogoig__base_link__reflection.png": "154141699053d81bda17756f94701b27ec57b6ee12f70540c51f2bef314c48b0",
     "wogoig__base_link__refraction.png": "872d3284650ba5f56f655a3670268102fd3ab8185e70179351010af08f914980"
+  },
+  "local_vray": {
+    "files": {
+      "b1k_local_vray.usda": "d44038693047c06970115b5ccf72531b0f88b242795e1bb11126780f38f70758",
+      "b1k_local_vray.mdl": "34184a4e8afb25fe4d61b5df5e10253ea2c8ace394b0994ec0140ac73dec4fa8",
+      "b1k_local_vray_materials.mdl": "f8a0c3469a84edf4b68cf69449378197fe1a75ee5129ad6d82480b615e37e0eb",
+      "b1k_local_vray_maps.mdl": "279d9e8ded03c2db928033c843b40a04b104f3fd6fc7ccd284aadc6459a2aa1c"
+    },
+    "shaders": {
+      "Looks/OmniGibsonVRayMtl/Shader": {
+        "emission_map_gain": "(1, 1, 1)",
+        "emission_texture": "@../material/wogoig__base_link__emission.exr@",
+        "use_baked_transmission": "True"
+      }
+    }
   }
 }

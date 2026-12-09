@@ -1,0 +1,6 @@
+outs:
+- md5: 2d6fb02fd99a1bfd3424c6ec8babde92.dir
+  size: 38518
+  nfiles: 4
+  hash: md5
+  path: shader_sources
