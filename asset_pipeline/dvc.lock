@@ -10749,28 +10749,28 @@ stages:
     deps:
     - path: VERSION
       hash: md5
-      md5: 11d175a644b4310beacaa28463fd6dbd
-      size: 6
+      md5: 99d7af401a4c39b833d8792c2af0364a
+      size: 9
     - path: artifacts/parallels/metadata.zip
       hash: md5
-      md5: 618cea07125d6f6d8a6ae4b2f98bb3c3
-      size: 67480
+      md5: 5b32f82e9fe350f7f19087590ca3cfba
+      size: 67430
     - path: artifacts/parallels/objects.zip
       hash: md5
-      md5: 9e6ab3630ae3684d31b94f67cb6ce128
-      size: 28024803796
+      md5: a9b1abbff512fbf4cc544b5f3ed73a35
+      size: 31097942831
     - path: artifacts/parallels/objects_usd.zip
       hash: md5
-      md5: 35e3927c06613ea1f29f8282c3bd8fee
-      size: 4753383689
+      md5: 4ae60c848d0c1fb3b84bfc8e65f03dac
+      size: 8900798052
     - path: artifacts/parallels/scenes_json.zip
       hash: md5
-      md5: a4ee8f99bf623af61a8f7ac82e248c08
-      size: 4824288
+      md5: 6f70821a96d0f1fb191791e5412ff0e5
+      size: 4700515
     - path: artifacts/parallels/systems.zip
       hash: md5
-      md5: e727f39b6fe35adb9262c4b32fdc7760
-      size: 800070072
+      md5: fea7546d092c24077e0c0e4babbbcf60
+      size: 889936930
     - path: artifacts/pipeline/aggregate_metadata.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -10794,12 +10794,12 @@ stages:
     outs:
     - path: artifacts/og_dataset.zip
       hash: md5
-      md5: d18d43fbb0cc2d25320fb6dcd26d787c
-      size: 31457673073
+      md5: 8a3063fedbb59cfc86f84064ad98b4dc
+      size: 38093518592
     - path: artifacts/pipeline/pack_dataset.json
       hash: md5
-      md5: 2ad066aadc9c024dff5e8d3c6587590d
-      size: 44
+      md5: 4bf926f33c5cacb9dd663d2ad7c22250
+      size: 47
     - path: artifacts/pipeline/pack_dataset.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -14588,8 +14588,8 @@ stages:
     deps:
     - path: artifacts/parallels/objects_usd.zip
       hash: md5
-      md5: 35e3927c06613ea1f29f8282c3bd8fee
-      size: 4753383689
+      md5: 4ae60c848d0c1fb3b84bfc8e65f03dac
+      size: 8900798052
     - path: artifacts/pipeline/usdify_objects.success
       hash: md5
       md5: d41d8cd98f00b204e9800998ecf8427e
@@ -14605,8 +14605,8 @@ stages:
     outs:
     - path: artifacts/parallels/systems.zip
       hash: md5
-      md5: e727f39b6fe35adb9262c4b32fdc7760
-      size: 800070072
+      md5: fea7546d092c24077e0c0e4babbbcf60
+      size: 889936930
     - path: artifacts/pipeline/generate_systems.json
       hash: md5
       md5: 5b64e8b89092b2e3dfd448b10700627f
