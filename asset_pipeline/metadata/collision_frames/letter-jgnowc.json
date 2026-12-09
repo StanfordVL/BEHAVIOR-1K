@@ -1,0 +1,14 @@
+{
+  "base_link": {
+    "jgnowc__base_link__collision__0": "793780b6d42bf6980b716bc1a99b884bf8a23d579ba352749c556369c92be03a",
+    "jgnowc__base_link__collision__1": {
+      "source_sha256": "d2744e474d330ab97d91a689503b2bcb4ae3db0286192e92d39c58af0c47faf4",
+      "margin_m": 4e-06
+    },
+    "jgnowc__base_link__collision__3": "97f9b17fe0b90ffbdda3abaa802e976fc89f7afe03675ec2e27d67a1eb33e951",
+    "jgnowc__base_link__collision__8": {
+      "source_sha256": "905bb76c186777bd677bf469007489379118cf487e9c100ac83c9de38acda954",
+      "margin_m": 4e-06
+    }
+  }
+}

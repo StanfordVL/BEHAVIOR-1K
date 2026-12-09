@@ -1,0 +1,8 @@
+{
+  "base_link": {
+    "qrykxc__base_link__collision__3": {
+      "source_sha256": "1c1989e78060590eb42e2b25940fc9c532d9ed1e6e0a354df7abb47cac1038e6",
+      "margin_m": 4e-06
+    }
+  }
+}
