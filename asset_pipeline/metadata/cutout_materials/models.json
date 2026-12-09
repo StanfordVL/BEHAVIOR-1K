@@ -1,0 +1,87 @@
+{
+  "tree/dyymaq": {
+    "authoring_bitmap": "Castanea-DiffuseMap.tga",
+    "authoring_bitmap_sha256": "196f74d101d48c1b3bac0542997a3ca072f5983191c696844769a687591410c3",
+    "base_diffuse_sha256": "d5f8c49bd7b4ad63837c5e8893053e970659678bc139bbfdf420fbeab73f8349",
+    "diffuse": "dyymaq__base_link__diffuse.png",
+    "geometry_sha256": {
+      "counts": "320dcf18e547dea64050a771815e4149d4a51f75d2f63a131eb9c5f3d53c3a83",
+      "indices": "94d8990f56efebd01064be584adc60ad2e01d813ea4c4d36a15ca6e8617e93cd",
+      "points": "7cfbcb18443644d8269f13857911ea2ed4bff6a38f1370a163d4b2a4bd726348",
+      "st": "80717bfa57566d967b4c2c84b1b4539b3b521309fc9e294ccf5b7889ead58acc"
+    },
+    "mesh": "base_link/visuals/dyymaq__base_link",
+    "resources": {
+      "authored_leaf_opacity.png": "3ebbd0cb0a8432a079909dea7d6e8a7fe8cc49c6e6a30df9de4f4a5db4825f8e",
+      "foliage_omnigibson_vray_mtl.mdl": "630e18875a5dcbeefe550dc3c78f1d28d288eb62d15397116e68457cfa01cb78",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585"
+    },
+    "uv_sha256": "e19756413888fa69c5f192439b37f49271426ddae352ee0c0c6b3144100222e6"
+  },
+  "tree/flkzbo": {
+    "authoring_bitmap": "Platanus-DiffuseMap.tga",
+    "authoring_bitmap_sha256": "3ecb8134529bd4fae28e66ef1cf664c1e8e2e132514004d06a6bcd47c4ce1ae2",
+    "base_diffuse_sha256": "47a54f3f1231ac3836a1d3a9834171d61363249423333839862b37000364eefb",
+    "diffuse": "flkzbo__base_link__diffuse.png",
+    "geometry_sha256": {
+      "counts": "ed68faa588d9312225075aa9f96a000dffe6620ae4a5691b7fcaaeb0b099256e",
+      "indices": "5d22d3d907ca3968af75cb0bc19bfed28a2cbd382080280fd27ec9878f6fd2db",
+      "points": "3258842a422d2de24892af982c67edd1053e879eaf69f859ca49677678f971ce",
+      "st": "56cf832fca83af037f77be6edfacc116970c18b09575b38da64b0f23be91e6bb"
+    },
+    "mesh": "base_link/visuals/flkzbo__base_link",
+    "resources": {
+      "authored_leaf_opacity.png": "a18faa8e0b5fd214e49a9c613c48884801c9101acf8d0d84965b937e4b48b2c3",
+      "foliage_omnigibson_vray_mtl.mdl": "630e18875a5dcbeefe550dc3c78f1d28d288eb62d15397116e68457cfa01cb78",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585"
+    },
+    "uv_sha256": "138afb2dace5d3ca5a03e7d0501803136367630ac4810ebc827af9d6784cf53e"
+  },
+  "tree/rrhqpw": {
+    "authoring_bitmap": "Populus-Diffuse.tga",
+    "authoring_bitmap_sha256": "7274afee5d8bb399dbc87a7aed8b0b88190b24f6a413daa13a7e9f9828669e9b",
+    "base_diffuse_sha256": "b46396a143c8681041a34566aa4065c22a034832d3a5c3c26f814c900fee14d1",
+    "diffuse": "rrhqpw__base_link__diffuse.png",
+    "geometry_sha256": {
+      "counts": "76a8fc64509fe16bd5a10b77730525bec1935e377b7ff25cf3c181e498771810",
+      "indices": "56c03d737fc4761236725d92b5efffc68a94036270b8bb371fa21d2c4ca33c76",
+      "points": "d1eb6228b6170f862f7522f4dcc14e00a6afd16c4321738b92ea34ba63201940",
+      "st": "3f17f6ae4128a61fde6897c6c1e17ca3a5f522d5d5b4c7cd3c025efc0151f0c4"
+    },
+    "mesh": "base_link/visuals/rrhqpw__base_link",
+    "resources": {
+      "authored_leaf_opacity.png": "b4bf0d12ab0826d1e80b48ceae56a7a4d4ebface7fca55a88d4d6d4501f5aca0",
+      "foliage_omnigibson_vray_mtl.mdl": "bcaa651e0c2f9381d58df49edde6692edeb21c3d84135482e2d023dc6f2c33a9",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585"
+    },
+    "uv_sha256": "742e3d28c8545b0d8a911d22d1624bb901fc092cd4b045fae41b1776bd5173ee"
+  },
+  "tree/wtyipq": {
+    "authoring_bitmap": "Cupressus-DiffuseMap.tga",
+    "authoring_bitmap_sha256": "dd978a78835096c2ecee46483d3e7fb2ca6a3ae9549ddf3812567309159a2cf6",
+    "base_diffuse_sha256": "396961e922ba4799b400b107e8c729edb8d543c95f876ab626f08c2cdde45640",
+    "diffuse": "wtyipq__base_link__diffuse.png",
+    "geometry_sha256": {
+      "counts": "6f88499ca9b7a1515c6871b88fbfc7d5e41b49645f61c9ec2283b20606d472fb",
+      "indices": "9ade7abac91f1d4aeb1abecb8b2abf76e0f9d4a59f7fd0ac0d897c976b1f22c6",
+      "points": "0f794a974db5e55ac85134154040825bf4fa36fa08ce856e92083d32be752132",
+      "st": "e297a52286478d4c1ac0d41039b5e75d5f99dd733790f2bd3a11831d76695961"
+    },
+    "mesh": "base_link/visuals/wtyipq__base_link",
+    "resources": {
+      "authored_leaf_opacity.png": "f40fc00bdb0f45f1aa37e44c73a18ada6c18b913c087bd8846dadaed46c0c142",
+      "foliage_omnigibson_vray_mtl.mdl": "630e18875a5dcbeefe550dc3c78f1d28d288eb62d15397116e68457cfa01cb78",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585",
+      "wtyipq__base_link__diffuse.png": "bc2b0a71187aede2a140348fba019a0312e4117be3ae3cbd2814ab3e4e1e1a43"
+    },
+    "uv_sha256": "c0b0c3a5d3399e45114231e614616c0a9a1c78d0945d78c367ef434536a2a4ac"
+  }
+}
