@@ -1,4 +1,61 @@
 {
+  "bush/frqici": {
+    "mesh": "base_link/visuals/frqici__base_link",
+    "geometry_sha256": {
+      "points": "793d81ed96cab151bf4bed53fc143320bfd13da796115a8463a04f829dbca918",
+      "indices": "829f315756908b94497550f296d4ba4aff8671cd55700400767a915b094b4292",
+      "counts": "56e4780669ae3254374619269b6eb8e9f701af04fd26b1720ed5f91e099069c4",
+      "st": "5ead55ccdd5e5c2e755c3e0549cd5aa1d66f82a2dbba4d4773d0d829a11890d8"
+    },
+    "diffuse": "frqici__base_link__diffuse.png",
+    "base_diffuse_sha256": "f74a43f2600025d5d60250a5cc9ab5377871f7d549db03631326a47166260f53",
+    "resources": {
+      "foliage_omnigibson_vray_mtl.mdl": "d087503e6d58409150b0d7547509cdbcb0a7ab97a78cc592e4f17ee037a2728f",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585"
+    },
+    "authoring_bitmap": "Pinus.tga",
+    "authoring_bitmap_sha256": "1049a2617ce7f36e8b5ec90c2f4159b13a6a10f75f7b7385ea9a8a394a6c8eb3"
+  },
+  "bush/lfyqkj": {
+    "mesh": "base_link/visuals/lfyqkj__base_link",
+    "geometry_sha256": {
+      "points": "d52cd1bf8d3aaeb70db4f00b366d1a836c637cc0ef8d5ea6c667f4b043784a89",
+      "indices": "725bba1c6eac39dbafd54dc5830a32af22ee652faaea0bf4586fd661c72d8057",
+      "counts": "4f9389a21fab8b7c9dbec0873e358ef5ed5d7b22e0ee856b11471160cd5056fe",
+      "st": "c0cbf5db11fdfc65e1f7f9438d01b9fb2f079dacb3748795764f61e64b64911a"
+    },
+    "diffuse": "lfyqkj__base_link__diffuse.png",
+    "base_diffuse_sha256": "285efebffef7411807b6281dbba6fb4178e3a07ded436fb08a04e9667b9424a4",
+    "resources": {
+      "foliage_omnigibson_vray_mtl.mdl": "d087503e6d58409150b0d7547509cdbcb0a7ab97a78cc592e4f17ee037a2728f",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585"
+    },
+    "authoring_bitmap": "PitosporumRound-DiffuseMap.tga",
+    "authoring_bitmap_sha256": "75d23f6cf007a85779e65baf39d3208e4eb5cbfedb7fe7dc1afa4da10a20e9f2"
+  },
+  "bush/pjhpwk": {
+    "mesh": "base_link/visuals/pjhpwk__base_link",
+    "geometry_sha256": {
+      "points": "a7488f78c775a5bf0b8db386368743b4b028fa2da03811f27716d426e249e849",
+      "indices": "0098c9f13f4344736bc504fbff55e01e2fc9fc102c56b01a6d0f2dd260bc99d0",
+      "counts": "5b7835cd28d9c771a55961262c16f7a2e7d247de346973d8ebe04f1a2c6f3fd4",
+      "st": "4c5504d3e9de88847b9500f2863788f6fd5e36f259e1e9340e46acbed8a5dedf"
+    },
+    "diffuse": "pjhpwk__base_link__diffuse.png",
+    "base_diffuse_sha256": "7fd4b350c339f768d74d1ae249d8ca671ad2f605372308cf79b257c9647a6c94",
+    "resources": {
+      "foliage_omnigibson_vray_mtl.mdl": "d087503e6d58409150b0d7547509cdbcb0a7ab97a78cc592e4f17ee037a2728f",
+      "foliage_shader.usda": "6ef2e5bfd4e25ec66804c0baaab4d9ea3077950fe6930c72f6c5f213e8c116b6",
+      "vray_maps.mdl": "7573c8bf39c828eff1ea6c0bc278bf3efa4570154253faec76bfa225aca8ab01",
+      "vray_materials.mdl": "c89a860b4e840f03054a1291de8c27794fe11986c15ac341a0d0757bed8a5585"
+    },
+    "authoring_bitmap": "PhoenixR-Diffusemap.tga",
+    "authoring_bitmap_sha256": "cf41b5f6989c34773b50563003f2289120b953ba0bdd862f3eedcab857d4f6f9"
+  },
   "tree/dyymaq": {
     "authoring_bitmap": "Castanea-DiffuseMap.tga",
     "authoring_bitmap_sha256": "196f74d101d48c1b3bac0542997a3ca072f5983191c696844769a687591410c3",
