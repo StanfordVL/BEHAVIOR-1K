@@ -1,0 +1,29 @@
+{
+  "base_link": {
+    "wavlkt__base_link__collision__0": {
+      "source_sha256": "92cfb6d642e2bd7a36e8d98b362d8e13e805bcdbd4e2c55a363bc1587e520bd0",
+      "visual_sha256": "8c4ec506e32ef2e0d2d4594608f7ca3f1cb2f319f69554950d5ae55859186e26",
+      "source_placement": {
+        "origin": {
+          "xyz": "0.0 0.0 0.0"
+        },
+        "mesh": {
+          "filename": "../shape/collision/wavlkt__base_link__collision__0.obj",
+          "scale": "0.2049218749999997 3.1188645019500014 0.8449616088900004"
+        }
+      },
+      "target_link_bounds": [
+        [
+          -0.29979067834687456,
+          -1.55965556167334,
+          -0.41137443471658
+        ],
+        [
+          -0.09486880334687486,
+          1.5592089402766611,
+          0.38071199
+        ]
+      ]
+    }
+  }
+}

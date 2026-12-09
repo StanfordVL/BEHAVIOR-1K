@@ -1,0 +1,116 @@
+{
+  "base_link": {
+    "hdomxc__base_link__collision__3": {
+      "source_sha256": "4db3128e7fe70625a07fad46f62eaf410fd63d9117177a3ca028de0b6b2cd50e",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          -1.15586826,
+          -2.55698851,
+          -0.699239
+        ],
+        [
+          -1.09916026,
+          -2.50028051,
+          -0.022982
+        ]
+      ]
+    },
+    "hdomxc__base_link__collision__5": {
+      "source_sha256": "e7e81345abb816bb47d4b46617ca53e273b8ab9749ed88d5ce0e270391a17239",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          -1.15586826,
+          2.49522609,
+          -0.699239
+        ],
+        [
+          -1.09916026,
+          2.55193389,
+          -0.022982
+        ]
+      ]
+    },
+    "hdomxc__base_link__collision__2": {
+      "source_sha256": "f5eb896b0b15fa80f8c894010868822359838f72b2622748a678e7365bfe9f18",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          1.09916024,
+          -2.55698851,
+          -0.699239
+        ],
+        [
+          1.15586804,
+          -2.50028051,
+          -0.022982
+        ]
+      ]
+    },
+    "hdomxc__base_link__collision__1": {
+      "source_sha256": "2c643bfe6924438861fae4f8aeaa4b86a35c94915c912d5cbc6f1aa6123adfb8",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          1.09916024,
+          2.49522609,
+          -0.699239
+        ],
+        [
+          1.15586804,
+          2.55193389,
+          -0.022982
+        ]
+      ]
+    },
+    "hdomxc__base_link__collision__4": {
+      "source_sha256": "1eb24a9c7e76fe5a5c89eebf43d6023a69a6999a1a9a8f12567ca680143e0366",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          -0.26917346,
+          -1.95225801,
+          -0.310464
+        ],
+        [
+          0.26917344,
+          2.00391189,
+          -0.011311
+        ]
+      ]
+    },
+    "hdomxc__base_link__collision__6": {
+      "source_sha256": "39ac35967ea1647ab60d9568d958daeb46aba4b16defa6f01cb244234c11d74b",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          -1.15586776,
+          -2.55698801,
+          -0.022982
+        ],
+        [
+          1.15586804,
+          2.55193389,
+          0.030761
+        ]
+      ]
+    },
+    "hdomxc__base_link__collision__0": {
+      "source_sha256": "4d8ee1bbd71b9849f8de665af77865d32f6e16708e9080851196e5341e2295b3",
+      "visual_sha256": "dda2261c4b4d7192b4b2f970831a28a9c54210704b5af887ee5b68f4e4830613",
+      "bounds_m": [
+        [
+          -1.15586776,
+          -2.55698801,
+          0.030761
+        ],
+        [
+          1.15586804,
+          2.55193389,
+          0.070761
+        ]
+      ]
+    }
+  }
+}
