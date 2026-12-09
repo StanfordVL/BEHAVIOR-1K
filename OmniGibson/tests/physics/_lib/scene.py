@@ -1,5 +1,5 @@
 # Generated from physics_suite/framework/scene.py by tools/sync_to_repo.py; edit the source.
-# source sha256: ca7ef43921717b0d
+# source sha256: 7808481ccd0de36c
 """Scene helpers: env, objects, containers, settling and validity checks."""
 
 import math
@@ -112,8 +112,10 @@ class Container:
         (link.check_points_in_volume, i.e. what Filled/Contains use) sampled on a lattice (5 mm in x/y, 2.5 mm in z)
         over the object's AABB + 3 cm. region() reports per point:
             inside   the sampled interior, widened HORIZONTALLY by @band (a particle centre touching a side wall sits
-                     about one radius from it); NOT widened downward: a centre below the interior floor is in or
-                     under the base, i.e. it went through the bottom, whatever supports the container;
+                     about one radius from it) and DOWNWARD by half of it: the interior floor and the collision base
+                     need not agree (stockpot dcleem's tilted collision base dips 2.3 mm below its interior floor on
+                     one side), so water resting on the base may sit just under the floor. A centre deeper than that
+                     is in or under the base, i.e. it went through the bottom, whatever supports the container;
             above    not inside, within the footprint (r < R), at/above the interior's top (heaped / splashing water
                      over the opening);
             escaped  neither (in or beyond a wall, in or under the base, or outside the footprint).
@@ -248,8 +250,9 @@ class Container:
 
     def region(self, p_ref, band):
         """Per point (reference frame): r (distance from the axis), z, and the masks inside / above / escaped (see the
-        class doc). @band (required, metres) widens the interior horizontally: pass the particle radius (a centre
-        touching a side wall sits one radius from it), or 0 for OmniGibson's interior test as sampled."""
+        class doc). @band (required, metres) widens the interior horizontally, and by half of it downward: pass the
+        particle radius (a centre touching a side wall sits one radius from it), or 0 for OmniGibson's interior test
+        as sampled."""
         p_ref = p_ref.float()
         r = th.sqrt((p_ref[:, 0] - self.cx) ** 2 + (p_ref[:, 1] - self.cy) ** 2)
         z = p_ref[:, 2]
@@ -259,6 +262,10 @@ class Container:
             kz = th.floor((p_ref[:, 2].double() - self._glo[2]) / self._gstep[2]).long()
             valid_z = (kz >= 0) & (kz < self._gshape[2])
             inside |= ~inside & self._within_band(p_ref, idx, valid_z, float(band))
+            lifted = p_ref.clone()
+            lifted[:, 2] += 0.5 * float(band)
+            up_idx, up_valid = self._cells(lifted)
+            inside |= up_valid & self._occ[up_idx[:, 0], up_idx[:, 1], up_idx[:, 2]]
         above = ~inside & (r < self.R) & (z >= self.top_z)
         escaped = ~inside & ~above
         return r, z, inside, above, escaped
