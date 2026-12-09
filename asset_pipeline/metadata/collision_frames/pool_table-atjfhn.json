@@ -1,0 +1,12 @@
+{
+  "base_link": {
+    "atjfhn__base_link__collision__31": {
+      "source_sha256": "72eaf0b683893a0f326766ed5355b65f3c7f23c15faa2b8cceca7a275dcac0f7",
+      "normal_margin_m": 2.5e-05
+    },
+    "atjfhn__base_link__collision__32": {
+      "source_sha256": "11bd2bed24367d6f6aeb6a80d1f66b75684a96ec7635e376a0a5e9278ff65315",
+      "normal_margin_m": 2.5e-05
+    }
+  }
+}
