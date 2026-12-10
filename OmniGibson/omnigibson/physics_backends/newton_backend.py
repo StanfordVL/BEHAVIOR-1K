@@ -181,10 +181,6 @@ def _gather_body_states_kernel():
     return gather_body_states
 
 
-# Joint properties the backend applies to the model as they are written, so authoring them never needs a rebuild
-_LIVE_JOINT_PROPERTY_PREFIXES = ("physxJoint:", "drive:", "physics:lowerLimit", "physics:upperLimit")
-
-
 def _skip_shapeless_body_excludes(newton):
     """
     Before newton 1.9, SolverMuJoCo excludes every body without a colliding shape from contact with every other body:
@@ -1356,8 +1352,8 @@ class NewtonBackend(PhysicsBackend):
         # (one notify for all)
         self._dof_properties_dirty = False
         self._inertial_properties_dirty = False
-        # Whether the stage changed since the last stop(), so the next play() has to rebuild the model
-        self._stage_edited_while_stopped = True
+        # Joints whose friction was authored on the stage while playing, checked against the model before the next step
+        self._joints_friction_authored = set()
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
         self._known_macro_particle_paths = frozenset()
@@ -1507,8 +1503,6 @@ class NewtonBackend(PhysicsBackend):
 
     def stop(self):
         self._sim_context.stop()
-        # Any stage edit from here on (the cloth write-back below included) means the next play() must rebuild
-        self._stage_edited_while_stopped = False
         # Stopped, cloth lives in its USD points as on PhysX, and the next play() rebuilds from them
         cloth_positions = {path: self.get_cloth_particle_positions(path) for path in self._path_cloth_particle_map}
         self._path_cloth_particle_map = {}
@@ -1643,6 +1637,9 @@ class NewtonBackend(PhysicsBackend):
             self._macro_particles_dirty = False
             self._fluid_particles_dirty = False
             self._joints_dirty = True
+        if self._joints_friction_authored:
+            self._joints_dirty |= not self._authored_joint_friction_in_model()
+            self._joints_friction_authored = set()
         if self._joints_dirty:
             self._joints_dirty = False
             self._rebuild()
@@ -1991,9 +1988,6 @@ class NewtonBackend(PhysicsBackend):
         self._bvh_dirty = True
 
     def before_play(self, sim):
-        # Nothing on the stage changed since stop(), so the model still matches it
-        if self._model is not None and not self._stage_edited_while_stopped and not self._joints_dirty:
-            return
         self._rebuild()
 
     def on_subtree_moved(self, prim_path, delta_pos, delta_quat):
@@ -2062,14 +2056,13 @@ class NewtonBackend(PhysicsBackend):
             self._rebuilding = False
 
     def _on_usd_joint_changed(self, notice, stage):
-        if self.is_stopped():
-            self._stage_edited_while_stopped = True
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
-            # A joint property authored for the first time (friction, limits, drive gains while objects initialize)
-            # resyncs, but the setters apply it to the model directly, as they do any later change
-            if path.IsPropertyPath() and path.name.startswith(_LIVE_JOINT_PROPERTY_PREFIXES):
+            # Joint friction authored for the first time while playing (objects initializing) resyncs, but its setter
+            # writes the model too: rebuild only if the model doesn't have it by the next step
+            if path.IsPropertyPath() and path.name == "physxJoint:jointFriction" and not self.is_stopped():
+                self._joints_friction_authored.add(str(path.GetPrimPath()))
                 continue
             prim = stage.GetPrimAtPath(path.GetPrimPath())
             # Removed visual particles (e.g. wiped-off dust) have no physics, and rebuilding for them reset the cloth
@@ -2078,6 +2071,21 @@ class NewtonBackend(PhysicsBackend):
             if not prim or not prim.IsValid() or prim.IsA(lazy.pxr.UsdPhysics.Joint):
                 self._joints_dirty = True
                 return
+
+    def _authored_joint_friction_in_model(self):
+        """Whether every joint in _joints_friction_authored has its stage friction in the model already."""
+        model = self._model
+        friction = _wp_to_torch(model.joint_friction)
+        qd_start = model.joint_qd_start.numpy()
+        for path in self._joints_friction_authored:
+            j = self._path_joint_map.get(path)
+            value = self.sim.stage.GetPrimAtPath(path).GetAttribute("physxJoint:jointFriction").Get()
+            if j is None or value is None:
+                return False
+            stop = qd_start[j + 1] if j + 1 < model.joint_count else model.joint_dof_count
+            if not th.allclose(friction[qd_start[j] : stop], th.tensor(float(value), device=friction.device)):
+                return False
+        return True
 
     def _is_visual_particle_path(self, path):
         """Whether @path (an Sdf.Path) names a particle of an active visual particle system."""
