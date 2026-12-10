@@ -50,8 +50,6 @@ def main(random_selection=False, headless=False, short_exec=False):
                 orientation=th.tensor([0.39592411, 0.1348514, 0.29286304, 0.85982]),
             )
 
-        og.sim.enable_viewer_camera_teleoperation()
-
         # Hold still briefly so viewer can see robot
         for _ in range(100):
             og.sim.step()

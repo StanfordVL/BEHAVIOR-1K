@@ -41,9 +41,6 @@ def main():
     env = og.Environment(configs=config)
     robot = env.scene.robots[0]
 
-    # Allow user to move camera more easily
-    og.sim.enable_viewer_camera_teleoperation()
-
     controller = StarterSemanticActionPrimitives(env, robot, enable_head_tracking=False)
 
     # Grasp can of soda

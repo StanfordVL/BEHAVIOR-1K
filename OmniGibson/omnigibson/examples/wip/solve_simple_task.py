@@ -59,9 +59,6 @@ def main():
     for _ in range(30):
         og.sim.step()
 
-    # Allow user to move camera more easily
-    og.sim.enable_viewer_camera_teleoperation()
-
     controller = StarterSemanticActionPrimitives(env, robot, enable_head_tracking=True)
 
     # Grasp of cologne
