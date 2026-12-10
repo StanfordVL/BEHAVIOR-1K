@@ -1335,6 +1335,7 @@ class NewtonBackend(PhysicsBackend):
         # Fluid particle bounds the fixed MPM grid was last allocated around
         self._fluid_grid_bounds = None
         self._fluid_surface_cache = {}  # see get_fluid_surface_meshes()
+        self._fluid_surface_revision = 0
         self._articulation_handles = {}
         self._rigid_body_handles = {}
         self._gravity = 9.81
@@ -1748,6 +1749,8 @@ class NewtonBackend(PhysicsBackend):
                 else:
                     self._solver.step(self._state_0, self._state_1, self._control, self._contacts, step_dt)
                 self._state_0, self._state_1 = self._state_1, self._state_0
+            if self._mpm_in_place or self._fluid_solver is not None:
+                self._fluid_surface_revision += 1
             self._state_0.clear_forces()
 
             self._bvh_dirty = True
@@ -1958,6 +1961,8 @@ class NewtonBackend(PhysicsBackend):
         self._kinematic_moves[body_idx] = (joint_idx, start, target)
         # Readers see the target right away, as on PhysX
         body_q[body_idx] = target
+        self._bvh_dirty = True
+        self._contacts_dirty = True
         # Teleport bodies placed before the first step after a rebuild
         if not self._substeps_particles() or not self._stepped_since_rebuild:
             self._apply_kinematic_moves(1.0)
@@ -2290,9 +2295,8 @@ class NewtonBackend(PhysicsBackend):
                     if bounding[approximation]:
                         builder.approximate_meshes(method, shape_indices=bounding[approximation])
 
-            if gm.RENDER_BACKEND not in ("kit", "none"):
-                # add_usd()'s own visual import is off; bake textured render-only shapes for Newton's viewers.
-                # Kit renders the stage's own visual meshes instead.
+            if self.sim.render_backend.requires_physics_visual_shapes:
+                # Main's Kit backend and Warp read scene visuals directly from USD.
                 add_usd_visual_shapes(newton, builder, self.sim.stage, obj.prim_path, info["path_body_map"])
 
             path_body_map.update(info["path_body_map"])
@@ -3576,6 +3580,7 @@ class NewtonBackend(PhysicsBackend):
 
     def _remove_fluid_system(self, instancer_path):
         n_particles = len(self._get_fluid_positions(instancer_path))
+        self._fluid_surface_revision += 1
         self._fluid_instancers.pop(instancer_path)
         self._fluid_systems.pop(instancer_path)
         self._path_fluid_particle_map.pop(instancer_path, None)
@@ -3662,6 +3667,7 @@ class NewtonBackend(PhysicsBackend):
             self._fluid_grid_bounds = None
         # The surfaces' particle masks follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
+        self._fluid_surface_revision += 1
 
     def _add_fluid_particles(self, instancer_path, positions, velocities=None):
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
@@ -3756,6 +3762,7 @@ class NewtonBackend(PhysicsBackend):
                 system["pos"][idxs] = positions.to(system["pos"].device)
             else:
                 system["pos"] = positions
+        self._fluid_surface_revision += 1
 
     def _get_fluid_velocities(self, instancer_path):
         if instancer_path in self._path_fluid_particle_map:
@@ -3810,9 +3817,12 @@ class NewtonBackend(PhysicsBackend):
         mesh_smooth_iterations=1,
     )
 
-    def get_fluid_surface_meshes(self):
+    def get_fluid_surface_meshes(self, system=None):
         """
         Surface meshes reconstructed from the live MPM particles, for rendering fluid as a liquid instead of beads.
+
+        Args:
+            system (str | None): Only reconstruct this system if specified.
 
         Returns:
             dict: instancer_path -> (vertices, indices, normals) warp arrays, or None if the system has no surface
@@ -3831,11 +3841,13 @@ class NewtonBackend(PhysicsBackend):
             mpm = self._solver.solver("mpm") if isinstance(self._solver, SolverCoupledProxy) else self._solver
         if self._fluid_surface_cache.get("solver") is not mpm:
             # Each rebuild makes a new solver (and particle layout), so the extraction contexts are per solver
-            self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "flags": {}}
+            self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "fallback": {}, "flags": {}}
         cache = self._fluid_surface_cache
         systems = {name: span for name, span in self._path_fluid_particle_map.items() if span[1] > span[0]}
         meshes = {}
         for instancer_path, (start, end) in systems.items():
+            if system is not None and self.get_fluid_system(instancer_path).name != system:
+                continue
             if instancer_path not in cache["surfaces"]:
                 cache["surfaces"][instancer_path] = mpm.create_particle_surface(
                     voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._FLUID_SURFACE_KWARGS
@@ -3849,14 +3861,25 @@ class NewtonBackend(PhysicsBackend):
                     flags[end:] = 0
                     flags = wp.array(flags, dtype=wp.int32, device=self._model.device)
                 cache["flags"][instancer_path] = flags
-            mesh = mpm.extract_particle_surface(
-                self._state_0,
-                cache["surfaces"][instancer_path],
+            options = dict(
                 extrapolate_into_colliders=True,
                 collider_extrapolation_depth=self._FLUID_SURFACE_COLLIDER_DEPTH,
                 particle_flags=cache["flags"][instancer_path],
             )
-            vertices, indices, normals = mesh.to_arrays()
+            vertices, indices, normals = mpm.extract_particle_surface(
+                self._state_0, cache["surfaces"][instancer_path], **options
+            ).to_arrays()
+            if vertices is None:
+                # A thin liquid sheet can disappear when smoothing the scalar field.
+                # Recover its surface without changing particle positions or mesh smoothing.
+                if instancer_path not in cache["fallback"]:
+                    fallback = dict(self._FLUID_SURFACE_KWARGS, field_smooth_iterations=0)
+                    cache["fallback"][instancer_path] = mpm.create_particle_surface(
+                        voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **fallback
+                    )
+                vertices, indices, normals = mpm.extract_particle_surface(
+                    self._state_0, cache["fallback"][instancer_path], **options
+                ).to_arrays()
             if vertices is not None:
                 indices = self._clip_fluid_surface(vertices, indices, normals, start, end)
             meshes[instancer_path] = None if vertices is None else (vertices, indices, normals)
