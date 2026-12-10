@@ -25,6 +25,9 @@ class RenderBackend(ABC):
     # Whether a physics backend must push its body poses through update_rendered_poses() for this backend to draw
     # bodies where they are, because it doesn't read the physics backend's state itself
     needs_pose_updates = False
+    # Controls whether Newton imports USD render meshes into its physics
+    # model as visual-only shapes.
+    requires_physics_visual_shapes = False
 
     def __init__(self, sim=None):
         self.sim = sim
@@ -41,7 +44,21 @@ class RenderBackend(ABC):
         Hook called every time `Simulator.play()` transitions from stopped to playing.
         """
 
+    def close(self):
+        """Release standalone windows and rendering resources on clear or shutdown."""
+
+    @property
+    def viewer_window(self):
+        """Return the backend's open Pyglet window for keyboard input, if available."""
+        return None
+
+    def set_viewer_camera_frames(self, frames=(), *, named_frames=None):
+        """Display RGB images or an iterable of (name, RGB image) pairs in the viewer's camera dock."""
+
     # ---- Simulator setup hooks ----
+
+    def setup_viewer_camera(self, viewer_width, viewer_height):
+        self.sim._set_viewer_camera(viewer_width=viewer_width, viewer_height=viewer_height)
 
     def apply_renderer_settings(self):
         """
@@ -186,6 +203,10 @@ class RenderBackend(ABC):
         raise NotImplementedError
 
     # ---- Camera capture pipeline ----
+
+    def camera_observation(self, camera_resource, raw_modalities):
+        """Scope work shared by the annotators of one camera observation."""
+        return contextlib.nullcontext()
 
     @abstractmethod
     def create_camera_resource(self, prim_path, resolution, force_new=False):
