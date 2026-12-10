@@ -148,9 +148,6 @@ def main(random_selection=False, headless=False, short_exec=False):
     if method_type == "Projection":
         tool.states[ToggledOn].set_value(True)
 
-    # Enable camera teleoperation for convenience
-    og.sim.enable_viewer_camera_teleoperation()
-
     tool.keep_still()
 
     # Set the modifier object to be in position to modify particles
