@@ -423,6 +423,44 @@ class PhysXBackend(PhysicsBackend):
     def _psqi(self):
         return lazy.omni.physx.get_physx_scene_query_interface()
 
+    def create_cloth_crumple_walls(self, scene, centers, normals, half_extent):
+        # Bare (Kit-only) ground planes, which PhysX simulates
+        import omnigibson.utils.transform_utils as T
+        from omnigibson.prims.xform_prim import XFormPrim
+
+        walls = []
+        for i, (center, normal) in enumerate(zip(centers, normals)):
+            plane = lazy.isaacsim.core.api.objects.ground_plane.GroundPlane(
+                prim_path=f"/World/plane_{i}",
+                name=f"plane_{i}",
+                z_position=0,
+                size=half_extent[2].item(),
+                color=None,
+                visible=False,
+            )
+
+            plane_as_prim = XFormPrim(
+                relative_prim_path=f"/plane_{i}",
+                name=plane.name,
+            )
+            plane_as_prim.load(None)
+
+            # Build the plane orientation from the plane normal
+            plane_x = th.tensor([0, 0, 1], dtype=th.float32, device=normal.device)
+            plane_y = th.cross(normal, plane_x)
+            plane_mat = th.stack([plane_x, plane_y, normal], dim=1)
+            plane_quat = T.mat2quat(plane_mat)
+            plane_as_prim.set_position_orientation(center, plane_quat)
+
+            walls.append(plane_as_prim)
+        return walls, 0.0
+
+    def remove_cloth_crumple_walls(self, scene, walls):
+        from omnigibson.utils.usd_utils import delete_or_deactivate_prim
+
+        for wall in walls:
+            delete_or_deactivate_prim(wall.prim_path)
+
     def raycast_closest(self, *args, **kwargs):
         return self._psqi.raycast_closest(*args, **kwargs)
 

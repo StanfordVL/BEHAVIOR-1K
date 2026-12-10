@@ -57,7 +57,9 @@ class RigidKinematicPrim(RigidPrim):
         """
         super().set_position_orientation(position=position, orientation=orientation, frame=frame)
 
-        og.sim.physics_backend.sync_kinematic_pose(self.prim_path)
+        if not og.sim.is_stopped():
+            og.sim.physics_backend.set_kinematic_world_pose(self.prim)
+
         RigidBodyViewAPI.invalidate_kinematic([self])
 
     # The following methods implement the same interface as RigidDynamicPrim, but as no-op

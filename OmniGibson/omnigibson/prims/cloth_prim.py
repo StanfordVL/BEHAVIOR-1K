@@ -15,7 +15,6 @@ import tempfile
 from typing import Literal
 import uuid
 
-from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.python_utils import multi_dim_linspace
 import torch as th
 from omnigibson.utils.ui_utils import create_module_logger
@@ -31,7 +30,6 @@ from omnigibson.utils.usd_utils import (
     ensure_usd_api,
     mesh_prim_to_trimesh_mesh,
     sample_mesh_keypoints,
-    delete_or_deactivate_prim,
 )
 
 # Create module logger
@@ -411,35 +409,13 @@ class ClothPrim(GeomPrim):
             )
             * box_half_extent
         )
-        plane_prims = []
         plane_motions = []
-        for i, pc in enumerate(plane_centers):
-            plane = lazy.isaacsim.core.api.objects.ground_plane.GroundPlane(
-                prim_path=f"/World/plane_{i}",
-                name=f"plane_{i}",
-                z_position=0,
-                size=box_half_extent[2].item(),
-                color=None,
-                visible=False,
-            )
-
-            plane_as_prim = XFormPrim(
-                relative_prim_path=f"/plane_{i}",
-                name=plane.name,
-            )
-            plane_as_prim.load(None)
-
-            # Build the plane orientation from the plane normal
+        for pc in plane_centers:
             horiz_dir = pc - th.tensor([0, 0, box_half_extent[2]], device=pc.device)
-            plane_z = -1 * horiz_dir / th.norm(horiz_dir)
-            plane_x = th.tensor([0, 0, 1], dtype=th.float32, device=plane_z.device)
-            plane_y = th.cross(plane_z, plane_x)
-            plane_mat = th.stack([plane_x, plane_y, plane_z], dim=1)
-            plane_quat = T.mat2quat(plane_mat)
-            plane_as_prim.set_position_orientation(pc, plane_quat)
-
-            plane_prims.append(plane_as_prim)
-            plane_motions.append(plane_z)
+            plane_motions.append(-1 * horiz_dir / th.norm(horiz_dir))
+        plane_prims, wall_offset = og.sim.physics_backend.create_cloth_crumple_walls(
+            self.scene, plane_centers, plane_motions, box_half_extent
+        )
 
         # Calculate end positions for all walls
         end_positions = []
@@ -470,7 +446,7 @@ class ClothPrim(GeomPrim):
             wall_dist_2 = th.linalg.norm(
                 plane_prims[1].get_position_orientation()[0] - plane_prims[3].get_position_orientation()[0]
             )
-            min_wall_dist = min(wall_dist_1, wall_dist_2)
+            min_wall_dist = min(wall_dist_1, wall_dist_2) - 2 * wall_offset
 
             # Stop if cloth height exceeds wall distance
             if max_height > min_wall_dist:
@@ -484,8 +460,7 @@ class ClothPrim(GeomPrim):
         self.save_configuration("crumpled", self.points)
 
         # Remove the planes
-        for plane_prim in plane_prims:
-            delete_or_deactivate_prim(plane_prim.prim_path)
+        og.sim.physics_backend.remove_cloth_crumple_walls(self.scene, plane_prims)
 
     def get_available_configurations(self):
         """
@@ -532,6 +507,18 @@ class ClothPrim(GeomPrim):
         if self.prim.HasAttribute("velocities"):
             self.set_attribute(attr="velocities", val=lazy.pxr.Vt.Vec3fArray(th.zeros((len(points), 3)).tolist()))
 
+        og.sim.physics_backend.sync_cloth_particles_from_usd(self.prim_path)
+
+    def set_position_orientation(
+        self, position=None, orientation=None, frame: Literal["world", "parent", "scene"] = "world"
+    ):
+        og.sim.physics_backend.set_cloth_pose(
+            self.prim_path,
+            lambda: super(ClothPrim, self).set_position_orientation(
+                position=position, orientation=orientation, frame=frame
+            ),
+        )
+
     # For cloth, points should NOT be @cached_property because their local poses change over time
     @property
     def points(self):
@@ -543,7 +530,7 @@ class ClothPrim(GeomPrim):
         mesh = self.prim
         mesh_type = mesh.GetPrimTypeInfo().GetTypeName()
         assert mesh_type == "Mesh", f"Expected a mesh prim, got {mesh_type} instead!"
-        return vtarray_to_torch(mesh.GetAttribute("points").Get(), dtype=th.float32)
+        return og.sim.physics_backend.get_cloth_local_points(self.prim_path)
 
     @property
     def visual_aabb(self):

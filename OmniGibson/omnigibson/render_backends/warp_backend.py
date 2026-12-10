@@ -140,7 +140,7 @@ class WarpRenderBackend(NullRenderBackend):
         if self.sim is None:
             return
         physics = self.sim.physics_backend
-        if not physics._mpm_in_place and self._renderer.w_mesh is None:
+        if not physics._mpm_in_place and physics._fluid_solver is None and self._renderer.w_mesh is None:
             return
         revision = physics._fluid_surface_revision
         spans = ()
