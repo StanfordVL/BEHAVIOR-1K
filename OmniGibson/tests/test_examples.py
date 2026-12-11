@@ -31,7 +31,6 @@ EXAMPLES = [
     "robots.import_custom_robot",
     "robots.robot_control_example",
     "scenes.scene_selector",
-    "scenes.scene_tour_demo",
     "scenes.traversability_map_example",
     "simulator.sim_save_load_example",
     # --- END AUTO-GENERATED EXAMPLES ---

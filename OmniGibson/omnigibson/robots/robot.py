@@ -794,8 +794,8 @@ class Robot(USDObject, GymObservable):
 
         return gym.spaces.Box(
             shape=(self.action_dim,),
-            low=th.cat(low).numpy(),
-            high=th.cat(high).numpy(),
+            low=th.cat(low).cpu().numpy(),
+            high=th.cat(high).cpu().numpy(),
             dtype=NumpyTypes.FLOAT32,
         )
 

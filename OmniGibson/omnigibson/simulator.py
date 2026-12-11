@@ -32,7 +32,6 @@ from omnigibson.utils.python_utils import Serializable
 from omnigibson.utils.python_utils import clear as clear_python_utils
 from omnigibson.utils.python_utils import create_object_from_init_info, recursively_convert_to_torch
 from omnigibson.utils.ui_utils import (
-    CameraMover,
     create_module_logger,
     disclaimer,
     logo_small,
@@ -179,7 +178,6 @@ def _launch_simulator(*args, **kwargs):
             self._sim_step_dt = sim_step_dt
             self._n_steps_per_loop = int(sim_step_dt // rendering_dt)
             self._viewer_camera = None
-            self._camera_mover = None
             self._render_on_step = True
             self.currently_stepping = (
                 False  # Whether we are currently in a physics step lifecycle, including pre-and-post-step callbacks.
@@ -288,7 +286,7 @@ def _launch_simulator(*args, **kwargs):
 
             # Set the viewer camera, on any render backend that can render cameras
             if gm.RENDER_VIEWER_CAMERA and self._render_backend.supports_camera_capture:
-                self._set_viewer_camera(viewer_width=viewer_width, viewer_height=viewer_height)
+                self._render_backend.setup_viewer_camera(viewer_width, viewer_height)
 
             # Enable the USD edit guard - from now on, any USD edits outside editing_usd() will crash
             self._enable_usd_guard()
@@ -332,10 +330,6 @@ def _launch_simulator(*args, **kwargs):
                 position=th.tensor(m.DEFAULT_VIEWER_CAMERA_POS),
                 orientation=th.tensor(m.DEFAULT_VIEWER_CAMERA_QUAT),
             )
-
-            # Also need to potentially update our camera mover if it already exists
-            if self._camera_mover is not None:
-                self._camera_mover.set_cam(cam=self._viewer_camera)
 
         def _set_physics_engine_settings(self):
             """
@@ -581,17 +575,6 @@ def _launch_simulator(*args, **kwargs):
                 mode (LightingMode): Lighting mode to set
             """
             lazy.omni.kit.commands.execute("SetLightingMenuModeCommand", lighting_mode=mode)
-
-        def enable_viewer_camera_teleoperation(self):
-            """
-            Enables keyboard control of the active viewer camera for this simulation
-            """
-            assert gm.RENDER_VIEWER_CAMERA, "Viewer camera must be enabled to enable teleoperation!"
-            # CameraMover reads the keyboard through Kit's input system
-            assert self._render_backend.supports_viewport, "Viewer camera teleoperation requires a Kit viewport!"
-            self._camera_mover = CameraMover(cam=self._viewer_camera)
-            self._camera_mover.print_info()
-            return self._camera_mover
 
         def import_scene(self, scenes):
             """
@@ -1661,14 +1644,6 @@ def _launch_simulator(*args, **kwargs):
             return self._viewer_camera
 
         @property
-        def camera_mover(self):
-            """
-            Returns:
-                None or CameraMover: If enabled, the teleoperation interface for controlling the active viewer camera
-            """
-            return self._camera_mover
-
-        @property
         def world_prim(self):
             """
             Returns:
@@ -1805,6 +1780,7 @@ def _launch_simulator(*args, **kwargs):
             TiledVisionSensor.clear()
 
             # Clear all scenes
+            self._render_backend.close()
             for scene in self.scenes:
                 scene.clear()
 
@@ -1817,9 +1793,6 @@ def _launch_simulator(*args, **kwargs):
 
             if self._viewer_camera is not None:
                 self._viewer_camera.remove()
-
-            if self._camera_mover is not None:
-                self._camera_mover.clear()
 
             # Clear the vision sensor cache
             VisionSensor.clear()
