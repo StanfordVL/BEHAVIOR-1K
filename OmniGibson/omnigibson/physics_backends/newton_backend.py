@@ -1476,6 +1476,11 @@ class NewtonBackend(PhysicsBackend):
 
     def stop(self):
         self._sim_context.stop()
+        # PhysX brings everything to rest on stop (the next play() also reads the poses back from the stage)
+        if self._state_0 is not None:
+            for qd in (self._state_0.body_qd, self._state_0.joint_qd, self._state_0.particle_qd):
+                if qd is not None:
+                    qd.zero_()
         # Stopped, cloth lives in its USD points as on PhysX, and the next play() rebuilds from them
         cloth_positions = {path: self.get_cloth_particle_positions(path) for path in self._path_cloth_particle_map}
         self._path_cloth_particle_map = {}
