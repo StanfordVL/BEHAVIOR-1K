@@ -3422,7 +3422,7 @@ class NewtonBackend(PhysicsBackend):
                 positions, velocities = th.cat([held_pos[keep], positions]), th.cat([held_vel[keep], velocities])
             self._held_cloth_particles = (idx, positions, velocities)
             # Through every physics step of the next og.sim.step(): freed for the rest, they sag and get yanked back
-            self._held_cloth_steps_left = self.sim.n_physics_timesteps_per_render
+            self._held_cloth_steps_left = round(self.sim.get_sim_step_dt() / self.get_physics_dt())
             self._hold_cloth_particles()
             return
         prim = self.sim.stage.GetPrimAtPath(prim_path)
