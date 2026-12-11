@@ -21,7 +21,7 @@ from omnigibson.utils.ui_utils import create_module_logger
 
 log = create_module_logger(module_name=__name__)
 
-_EXPECTED_SHA256 = "933a5b272e1edbb2d76497612982276eaa03840bab5c6ffc7d1a26f33344e9ee"  # Newton 1.9.0rc1
+_EXPECTED_SHA256 = "933a5b272e1edbb2d76497612982276eaa03840bab5c6ffc7d1a26f33344e9ee"  # Newton 1.9.0
 _state = {"done": False}
 
 

@@ -24,7 +24,7 @@ log = create_module_logger(module_name=__name__)
 # module copies (the kernel body is identical in all of them)
 _KNOWN_SOURCE_SHA256 = {
     "1.7.0": "c8d7119b5c7c85ee94a1f55907f1641dc8db2d9ae8bcd571eee0a0a7bc7cb261",
-    "1.9.0rc1": "65c428b2cb65aa0ca7b292e256918d11a7f0f6ee53eb21dc1132736782476a9e",
+    "1.9.0": "65c428b2cb65aa0ca7b292e256918d11a7f0f6ee53eb21dc1132736782476a9e",
 }
 
 
