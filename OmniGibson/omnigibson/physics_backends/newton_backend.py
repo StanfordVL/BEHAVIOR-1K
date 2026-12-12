@@ -122,6 +122,24 @@ def _assign(wp_array, idx, value):
 
 _GATHER_BODY_STATES_KERNEL = None
 _CLAMP_PROXY_FORCES_KERNEL = None
+_DAMP_PARTICLE_VELOCITIES_KERNEL = None
+
+
+def _damp_particle_velocities_kernel():
+    """Warp kernel scaling the velocity of each particle in @ids by @factor, built lazily."""
+    global _DAMP_PARTICLE_VELOCITIES_KERNEL
+    if _DAMP_PARTICLE_VELOCITIES_KERNEL is not None:
+        return _DAMP_PARTICLE_VELOCITIES_KERNEL
+
+    import warp as wp
+
+    @wp.kernel
+    def damp_particle_velocities(ids: wp.array(dtype=wp.int32), factor: float, qd: wp.array(dtype=wp.vec3)):
+        i = ids[wp.tid()]
+        qd[i] = qd[i] * factor
+
+    _DAMP_PARTICLE_VELOCITIES_KERNEL = damp_particle_velocities
+    return _DAMP_PARTICLE_VELOCITIES_KERNEL
 
 
 def _clamp_proxy_forces_kernel():
@@ -1276,6 +1294,8 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_graph_disabled = False
         # The fluid's collider for the cloth
         self._fluid_cloth_collider = None
+        # Cloth particle indices, for the air drag
+        self._cloth_particle_ids = None
         # The fluid's push on each body over the last step
         self._fluid_body_wrench = None
         self._pre_step_cb = None
@@ -1652,6 +1672,7 @@ class NewtonBackend(PhysicsBackend):
                         self._collision_pipeline.collide(self._state_0, self._contacts)
                         self._solver.step(self._state_0, self._state_1, self._control, self._contacts, substep_dt)
                         self._clamp_cloth_proxy_forces()
+                    self._damp_cloth_velocities(substep_dt)
                     self._state_0, self._state_1 = self._state_1, self._state_0
                 self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
@@ -2588,6 +2609,7 @@ class NewtonBackend(PhysicsBackend):
         self._fluid_solver = None
         self._fluid_coupled = None
         self._fluid_cloth_collider = None
+        self._cloth_particle_ids = None
         self._fluid_body_wrench = None
         has_cloth = bool(path_cloth_particle_map)
         has_fluid = any(end > start for start, end in path_fluid_particle_map.values())
@@ -2789,6 +2811,8 @@ class NewtonBackend(PhysicsBackend):
     _PARTICLE_SUBSTEPS = 10
     # Most acceleration (m/s^2) the cloth's push may give a rigid body
     _CLOTH_PROXY_MAX_ACCEL = 100.0
+    # Air drag (1/s) on cloth velocities: VBD has none, so cloth hanging off a table swung without end
+    _CLOTH_AIR_DAMPING = 1.0
 
     # Fluid (SolverImplicitMPM) defaults.
     # Typical fluid particle radius (0.99 * the 0.012 contact offset every fluid uses), for surface reconstruction
@@ -3135,6 +3159,21 @@ class NewtonBackend(PhysicsBackend):
                 outputs=[proxy.coupling_forces],
                 device=self._model.device,
             )
+
+    def _damp_cloth_velocities(self, dt):
+        """Scales the cloth particles' velocities in the step's output state by exp(-_CLOTH_AIR_DAMPING * @dt)."""
+        import warp as wp
+
+        if self._cloth_particle_ids is None:
+            ids = [i for start, end in self._path_cloth_particle_map.values() for i in range(start, end)]
+            self._cloth_particle_ids = wp.array(ids, dtype=wp.int32, device=self._model.device)
+        wp.launch(
+            _damp_particle_velocities_kernel(),
+            dim=self._cloth_particle_ids.shape[0],
+            inputs=[self._cloth_particle_ids, math.exp(-self._CLOTH_AIR_DAMPING * dt)],
+            outputs=[self._state_1.particle_qd],
+            device=self._model.device,
+        )
 
     def _make_particle_collision_pipeline(self, particles=None):
         """CollisionPipeline for the cloth path, with its particle-shape contacts limited to @particles if given."""
