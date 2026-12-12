@@ -1,7 +1,9 @@
 import math
 from collections import deque
 
+import numpy as np
 import torch as th
+from packaging.version import Version
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
@@ -183,12 +185,11 @@ def _gather_body_states_kernel():
 
 def _skip_shapeless_body_excludes(newton):
     """
-    Before newton 1.9, SolverMuJoCo excludes every body without a colliding shape from contact with every other body:
-    ~300k no-op excludes in a house scene, over an hour to build. Drop them as 1.9 does; remove with the 1.9 upgrade.
-    """
-    import numpy as np
-    from packaging.version import Version
+    Speeds up building SolverMuJoCo on newton < 1.9.
 
+    Older newton adds useless contact excludes for bodies with no colliding shapes, ~300k in a house scene, which take
+    over an hour to build. Newton 1.9 skips them, so remove this once we upgrade.
+    """
     solver_cls = newton.solvers.SolverMuJoCo
     find = solver_cls._find_body_collision_filter_pairs
     if Version(newton.__version__) >= Version("1.9.0rc1") or getattr(find, "_og_patched", False):
