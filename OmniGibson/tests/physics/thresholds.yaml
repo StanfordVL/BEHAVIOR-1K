@@ -1,0 +1,981 @@
+# Generated from physics_suite/thresholds.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 328025022d944bc8
+# Pass/fail thresholds for the physics suite. Levels: H hard invariant, G gated, I informational (no op).
+# Every change: bump `version` and add a line to `changelog` with the reason.
+version: "1.0"
+changelog:
+  - "0.1 (2026-12-01): initial draft from TEST_PLAN.md v0.1"
+  - "0.2 (2026-12-01): add f0_slab_penetration (thin-collider leak isolation); f1 rules unchanged"
+  - "0.3 (2026-12-01): f0 G1 counts only penetrations through the slab face (>1 voxel from every edge); water smeared around the edge while running off is I8"
+  - "0.4 (2026-12-02): add s1_filled_calibration (Filled vs geometric fill, G: 100% correct outside 20% +-3%) and s3_flicker (G: 0 predicate flips at rest after 1 s)"
+  - "0.5 (2026-12-02): add r1_rest (resting objects: drift / speed / rotation / fall-off) and r2_stack (stacks: collapse, top drift) from TEST_PLAN.md R1/R2"
+  - "fix round 2 B-fluid (2026-12-02; version bump left to the lead, three owners edit in parallel): f0 G1 only on the gating config (when) + H3 slab moved + I11; f1 G3/G3p stockpot only, if_not_measured info, I8, G1 why names both controls; f4 onset = 3 particles, G4 rest leak <= 5% (was validity), I5; f4b G4 rest leak <= 5% (was validity), G1 not-measured fails; f5 G1 on carried water (interior + base), G2 max-min, G1p xfail reason corrected, I5-I7; f6 gated at tilt_s 4 (PhysX 0.907/0.923/0.965 at 2/3/4 s), I5/I6 spill split; f7 G2 catch >= 0.8 (I3 removed); f3 G4 labelled reference + margin"
+  - "1.0 (2026-12-03): review round 2 + fix round 2 + final round: NOT_MEASURED (if_not_measured), plan expectations (expect/fail_rules), apparatus rules A:*, scoring phase, leak rules = 0 particles (counts; old budgets kept as I rules), particle velocity invariant + new case p1_particle_add_remove, R4 height grid, R8 gated on OmniGibson default, I2 G0/G2, S1 cavity truth, X3 trio, D1 G6, D2 G2b, C5 G5, C6 G4; strict xfails carry measured numbers (see TEST_PLAN section 11)."
+  - "b2 (2026-12-03; version bump left to the lead): G1 stays 1.0 = the PhysX reference rate (12/12 reached, b2_robot_grasp_1202_1757 + 1202 smoke), now stated as the reference rate, sticky only; new physical-grasp config (grasping_mode physical): G1ph (gated 2026-12-03 night: value 0.75 = PhysX 6/8 after the physical-check fix, see its note), I16 grip force, G2ph / G3ph slip <= 10 mm, I14 grasping mode, I15 lift slip; G2 / G3 sticky only (when)"
+  - "f0 (2026-12-05): the G1 gate follows Newton's default MPM grid, 2.5 cm since #2403 (was 5 cm); the case default voxel is 0.025, so the run checks the solver really uses the default. Same rule, same value (leak = 0)."
+  - "s1 (2026-12-05): the strict xfail on G5N (Newton water leaving the bowl cavity through its base) is removed: on main with #2403 (5 mm+ MPM collider thickness) 0 particles left the cavity in 6 of 6 runs (ws_full_1205_0147, bowl 15% x4 incl. one alone in its process, 30% x2; was 13 and 28). Same rule, same value (leak = 0)."
+  - "s3 / r8 controls (2026-12-03; version bump left to the lead): s3 I5-I8 jitter diagnostics (NextTo vs measured gap, per-state cache vs tensor value, bowl reported asleep), no gate changed; r8 G3L (1% pull, 50 N, lens collisions off: the joint does not break), target of the new weak_break control and passed by its unweakened twin"
+
+cases:
+  f1_static_container:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, backend: newton, metric: metrics.leak_count_max, op: "==", value: 0,
+         why: "no water particle leaves a still, pre-filled container (decision 2026-12-03: leak rules are 0 particles): count of particles out of the container by any path (bottom / walls / over the rim, or never inside), max over every scored step; inside = OmniGibson's interior test widened horizontally by the particle radius (measurement tolerance, not a leak allowance; water in / under the base is a bottom leak). Negative controls: leak_inject (water outside the wall: 'missed' path) and sink_inject (inside water moved under the base: exit / 'bottom' path)"}
+      - {id: G1p, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: stockpot, fill: 0.3},
+         why: "same as G1 on PhysX (the reference), stockpot 30% (separate ids per configuration so the one PhysX configuration that cannot reach 0, stockpot full, is a strict xfail without making the others XPASS)"}
+      - {id: G1p6, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: stockpot, fill: 0.6},
+         why: "same as G1 on PhysX, stockpot 60% (strict xfail, see xfail)"}
+      - {id: G1pb, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: bowl},
+         why: "same as G1 on PhysX, bowl (every fill)"}
+      - {id: G1pf, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {container: stockpot, fill: full},
+         why: "same as G1 on PhysX, stockpot full (strict xfail, see xfail)"}
+      - {id: I9, level: I, metric: metrics.leak_fraction, why: "the old G1 budget (<= 0.5%): worst lost fraction over the last window_s (info only since 2026-12-03)"}
+      - {id: I10, level: I, metric: metrics.leak_first_t_s, why: "time of the first leaked particle"}
+      - {id: G2, level: G, metric: predicates.filled_matches_truth_fraction, op: ">=", value: 1.0,
+         why: "Filled (read every step) keeps the value of the placed fill (n (2r)^3 / V > 0.2, strict like filled.py) for the whole run: the container sits still, so Filled must not change"}
+      - {id: G3, level: G, backend: newton, metric: metrics.height_over_flat_reference, op: "<=", value: 1.3, when: {container: stockpot}, if_not_measured: info,
+         why: "the water surface sits at most 1.3x as high above the interior floor as a flat surface of the same volume would (incompressible liquid), worst over the last 10 s. Stockpot only: the bowl holds 17 particles, whose q98 + r on a partial top layer of a curved bowl overestimates the surface (PhysX bowl 1.19-1.21 vs stockpot 0.83-0.91; review M4), so the bowl ratio is I8. Not measured (< 10 particles left inside): info, G1 fails such runs"}
+      - {id: G3p, level: G, backend: physx, metric: metrics.height_over_flat_reference, op: "<=", value: 1.3, when: {container: stockpot}, if_not_measured: info,
+         why: "same as G3, PhysX reference (not xfailed)"}
+      - {id: I8, level: I, metric: metrics.height_over_flat_reference, why: "G3's ratio on every container (bowl: small-N, geometry biased; not gated)"}
+      - {id: G4, level: G, metric: predicates.filled_flips, op: "==", value: 0, why: "Filled does not flicker at rest (read every step)"}
+      - {id: G5, level: G, metric: metrics.above_rim_fraction, op: "<=", value: 0.0, why: "still water does not rise above the rim (worst over the last 10 s)"}
+      - {id: I1, level: I, metric: metrics.water_level.floor_gap_voxels, why: "how far the lowest water sits above the interior bottom"}
+      - {id: I2, level: I, metric: metrics.level_drift_voxels, why: "level change between t=5s and the end"}
+      - {id: I3, level: I, metric: metrics.mean_speed_end_m_s, why: "residual motion"}
+      - {id: I4, level: I, metric: perf.ms_per_step_mean}
+      - {id: I5, level: I, metric: metrics.below_floor_shallow_fraction_end, why: "part of the bottom leak that sits within one particle radius below the interior floor (shallow penetration of the floor)"}
+      - {id: I6, level: I, metric: metrics.container_displacement_m, why: "how far the container slid (the tracker follows it)"}
+      - {id: I7, level: I, metric: metrics.above_interior_top_fraction_end, why: "water above the interior's top within the footprint (heaped), not lost"}
+    xfail:
+      G3: "Newton MPM: water column 1.8-3.6x the flat height in the F3 prototype (TEST_PLAN.md section 7)"
+      G1p6: "[PhysX] stockpot 60% (geometric clearance spawn): 1 particle leaves, the same one in all 3 repeats of the baseline (f1_static_container_1203_1531 main_physx fill0.6 r0-r2: idx 813, spawned at the surface 1.9 cm from the collision mesh, thrown over the rim at t = 0.23 s, ends ~2.3 m away on the floor; leak_count_max 1 = 0.059%). Same start-up throw as G1pf (stockpot full); f1_spec_1202_1956 (old lattice) lost 0.23% here. Kept at 0 (decision 2026-12-03), not loosened"
+      G1pf: "[PhysX] stockpot filled 'full' (2077 particles, geometric clearance 1.2 cm from the USD collision meshes): 4 particles leave within 0.37 s, all spawned 1.3-2.3 cm from the wall mesh, 7-12 cm below the surface, near the wall (r 0.107-0.117 of inner R 0.136): 1 through the wall, 3 thrown 19-44 cm up and over the rim; two of them end at IDENTICAL positions (coincident PBD particles; f1_spec_1202_1956: 2 walls + 3 over the rim, same pattern; smoke 2026-12-03 fp/sm/f1full_physx: 4). Not a lattice-in-the-wall spawn (all clear of the mesh by more than the contact radius); suspected: PhysX's convex collision approximation of the wall pieces reaches further in than the USD mesh. Kept at 0 (decision 2026-12-03: never loosen)"
+
+  f0_slab_penetration:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: H3, level: H, metric: invariants.slab_displacement_m, op: "<=", value: 0.001, why: "the fixed slab does not move (was a validity check computed after scoring; 4.6b)"}
+      - {id: G1, level: G, metric: metrics.lost_into_or_through_slab_fraction, op: "==", value: 0,
+         when: {t: 0.01, slab_bottom_z: 0.3, voxel: 0.025, slab_size: 2.0, h: 0.03},
+         why: "gating configuration only (TEST_PLAN F0 / section 11: 10 mm slab, bottom 0.30 m, voxel 2.5 cm = Newton's default since #2403 (was 5 cm); sweep points are I via I11). A fixed solid slab is impermeable: water that went through its face (more than one voxel from every edge) plus water whose centre is inside the solid, worst over the last 2 s, must be 0 (decision 2026-12-03: leak = 0 particles; was <= 0.5%, the old F1 budget; PhysX reference 0.0 in f0_slab_penetration_1203_0213, Newton 1.0); container bases are such slabs, a few mm to cm thick"}
+      - {id: I7, level: I, metric: metrics.penetrated_fraction, why: "all water below the slab inside its footprint, including water smeared around the edge while running off"}
+      - {id: I8, level: I, metric: metrics.penetrated_near_edge_fraction, why: "penetrations within one voxel of a slab edge (edge artefact of water running off, not a leak through the face)"}
+      - {id: I1, level: I, metric: metrics.first_penetration_s, why: "when the first particle went through (null = never)"}
+      - {id: I2, level: I, metric: metrics.off_edge_fraction, why: "water that ran over the slab edge (not a failure; large values mean the slab is too small)"}
+      - {id: I3, level: I, metric: metrics.height_over_flat_reference, why: "resting layer height vs a flat layer of the same volume over the area it covers"}
+      - {id: I4, level: I, metric: metrics.in_slab_fraction_window_max, why: "water whose centre is inside the slab volume (part of G1)"}
+      - {id: I5, level: I, metric: metrics.mean_speed_end_m_s, why: "residual motion"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+      - {id: I9, level: I, metric: metrics.penetrated_through_face_fraction, why: "went through the face only (part of G1)"}
+      - {id: I10, level: I, metric: metrics.retained_layer_volume_ratio, why: "volume of the water still on / in the slab over the volume placed (columns; ~1 intact)"}
+      - {id: I11, level: I, metric: metrics.lost_into_or_through_slab_fraction, why: "G1's quantity on every configuration (sweep points: characterisation, not gated)"}
+
+  s1_filled_calibration:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: predicates.accuracy_outside_band, op: ">=", value: 1.0, when: {container: stockpot},
+         why: "Filled == (true fill >= 20%) at every checkpoint (2 steps, 1 s, 5 s) whose true fill is outside 20% +-3% (TEST_PLAN S1). True fill is independent of Filled's geometry: particles in the container CAVITY x (2r)^3 / cavity volume, the cavity measured from the collision meshes with rays (lowest wall top, per-column floor, lateral enclosure; not the fillable meta link), recomputed at each checkpoint; water in the walls / base is not in the cavity (G5)"}
+      - {id: G1B, level: G, metric: predicates.accuracy_outside_band, op: ">=", value: 1.0, backend: physx, when: {container: bowl},
+         why: "same as G1, bowl on PhysX (reference)"}
+      - {id: G1N, level: G, metric: predicates.accuracy_outside_band, op: ">=", value: 1.0, backend: newton, when: {container: bowl},
+         why: "same as G1, bowl on Newton. Water that sinks into the base is not in the cavity, so the truth drops with it: this judges the predicate, the leak is G5N (fix round 2: the old xfail on G1N blamed Filled for the leak)"}
+      - {id: G2, level: G, metric: predicates.n_checkpoints_outside_band, op: ">=", value: 1,
+         why: "the run must test something: at least one checkpoint outside the +-3% band"}
+      - {id: G3, level: G, metric: metrics.outside_now_in_hull_max, op: "==", value: 0,
+         why: "water placed outside the container body is never counted by Filled's interior test"}
+      - {id: G4, level: G, metric: metrics.container_displacement_m, op: "<=", value: 0.001,
+         why: "the fixed-base container stays put (moved after play = physics/engine failure, not a scene error)"}
+      - {id: G5, level: G, metric: metrics.water_left_cavity_count_max, op: "==", value: 0, when: {container: stockpot},
+         why: "physics, not the predicate: no water placed in the still container leaves its cavity (not sunk into the base / wall thickness, not through to the floor): COUNT of placed-inside particles not in the cavity, worst checkpoint (decision 2026-12-03: static containers leak 0 particles; was <= 0.5%)"}
+      - {id: I10, level: I, metric: metrics.water_left_cavity_fraction_max, why: "the old G5 budget (<= 0.5%) as a fraction, info since 2026-12-03"}
+      - {id: G5B, level: G, metric: metrics.water_left_cavity_count_max, op: "==", value: 0, backend: physx, when: {container: bowl},
+         why: "same as G5, bowl on PhysX (reference)"}
+      - {id: G5N, level: G, metric: metrics.water_left_cavity_count_max, op: "==", value: 0, backend: newton, when: {container: bowl},
+         why: "same as G5, bowl on Newton (separate id so a known Newton leak into the bowl base can be a strict xfail)"}
+      - {id: I1, level: I, metric: predicates.false_full, why: "checkpoints with Filled true while the true fill < 17%"}
+      - {id: I2, level: I, metric: predicates.false_empty, why: "checkpoints with Filled false while the true fill > 23%"}
+      - {id: I3, level: I, metric: predicates.accuracy_vs_hull_truth_outside_band, why: "Filled against its own interior count (n_hull (2r)^3 / link.volume >= 0.2): implementation consistency"}
+      - {id: I4, level: I, metric: predicates.filled_matches_own_count_fraction, why: "Filled == (own count > 0.2) at every checkpoint"}
+      - {id: I5, level: I, metric: metrics.lost_from_hull_fraction_end, why: "water that left the interior hull between 2 steps and the end"}
+      - {id: I6, level: I, metric: metrics.denominator_ratio_link_over_sampled, why: "Filled's denominator (meta-link mesh volume) over the sampled interior volume"}
+      - {id: I7, level: I, metric: metrics.cavity_over_fillable_volume, why: "cavity volume (collision meshes, the truth's denominator) over Filled's denominator (fillable meta-link volume): far from 1 = the fillable is authored too big / too small"}
+      - {id: I8, level: I, metric: metrics.placed_inside_not_in_fillable, why: "water placed in the collision-mesh cavity that Filled's fillable hull does not contain (fillable authored smaller / lower than the cavity: Filled cannot see that water)"}
+      - {id: I9, level: I, metric: metrics.water_in_walls_or_base_fraction_end, why: "water in the walls / base at the last checkpoint"}
+
+  s3_flicker:
+    rules:
+      - {id: G1, level: G, metric: predicates.reversals_total, op: "==", value: 0,
+         why: "no predicate flickers: no value change after 1 s that is undone within 1 s (A->B->A), predicates evaluated every step (TEST_PLAN S3)"}
+      - {id: G2, level: G, metric: predicates.flips_total, op: "==", value: 0, when: {expect_static: true},
+         why: "in a scene where nothing should change (objects at rest, nothing crosses a threshold) no tracked predicate changes value after 1 s: one flicker can end an episode by accident"}
+      - {id: G3, level: G, metric: metrics.rest_speed_max_m_s, op: "<", value: 0.005,
+         why: "the scene is static: every object has come to rest 1 s after being set down (net displacement over the last 0.25 s / 0.25 s < 5 mm/s, from poses). A body still rolling / sliding is a physics failure, not an invalid scene (4.6b)"}
+      - {id: G4, level: G, metric: metrics.n_objects_off_table_top_at_settle, op: "==", value: 0, when: {scene: objects_on_table},
+         why: "every object set on the table is still on its top at t = 1 s (bottom within 2 cm of the top, AABB centre over the table)"}
+      - {id: I1, level: I, metric: predicates.flips, why: "flips per predicate after 1 s"}
+      - {id: I2, level: I, metric: predicates.first_flip_t_s, why: "time of the first flip per predicate"}
+      - {id: I4, level: I, metric: metrics.bowl_plate_gap_minus_threshold_mm_at_settle, why: "how close the bowl sits to NextTo's distance threshold (negative = inside)"}
+      - {id: I5, level: I, metric: metrics.nextto_vs_geometry_mismatch_steps,
+         why: "jitter configs: evaluations after the first move where NextTo(bowl,plate) as get_value returns it disagrees with the bowl-plate AABB gap measured from the collision meshes (gap <= threshold; |gap - threshold| <= 0.1 mm not counted). > 0 = the predicate lags the bowl (0 on both backends, 2026-12-03)"}
+      - {id: I6, level: I, metric: metrics.nextto_cache_stale_steps,
+         why: "jitter configs: evaluations where get_value differs from the tensorized NextTo value it caches (NextTo._get_value): > 0 = OmniGibson's per-state cache is stale, not the AABB / adjacency pipeline"}
+      - {id: I7, level: I, metric: metrics.nextto_tensor_vs_geometry_mismatch_steps,
+         why: "jitter configs: the tensorized NextTo value vs the measured gap, as I5: > 0 = the tensor pipeline itself (pose read-back, AABB) lags"}
+      - {id: I8, level: I, metric: metrics.mover_asleep_steps, why: "jitter configs: evaluations at which the backend reports the teleported bowl asleep (EntityPrim.is_asleep, what the predicate cache consults; always 0 on Newton)"}
+
+  r1_rest:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any object pose"}
+      - {id: G1, level: G, metric: metrics.max_drift_mm, op: "<=", value: 1.0,
+         why: "a resting object stays within 1 mm of where it settled (t=2 s) for the whole run; OnTop/NextTo and grasp poses assume it does not creep"}
+      - {id: G2, level: G, metric: metrics.max_net_rate_mm_s, op: "<=", value: 1.0,
+         why: "no drift: over the last 10 s no object moves faster than 1 mm/s net, measured as displacement over 1 s windows (TEST_PLAN 4.6c: not a per-step finite difference, see I1; the 1 s window keeps in-place shaking out of this rule, G2j judges that)"}
+      - {id: G2j, level: G, metric: metrics.max_jitter_rms_um, op: "<=", value: 50.0, backend: physx,
+         why: "no in-place jitter: RMS position deviation about the mean of each 1 s block of the scored window <= 50 um. The PhysX reference measures ~5 um, Newton's shaking plate 110-141 um (visible), so 50 um separates them with margin on both sides"}
+      - {id: G2jN, level: G, metric: metrics.max_jitter_rms_um, op: "<=", value: 50.0, backend: newton, when: {control: none},
+         why: "same as G2j on Newton (separate id so the known Newton jitter is a strict xfail, like every other known Newton gap here; review2 m-6)"}
+      - {id: G3, level: G, metric: metrics.max_rotation_deg, op: "<=", value: 1.0, why: "no slow spinning / rocking (<=1 deg from the settled pose)"}
+      - {id: G4, level: G, metric: metrics.n_fell_off, op: "==", value: 0, why: "nothing falls off (z drop > 5 cm)"}
+      - {id: G5, level: G, metric: metrics.settle_speed_max_mm_s, op: "<=", value: 5.0,
+         why: "every object has come to rest 2 s after being set down 3 mm above the table (net speed over the 1 s before t=2 s; at 1 s the dropped apple is still rolling at 4.5-4.9 mm/s); a body still sliding / rolling / launched by a bad contact fails here, not as INVALID"}
+      - {id: G6, level: G, metric: metrics.settle_gap_max_abs_mm, op: "<=", value: 10.0,
+         why: "after settling every object's bottom is within 1 cm of the support top (did not fall off, sink in, or end up propped on something)"}
+      - {id: G7, level: G, metric: metrics.settle_tilt_upright_max_deg, op: "<=", value: 5.0,
+         why: "objects set down upright (cereal box, bottle, mug) are still upright after settling"}
+      - {id: I1, level: I, metric: metrics.max_step_speed_mm_s, why: "max per-step pose change / dt over the last 10 s: in-place jitter (oscillation), not net motion"}
+      - {id: I2, level: I, metric: metrics.max_jitter_rms_max_block_um, why: "worst single 1 s block of the G2j jitter RMS"}
+      - {id: I3, level: I, metric: metrics.max_creep_um_s, why: "least-squares drift rate over the scored 28 s (slow monotone creep; 3.6 um/s is 1 mm in a 5-minute task)"}
+      - {id: I4, level: I, metric: metrics.max_sink_since_settle_mm, why: "how much further any bottom sank below its settled height"}
+      - {id: I5, level: I, metric: metrics.max_reported_velocity_mm_s, why: "engine-reported linear velocity (not a motion measurement: PhysX reports tens of mm/s for bodies that do not move)"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+    xfail:
+      G2jN: "Newton: the resting plate (and other objects) shakes in place at 110-140 um RMS per 1 s block (r1_rest_1202_1008 newton r0-r2: 109.6 / 126.6 / 140.2 um; Kit video run 140.2), visible in the video; PhysX 0.6-4.9 um; no net drift (G1/G2 pass); no upstream issue filed (user: file no issues)"
+
+  r2_stack:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any item pose"}
+      - {id: G1, level: G, metric: metrics.collapsed, op: "==", value: false,
+         why: "no item moves > 2 cm horizontally from where it was placed or tilts > 10 deg, at any time"}
+      - {id: G2, level: G, metric: metrics.max_item_drift_mm, op: "<=", value: 5.0, when: {kind: boxes, n: 5},
+         why: "no item (not only the top one) moves more than 5 mm from its settled pose (t=1 s); 5-box column (PhysX reference 1.69 mm, r2_stack_1202_0355)"}
+      - {id: G2b, level: G, metric: metrics.max_item_drift_mm, op: "<=", value: 5.0, when: {kind: bowls},
+         why: "same as G2 for the nested bowls (PhysX reference 0.0003 mm)"}
+      - {id: I8, level: I, metric: metrics.max_item_drift_mm, op: "<=", value: 5.0, when: {n: 8},
+         why: "8-box column drift, info only (review2 B-2): the PhysX reference itself drifts 5.624 mm (identical in 3 repeats, r2_stack_1202_0355; sleeping is off per TEST_PLAN 4.8, top box creeps ~1 mm/s at first), so it cannot calibrate the 5 mm bound for 8 boxes, and the bound is not loosened (TEST_PLAN 5: thresholds only tighten). G1 (collapse) and G3 (settled) still gate n=8"}
+      - {id: G3, level: G, metric: metrics.settle_speed_max_mm_s, op: "<=", value: 5.0,
+         why: "the stack has come to rest 1 s after being built (net speed over 0.25 s)"}
+      - {id: I1, level: I, metric: metrics.top_drift_mm}
+      - {id: I2, level: I, metric: metrics.max_rotation_deg, why: "largest rotation of any item from its settled pose"}
+      - {id: I3, level: I, metric: metrics.max_tilt_deg}
+      - {id: I4, level: I, metric: metrics.max_horizontal_mm}
+      - {id: I5, level: I, metric: metrics.end_net_speed_max_mm_s, why: "residual motion at the end (pose change over the last 0.25 s)"}
+      - {id: I7, level: I, metric: metrics.end_net_rate_mm_s, op: "<=", value: 0.1,
+         why: "slow creep of the stack: largest item displacement over the last 5 s / 5 s; a real stack is still, 0.1 mm/s is a target only (I, not G: the PhysX reference creeps too with sleeping off, so there is no clean reference yet)"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+
+  g1_static_container:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "grains neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1p, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0,
+         why: "same as G1 on PhysX (separate id: strict xfail)"}
+      - {id: G1, level: G, backend: newton, metric: metrics.leak_count_max, op: "==", value: 0,
+         why: "no grain leaves a still, pre-filled container (decision 2026-12-03: static containers leak 0 particles, as F1 water): grains out of the container by any path (ExitTracker, band = particle radius = measurement tolerance), COUNT, max over every step (was <= 0.5%)"}
+      - {id: I5, level: I, metric: metrics.leak_fraction, why: "the old G1 budget (<= 0.5%), info since 2026-12-03"}
+      - {id: G2, level: G, metric: predicates.filled_matches_truth_fraction, op: ">=", value: 1.0,
+         why: "Filled equals the true fill state NOW (grains still inside x (2r)^3 / V > 0.2, strict like filled.py) at every sampled time; samples within +-3 percentage points of 0.2 are not judged (TEST_PLAN G2: as F1). A leak is G1's subject, not G2's"}
+      - {id: G3, level: G, metric: metrics.above_rim_fraction, op: "<=", value: 0.0,
+         why: "still grains do not rise above the rim (F1 G5)"}
+      - {id: I1, level: I, metric: metrics.height_over_flat_reference, why: "grain column height / flat layer of the same volume; I, not F1's G3: grains need not level out like a liquid"}
+      - {id: I3, level: I, metric: metrics.mean_speed_end_m_s, why: "residual motion"}
+      - {id: I4, level: I, metric: perf.ms_per_step_mean}
+    xfail:
+      G1p: "[PhysX] rice in the still stockpot (30%, 1122 grains): up to 6 grains out over the rim during 5 s (max over the run), 1 still out at the end (smoke 2026-12-03 fp/sm/g2_physx; f-batch before: 0.09% = 1 grain). OmniGibson hard-codes GranularSystem.self_collision = False on PhysX (micro_particle_system.py:1371-1376), so grains pass through each other and spread; the reference itself is degenerate. Kept at 0 (decision 2026-12-03: never loosen)"
+
+  g1_repose:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "grains neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: metrics.angle_outside_range_deg, op: "<=", value: 2.0,
+         why: "pile flank angle within 2 deg of the Mohr-Coulomb range [29.5, 47.7] deg that matches Newton's Drucker-Prager yield sqrt(J2) <= mu p with mu = 0.68 (triaxial compression .. plane strain); atan(mu) = 34.2 deg of TEST_PLAN is inside it; 2 deg = q95 surface bias + coarse (5 cm voxel) flank. Angle = Theil-Sen fit over the surface bins between 20% and 80% of the pile height (apex plateau and toe excluded); its spread over other height bands is I7. The upper bound (47.7) is practically unfailable for a pile; only the lower side is exercised (frictionless control)"}
+      - {id: G2, level: G, metric: metrics.rest_speed_p95_m_s, op: "<=", value: 0.002,
+         why: "the pile is at rest when measured (p95 net displacement over the last 0.5 s, <= 2 mm/s): grains stop"}
+      - {id: G3, level: G, metric: metrics.off_plate_fraction, op: "<=", value: 0.01, why: "grains stay on the plate (<=1% run off)"}
+      - {id: G4, level: G, metric: metrics.toe_inside_plate, op: "==", value: true, why: "the pile does not spread to the plate edge"}
+      - {id: G5, level: G, backend: newton, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5, if_not_measured: info,
+         why: "adding / removing particles does not change the velocity of the other particles (TEST_PLAN P1, p1_particle_add_remove): at every batch pour event, untouched particles in free flight and out of reach of the event particles (Newton: 2 MPM cells) keep falling freely, |median dv_z + g dt| <= 0.5 g dt (velocities from positions). Not measured = info: only grains already falling >= 0.5 m/s are used (grains creeping on the pile at ~0.06 m/s gave a false error of 1.1 in a smoke without that filter); a batch lands (3 cm drop, ~2.3 steps) long before the next one (0.25 s), so usually nothing is in free flight at a pour; P1 is the gate. No PhysX rule: the PhysX G1 run is info (no granular physics on PhysX)"}
+      - {id: I1, level: I, metric: metrics.angle_fit_deg, why: "fitted flank angle"}
+      - {id: I2, level: I, metric: metrics.angle_hr_deg, why: "atan(pile height / toe radius), a cruder second estimate"}
+      - {id: I3, level: I, metric: metrics.sector_angle_spread_deg, why: "max - min flank angle over 8 azimuth sectors (grid-axis asymmetry)"}
+      - {id: I4, level: I, metric: metrics.angle_minus_atan_mu_deg, why: "difference to TEST_PLAN's atan(mu) (informational)"}
+      - {id: I5, level: I, metric: metrics.flank_width_voxels, why: "how many MPM voxels the fitted flank spans"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+      - {id: I7, level: I, metric: metrics.angle_band_spread_deg, why: "window sensitivity: max - min fitted angle over the height bands 0.1-0.9, 0.2-0.8, 0.3-0.7, 0.2-0.6, 0.4-0.9 of the pile height"}
+      - {id: I8, level: I, metric: metrics.angle_radial_window_lsq_deg, why: "the old fit (least squares over R_toe x [0.25, 0.8]; includes the apex plateau, reads ~4 deg low)"}
+
+  m1_diced:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "macro particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: metrics.masses_positive, op: "==", value: true,
+         why: "every particle's mass is positive both as authored (density x signed mesh volume x scale^3) and in the simulating engine, at start and end (#2065 reported negative masses)"}
+      - {id: G2, level: G, metric: metrics.n_mass_clamped, op: "==", value: 0,
+         why: "no particle mass was clamped to NewtonBackend's MIN_MASS 1e-4 kg (which is what a non-positive authored mass becomes)"}
+      - {id: G3, level: G, metric: metrics.inertia_positive, op: "==", value: true, why: "every particle's inertia tensor is positive definite"}
+      - {id: G4, level: G, metric: metrics.speed_last5s_p95_mm_s, op: "<=", value: 0.25,
+         why: "no creep at rest: p95 particle speed over the last 5 s (net displacement per 0.25 s, worst window) <= 0.25 mm/s. PhysX reference 0.0-0.09 mm/s (m1_diced_1202_0759, 10-30 s runs); 0.25 mm/s is ~3x above it and still 1/4 of a die radius per minute"}
+      - {id: G5, level: G, metric: metrics.p95_drift_mm, op: "<=", value: 2.0,
+         why: "no drift at rest: p95 over particles of the largest displacement from the settled position to the end <= 2 mm (PhysX 0.008-0.03 mm over 10-30 s); 2 mm = 8% of a die's diameter"}
+      - {id: G6, level: G, metric: metrics.out_of_container, op: "==", value: 0, why: "no die leaves the container while nothing moves (spawn is clear of the walls)"}
+      - {id: I1, level: I, metric: metrics.max_drift_mm, why: "largest move of a particle after it settled"}
+      - {id: I2, level: I, metric: metrics.speed_last5s_p95_mm_s, why: "p95 particle speed over the last 5 s (net displacement per 0.25 s); gated by G4"}
+      - {id: I3, level: I, metric: metrics.derived_mass_min_kg, why: "smallest authored mass"}
+      - {id: I4, level: I, metric: metrics.out_of_container, why: "particles that left the container"}
+      - {id: I5, level: I, metric: perf.ms_per_step_mean}
+
+  x3_water_rice:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in either system"}
+      - {id: H2, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "neither system gains or loses particles"}
+      - {id: H3, level: H, metric: invariants.exploded, op: "==", value: false, why: "no particle further than 1 m from the container or faster than 10 m/s (net over 0.1 s)"}
+      - {id: H4, level: H, metric: invariants.crashed, op: "==", value: false, why: "the simulation (or a predicate on its state) did not raise during the run"}
+      - {id: G1, level: G, when: {mode: trio}, metric: metrics.rice_leak_count, op: "==", value: 0,
+         why: "no rice grain leaves the still mixed pot (water on top of rice; decision 2026-12-03: static containers leak 0 particles, COUNT of grains out by any path at the end, ExitTracker band = particle radius = measurement tolerance; was: rice leak excess over the rice-only pot <= 2 percentage points). Negative control: leak_inject"}
+      - {id: G2p, level: G, backend: physx, when: {mode: trio}, metric: metrics.water_leak_count, op: "==", value: 0,
+         why: "same as G2 on PhysX (separate id: strict xfail)"}
+      - {id: G2, level: G, backend: newton, when: {mode: trio}, metric: metrics.water_leak_count, op: "==", value: 0,
+         why: "no water particle leaves the still mixed pot (same count rule; was: water leak excess over the water-only pot <= 2 pp). Negative control: leak_inject"}
+      - {id: G3, level: G, when: {mode: trio}, metric: metrics.rice_leak_count_alone, op: "==", value: 0,
+         why: "the rice-only reference pot of the same run leaks 0 grains too (static container)"}
+      - {id: G4p, level: G, backend: physx, when: {mode: trio}, metric: metrics.water_leak_count_alone, op: "==", value: 0,
+         why: "same as G4 on PhysX (separate id: strict xfail)"}
+      - {id: G4, level: G, backend: newton, when: {mode: trio}, metric: metrics.water_leak_count_alone, op: "==", value: 0,
+         why: "the water-only reference pot of the same run leaks 0 particles too (static container)"}
+      - {id: I7, level: I, metric: metrics.rice_leak_excess, why: "the old G1 (<= 2 pp): rice leak of the mixed pot minus the rice-only pot, info since 2026-12-03"}
+      - {id: I8, level: I, metric: metrics.water_leak_excess, why: "the old G2 (<= 2 pp): water leak of the mixed pot minus the water-only pot, info since 2026-12-03"}
+      - {id: I1, level: I, metric: metrics.rice_leak_fraction, why: "grains that left the mixed pot (absolute; the leak of a pot on its own is G2 static container / F1's subject)"}
+      - {id: I2, level: I, metric: metrics.water_leak_fraction, why: "water that left the mixed pot (absolute)"}
+      - {id: I5, level: I, metric: metrics.rice_leak_alone, why: "rice leak of the rice-only pot (reference for G1)"}
+      - {id: I6, level: I, metric: metrics.water_leak_alone, why: "water leak of the water-only pot (reference for G2)"}
+      - {id: I3, level: I, metric: metrics.water_below_rice_top_fraction, why: "water (still in the container) that soaked into the grain layer"}
+      - {id: I4, level: I, metric: perf.ms_per_step_mean}
+    xfail:
+      G2p: "[PhysX] 1 of 569 water particles of the mixed pot leaves over the rim in 5 s (smoke 2026-12-03 fp/sm/x3_physx; rice 0), the same as in the water-only pot (G4p): the PhysX still-water over-the-rim ejection of F1 G1pf / F5 G4p, not a water-rice coupling. Kept at 0 (decision 2026-12-03)"
+      G4p: "[PhysX] the water-only reference pot loses 1 of 569 particles over the rim in 5 s (smoke 2026-12-03 fp/sm/x3_physx), as F1 G1pf / F5 G4p. Kept at 0"
+
+  s2_count_threshold:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: predicates.covered_matches_truth_fraction, op: ">=", value: 1.0,
+         why: "Covered(plate, water) equals the geometric truth at every 0.5 s sample after the first: >= 1 particle resting ON TOP of the plate (downward raycast to the top face; centre between a quarter radius below and one radius above the backend's resting height: PhysX contact offset 12 mm, Newton 0 (MPM); independent of Covered's 17 mm query radius and of the plate thickness). Water under / inside the plate does not count. Count 0: truth False at every 0.1 s sample"}
+      - {id: G2, level: G, metric: predicates.contains_matches_truth_fraction, op: ">=", value: 1.0, when: {count: 0},
+         why: "with no water at all Contains(bowl, water) is False at every 0.1 s sample"}
+      - {id: I1, level: I, metric: predicates.contains_end, why: "Contains(bowl, water) with @count particles in the bowl (threshold: >= 1, contains.py)"}
+      - {id: I2, level: I, metric: predicates.covered_end, why: "Covered(plate, water) with @count particles on the plate (covered.py:18 PHYSICAL_PARTICLE_THRESHOLD = 1)"}
+      - {id: I3, level: I, metric: metrics.n_on_top_end, why: "plate particles resting on top of the plate (geometric truth)"}
+      - {id: I4, level: I, metric: metrics.n_contact_from_below_end, why: "particles the predicate counts that touch the plate from below / inside"}
+      - {id: I5, level: I, metric: metrics.bowl_particles_through_base_end, why: "bowl particles that went through the bowl base"}
+      - {id: I6, level: I, metric: metrics.plate_dist_median_end_m, why: "particle centre to plate collider distance (compare with the 17 mm query radius for water)"}
+
+  r3_friction:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any box pose"}
+      - {id: H2, level: H, metric: invariants.first_step_normal_offset_max_mm, op: "<=", value: 3.0,
+         why: "after the first physics step every box is still on its slab: its centre moved < 3 mm along the slab normal from where it was placed (0.5 mm above the slab). Larger = the engine pushed the box off or let it sink into the slab at contact creation. Was the validity check boxes_on_slabs, computed from a scored step (TEST_PLAN 4.6b)"}
+      - {id: G1, level: G, metric: metrics.abs_onset_error_deg, op: "<=", value: 2.0,
+         why: "a box starts to slide within +-2 deg of atan(mu), mu as the engine holds it for the box and slab shapes (TEST_PLAN R3); onset = midpoint of the steepest stuck and shallowest sliding angle (0.5 deg steps); 'slid' = accelerates down the slope (fitted acceleration >= 0.01 m/s^2 while on the slab; a real slide 0.25 deg above atan(mu) has >= 0.04), so constant-rate creep (G2) does not move the onset and the verdict does not depend on the hold time"}
+      - {id: G2, level: G, metric: metrics.max_creep_rate_below_onset_mm_s, op: "<=", value: 1.0, backend: physx,
+         why: "below the onset the box stays put: creep rate (net displacement over t = 2..10 s / 8 s) <= 1 mm/s for every box at <= atan(mu) - 1 deg (same bound as R1's rest speed; new threshold, not in TEST_PLAN)"}
+      - {id: G2N, level: G, metric: metrics.max_creep_rate_below_onset_mm_s, op: "<=", value: 1.0, backend: newton,
+         why: "same as G2, Newton runs (separate id so the known Newton creep can be a strict xfail)"}
+      - {id: G3, level: G, metric: metrics.max_tilt_stuck_deg, op: "<=", value: 5.0,
+         why: "boxes that do not slide do not tip or rock: the box's broad-face normal stays within 5 deg of the slab normal (a 10 x 3 cm box cannot tip below 73 deg); turning about the slab normal (yaw) while creeping is part of the creep (G2/G2N), recorded as I9 (the first rerun gated the total rotation and failed Newton runs on the yaw of creeping boxes: r3_friction_1202_0432 mu0.3/r2 16.45 deg box 9.5 deg yaw, 0.14 deg tilt)"}
+      - {id: I1, level: I, metric: metrics.onset_error_deg, why: "signed: > 0 too sticky, < 0 too slippery"}
+      - {id: I2, level: I, metric: metrics.onset_error_2cm_deg, why: "onset error with the first version's classifier (> 2 cm after 2 s): sensitive to creep"}
+      - {id: I3, level: I, metric: metrics.max_creep_2deg_below_mm, why: "largest 10 s displacement of a box >= 2 deg below atan(mu)"}
+      - {id: I4, level: I, metric: metrics.accel_ratio_median, why: "fitted / analytic sliding acceleration g (sin - mu cos) of the sliding boxes (dynamic friction)"}
+      - {id: I5, level: I, metric: metrics.non_monotone_count, why: "boxes that stick at an angle above the shallowest sliding one"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+      - {id: I7, level: I, metric: metrics.onset_error_disp_deg, why: "onset error with a displacement classifier (> 15 cm in the 10 s hold): moves down with Newton's creep"}
+      - {id: I9, level: I, metric: metrics.max_rotation_stuck_deg, why: "total rotation of the boxes that did not slide, including yaw about the slab normal while creeping"}
+      - {id: I8, level: I, metric: metrics.n_fast_creep, why: "boxes that did not accelerate but still moved > 15 cm in 10 s (creep, not sliding)"}
+    xfail:
+      G2N: "Newton (MuJoCo soft contacts, pyramidal cone, impratio 1): boxes 1-6 deg below atan(mu) creep down the slope at a constant rate (no acceleration): r3_friction_1202_0432 max over the boxes <= atan(mu) - 1 deg: mu 0.3 1.44-1.57 mm/s, mu 1.0 14.0 mm/s (also with hold_s 4), mu 0.6 5.5 mm/s; PhysX 0.0 mm/s; the onset itself is exact on both (error 0.0 deg); no upstream issue filed yet (user: file no issues)"
+
+  r4_drop:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any object pose"}
+      - {id: H2, level: H, metric: metrics.max_energy_ratio_after_impact, op: "<=", value: 1.005,
+         why: "no energy gain after the first impact (TEST_PLAN R4 / section 5 H): E = potential (midpoint height) + translational (step velocity) energy, exact for symplectic Euler in free fall (see I1), from the step after the lowest point of the first impact on, vs the analytic m g h; 0.5% allowance. Translational only: a lower bound of the total, so an inertia-frame error cannot fail it (review2 m-7); the total with 1/2 w^T I w is I10. Each release height of the fixed grid is its own config, so a height-dependent launch always shows (review2 B-1)"}
+      - {id: G1, level: G, metric: metrics.max_penetration_sustained_mm, op: "<=", value: 1.0, backend: physx,
+         why: "after the 0.5 m drop the table pushes the object back out at once: the lowest collision-hull vertex is never > 1 mm deeper than where the object finally rests for 3 consecutive 120 Hz steps (25 ms) (TEST_PLAN R4: <= 1 mm. Deviations: the impact step itself is not gated: without CCD (OmniGibson gm.ENABLE_CCD = False) any discrete-time solver overlaps by up to one step of travel there, v dt = 26 mm; the PhysX reference: 1.2-19.6 mm in that one step, 0.004 mm in the next (r4_drop_1202_0432); the peak is I8. The '10% of the thinnest part' alternative is not measured)"}
+      - {id: G1N, level: G, metric: metrics.max_penetration_sustained_mm, op: "<=", value: 1.0, backend: newton, when: {support: table},
+         why: "same as G1, Newton runs on the table (separate id so the known Newton impact penetration can be a strict xfail; the negative controls are caught by G2 (no collision) and G5 (rest offset -4 mm, Newton))"}
+      - {id: G5, level: G, metric: metrics.max_rest_depth_on_support_mm, op: "<=", value: 1.0,
+         why: "an object resting on the table at the end is not sunk into it by > 1 mm: p95 over the last 1 s of a 5 s run of the depth of the lowest hull vertex above the table footprint (TEST_PLAN R4 <= 1 mm, static part; objects that left the table are G2; G3 requires the object to have stopped, so this window is settled)"}
+      - {id: G2, level: G, metric: metrics.n_fell_off, op: "==", value: 0, why: "no object is thrown off (or falls through) the support"}
+      - {id: G3, level: G, metric: metrics.max_end_speed_mm_s, op: "<=", value: 5.0, why: "every object has come to rest by the end (net COM displacement over the last 1 s / 1 s: the window G5 reads)"}
+      - {id: G4, level: G, metric: metrics.n_not_impacted, op: "==", value: 0, why: "every object reached the support top"}
+      - {id: I1, level: I, metric: metrics.max_free_fall_energy_error, why: "energy estimator check: relative error during free fall (should be ~0)"}
+      - {id: I8, level: I, metric: metrics.max_penetration_dynamic_mm, why: "deepest single step below the resting depth (the impact step; the gate before 2026-12-02 06:00)"}
+      - {id: I9, level: I, metric: metrics.penetration_sustained_mm, why: "per object"}
+      - {id: I2, level: I, metric: metrics.max_penetration_peak_mm, why: "absolute peak depth below the table top (includes each engine's resting contact offset)"}
+      - {id: I3, level: I, metric: metrics.max_penetration_rest_mm, why: "depth at rest (p95 over the last 1 s), objects on the support only"}
+      - {id: I10, level: I, metric: metrics.max_energy_ratio_with_rotation, why: "H2's energy plus 1/2 w^T I w (PhysX: inertia from the tensor view, frame not verified)"}
+      - {id: I4, level: I, metric: metrics.max_bounce_height_mm, why: "COM rise above rest after the lowest point of the first impact"}
+      - {id: I5, level: I, metric: metrics.penetration_dynamic_mm, why: "per object"}
+      - {id: I6, level: I, metric: metrics.energy_ratio_after_impact, why: "per object"}
+      - {id: I7, level: I, metric: perf.ms_per_step_mean}
+    xfail:
+      G1N: "Newton: after the impact step the soft contact holds the object deep in the table for many steps (pushed out over ~0.1-0.15 s; the backend builds shapes with margin 0, contact gap 10 mm < v dt = 26 mm per step at 3.1 m/s, 120 Hz): r4_drop_1202_1026 sustained depth (held >= 3 steps) r0 / r1 box 15.7 / 18.1 mm (fix round 2: 0.5 m 5.1 mm bottle, 0.5065 m 19.5 mm bottle), plate 9.3 / 12.1, bottle 5.5 / 6.4, bowl 5.9 / 4.7 mm (dynamic single-step peak 19.2 / 22.7 mm); PhysX 0.0-0.11 mm sustained (its one impact step is 18-23 mm deep, then 0.004 mm); rest depth 0.14 mm (G5 passes); separately, the plate / bowl are launched at some release heights of the fixed grid (H2 FAIL, not xfailable): drop 0.5065 m plate E x6.54 and bowl E x3.80, both thrown off the table, while 0.5 m launches nothing (fix-round-2 smokes scratchpad fix2_rigid/r4 nw_05065, nw_050; earlier r2 bowl E x11.2 at 0.5049 m, Kit bowl E x5.9 at 0.5108 m); no upstream issue filed (user: file no issues)"
+
+  r5_articulation:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN joint position"}
+      - {id: H2, level: H, metric: metrics.max_link_speed_m_s, op: "<=", value: 5.0,
+         why: "no explosion: no link (collision-AABB centre) moves faster than 5 m/s (the drive is 0.3 m/s or 1 rad/s; a door edge ~0.45 m/s)"}
+      - {id: G1, level: G, metric: metrics.max_overshoot, op: "<=", value: 10.0, backend: physx, when: {joint_type: prismatic},
+         why: "a drawer driven into its limits overshoots by <= 1 cm, in mm (new threshold: TEST_PLAN R5 only states 1 deg for revolute joints; the joint kind is checked against joint_type by validity)"}
+      - {id: G1N, level: G, metric: metrics.max_overshoot, op: "<=", value: 10.0, backend: newton, when: {joint_type: prismatic, control: null},
+         why: "same as G1, Newton drawer runs (separate id so the known Newton limit softness can be a strict xfail)"}
+      - {id: G1C, level: G, metric: metrics.max_overshoot, op: "<=", value: 10.0, backend: newton, when: {joint_type: prismatic, control: limit_extend},
+         why: "same as G1 for the Newton drawer negative control (limit moved 2 cm out): not xfailed, must FAIL"}
+      - {id: G2, level: G, metric: metrics.max_overshoot, op: "<=", value: 1.0, when: {joint_type: revolute},
+         why: "a door driven into its limits overshoots by <= 1 deg (TEST_PLAN R5)"}
+      - {id: G3, level: G, metric: metrics.open_predicate_errors, op: "==", value: 0,
+         why: "at the end of every dwell (40 ends) Open equals the geometric truth at that instant: some Open-relevant joint is > 5% of its travel from its closed end (asset limits; ends within 0.5 mm / 0.25 deg of the threshold are not judged, I8). Judged against the pose the joint is really in, so a bounce back (G6) is not counted here as a predicate error (fix round 2, review2 M-4); whether the end state was the commanded one is I9"}
+      - {id: G4, level: G, metric: metrics.not_reached_count, op: "==", value: 0, why: "the joint reaches each end within 5 s of driving"}
+      - {id: G5, level: G, metric: metrics.limit_not_hit_count, op: "==", value: 0,
+         why: "after the drive stops 1% short, the joint actually hits the limit (within 1 mm / 0.2 deg): otherwise the overshoot rules test nothing"}
+      - {id: G6, level: G, metric: metrics.bounce_back_over_half_open_threshold, op: "<=", value: 1.0, when: {joint_type: revolute},
+         why: "after hitting a limit the joint stays within half of Open's 5% threshold of it: worst distance back from the limit over the last 0.2 s of a 1 s dwell (not one sample at the end, review2 M-4)"}
+      - {id: G6P, level: G, metric: metrics.bounce_back_over_half_open_threshold, op: "<=", value: 1.0, backend: physx, when: {joint_type: prismatic},
+         why: "same as G6 for the drawer on PhysX"}
+      - {id: G6N, level: G, metric: metrics.bounce_back_over_half_open_threshold, op: "<=", value: 1.0, backend: newton, when: {joint_type: prismatic, control: null},
+         why: "same as G6 for the drawer on Newton (separate id: strict xfail)"}
+      - {id: I7, level: I, metric: metrics.max_link_kinematic_mismatch,
+         why: "the driven link's pose vs the joint coordinate (mm / deg). Not a gate (was G7 until fix round 2): PhysX articulations and Newton/MuJoCo are both reduced-coordinate, the link pose is forward kinematics of q, so it is 0 by construction (0.0 in every run, controls included; review2 M-3)"}
+      - {id: I8, level: I, metric: metrics.open_ambiguous_ends, why: "ends not judged by G3: the joint within 0.5 mm / 0.25 deg of Open's threshold"}
+      - {id: I9, level: I, metric: metrics.open_state_vs_commanded_errors, why: "ends where Open differs from the commanded end (open / closed): a bounce of >= 5% of the travel shows here"}
+      - {id: I10, level: I, metric: metrics.max_bounce_spread, why: "largest max - min of the joint position over the 0.2 s bounce window (still oscillating?)"}
+      - {id: I1, level: I, metric: metrics.max_bounce_back_mean, why: "mm / deg back from the limit, mean over the last 0.2 s of the dwell"}
+      - {id: I2, level: I, metric: metrics.open_threshold_margin, why: "Open threshold minus the bounce back (mm / deg)"}
+      - {id: I3, level: I, metric: metrics.max_other_joint_drift, why: "motion of the joints that are not driven (m / rad)"}
+      - {id: I4, level: I, metric: metrics.max_base_displacement_mm}
+      - {id: I5, level: I, metric: metrics.max_link_reported_velocity_m_s, why: "engine-reported link-origin velocity (0 for a door whose origin is on the hinge)"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+    xfail:
+      G1N: "Newton: a drawer driven at 0.3 m/s into its prismatic limit goes 11 mm past it (soft joint limit): r5_articulation_fix_1202_1233 (drive stops half a step short) 11.7 mm open end, 11.3 mm closed end (r5_articulation_1202_0441, drive stopping 1% short: 11.1 / 11.0 mm); PhysX 0.0 mm; the door (revolute, 1 rad/s) stays within 0.27 deg on Newton, 0.0 on PhysX; no upstream issue filed (user: file no issues)"
+      G6N: "Newton: after the 11 mm overshoot the drawer springs back and rests 18.15 mm short of the limit (worst over the last 0.2 s of a 1 s dwell, spread 0.0 mm, i.e. settled, not oscillating; fix-round-2 smoke scratchpad fix2_rigid/r5 nw_pri, 3 cycles; r5_articulation_fix_1202_1233: 17.3-18.2 mm at the end of a 0.5 s dwell), 2.0x half of Open's 5% threshold (18.0 mm); Open itself is right for the pose the drawer is in (G3 passes); PhysX 0.0 mm"
+
+  r6_inside:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN bowl pose"}
+      - {id: G1, level: G, metric: metrics.predicate_error_count, op: "==", value: 0,
+         why: "Inside(bowl, cabinet) equals the geometric truth (>= 50% of the bowl's collision-hull points in the cabinet's fillable meta-link volumes, the asset's annotated compartment interior) after placing (A), after 1 s of physics (A2), after removing (B) and after set_value + 1 s (C2); TEST_PLAN R6: right in 10 of 10 runs (repeat 10, one trial per process)"}
+      - {id: G2, level: G, metric: metrics.bowl_not_inside_after_settle_count, op: "==", value: 0,
+         why: "a bowl physically placed inside the cabinet is still inside (geometry) after 1 s: it does not fall through or pop out"}
+      - {id: I1, level: I, metric: metrics.predicate_errors, why: "which steps were wrong"}
+      - {id: I2, level: I, metric: metrics.set_value_fail_count, why: "Inside.set_value failures in 5 attempts (test_inside allows 5)"}
+      - {id: I3, level: I, metric: metrics.max_bowl_drift_during_settle_mm}
+      - {id: I4, level: I, metric: metrics.max_cabinet_displacement_mm, why: "the cabinet is not fixed (as in the test)"}
+      - {id: I5, level: I, metric: metrics.min_fillable_fraction_A2, why: "fraction of the bowl's hull points in the fillable volume after settling"}
+      - {id: I6, level: I, metric: metrics.truth_disagreement_count, why: "steps where the second-opinion truth (bowl AABB within the cabinet's outer AABB - 2 mm) disagrees with the fillable-volume truth"}
+
+  r7_grasp_hold:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN object pose"}
+      - {id: G1, level: G, metric: metrics.slip_total_mm, op: "<=", value: 10.0, backend: physx,
+         why: "the object moves <= 1 cm relative to the fingers from the start of the lift to the end of the 10 s hold (TEST_PLAN R7: slip <= 1 cm over 10 s; the lift is included)"}
+      - {id: G2, level: G, metric: metrics.dropped, op: "==", value: false, backend: physx,
+         why: "the object is still held at the end (its bottom > half the lift height above the start)"}
+      - {id: G1N, level: G, metric: metrics.slip_total_mm, op: "<=", value: 10.0, backend: newton, when: {mu: 0.5},
+         why: "same as G1, Newton runs with the holding material (mu 0.5): separate id so the known Newton creep can be a strict xfail"}
+      - {id: G2N, level: G, metric: metrics.dropped, op: "==", value: false, backend: newton, when: {mu: 0.5},
+         why: "same as G2, Newton runs with mu 0.5 (strict xfail)"}
+      - {id: G1C, level: G, metric: metrics.slip_total_mm, op: "<=", value: 10.0, backend: newton, when: {mu: 0.05},
+         why: "same as G1 for the Newton negative control (mu 0.05, predicted margin 0.3): not xfailed, must FAIL"}
+      - {id: G2C, level: G, metric: metrics.dropped, op: "==", value: false, backend: newton, when: {mu: 0.05},
+         why: "same as G2 for the Newton negative control: not xfailed, must FAIL"}
+      - {id: I1, level: I, metric: metrics.slip_hold_mm, why: "slip during the 10 s hold alone"}
+      - {id: I2, level: I, metric: metrics.slip_lift_mm, why: "slip during the lift"}
+      - {id: I3, level: I, metric: metrics.predicted_margin, why: "2 mu F / (m g): > 1 should hold, < 1 should slip"}
+      - {id: I4, level: I, metric: metrics.finger_penetration_mm_end}
+      - {id: I5, level: I, metric: perf.ms_per_step_mean}
+    xfail:
+      G1N: "Newton (MuJoCo soft contacts): an object squeezed with a holding margin 2 mu F / m g of 3-16 creeps down between the fingers at a steady 2-7 mm/s that speeds up as the overlap grows, and drops out after 6-8 s of the hold (smoke _smoke_r37_fix/r7_cube_nw2: cube 2.3 mm/s, dropped at 10.6 s; r7_bottle_nw: bottle 6.6 mm/s, dropped at 12.3 s); same soft-contact creep as R3 G2N; no upstream issue filed (user: file no issues)"
+      G2N: "Newton: the creep of G1N ends with the object dropped (see G1N)"
+  f3_pour:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish (alive == emitted)"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: metrics.base_wall_count_end, op: "==", value: 0, when: {speed: 0.3},
+         why: "a slow pour never goes through the base or the side wall of a solid pot (TEST_PLAN F3; decision 2026-12-03: leak rules are 0 particles): particles that crossed out below the interior top (base or wall) and are not back inside at the end, COUNT (water cannot come back through a solid wall: a particle that 'exited' and is back inside was a classification transient at the lip; the max over the run is I8). The particle-radius band of the interior test is measurement tolerance only (was: bottom == 0 and walls <= 1%)"}
+      - {id: G3, level: G, metric: metrics.in_pot_fraction, op: ">=", value: 0.9, when: {speed: 0.3},
+         why: ">=90% of a slow, centred pour is in the pot (mean over the last 1 s; TEST_PLAN F3): the pour's own requirement, which also judges water over the rim / splashed. Negative control: nozzle outside the rim"}
+      - {id: G4, level: G, backend: newton, metric: metrics.base_wall_count_end, op: "==", value: 0,
+         why: "at ANY pour speed (incl. 2 m/s) no particle goes through the base or wall of a solid pot (count at the end, as G1; was: <= 3% reference + margin, review X-5). Newton 2 m/s: 22.8% through the base (f3_pour_1202_1238)"}
+      - {id: G4p, level: G, backend: physx, metric: metrics.base_wall_count_end, op: "==", value: 0, when: {speed: 2.0},
+         why: "same as G4 on PhysX at 2 m/s (separate id: strict xfail; at 0.3 m/s G1 applies)"}
+      - {id: G5, level: G, backend: newton, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5, if_not_measured: info,
+         why: "emitting a batch does not change the velocity of the water already falling (TEST_PLAN P1, p1_particle_add_remove): at every emission step, untouched stream particles above the rim and out of reach of the new batch keep falling freely, |median dv_z + g dt| <= 0.5 g dt (velocities from positions). Not measured = info: on Newton the reach is 2 MPM cells (10 cm) of the 15 cm fall, so a judged pair is rare; P1 is the gate for Newton"}
+      - {id: G5p, level: G, backend: physx, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5,
+         why: "same as G5 on PhysX (separate id: strict xfail)"}
+      - {id: I5, level: I, metric: metrics.walls_fraction, why: "the old G2 budget (<= 1% through the wall at 0.3 m/s), info since 2026-12-03"}
+      - {id: I6, level: I, metric: metrics.leak_fraction, why: "the old G4 budget (base + wall <= 3%), info since 2026-12-03"}
+      - {id: I7, level: I, metric: metrics.bottom_fraction}
+      - {id: I8, level: I, metric: metrics.base_wall_count_max, why: "base / wall exits not back inside, max over the run (transients at the lip included)"}
+      - {id: I1, level: I, metric: metrics.over_rim_fraction}
+      - {id: I2, level: I, metric: metrics.splash_fraction, why: "never got inside (bounced off while falling in)"}
+      - {id: I3, level: I, metric: metrics.height_over_flat_reference}
+      - {id: I4, level: I, metric: perf.ms_per_add_step_mean, why: "steps that add particles rebuild the Newton model"}
+    xfail:
+      G4p: "[PhysX] a 2 m/s stream tunnels through the 2.7 cm stockpot base: 1.11-1.23% of 1620 (18-20 particles) through the base (exits at r/R 0.38-0.72, the particles end on the floor), PBD contact at ~3 m/s impact speed (f3_pour_1202_1238). Kept at 0 (decision 2026-12-03: never loosen)"
+      G5p: "[OmniGibson, PhysX] every generate_particles resets the velocity of ALL particles (micro_particle_system.py:116-131 rewrites all velocities from the USD attribute, which PhysX never updates: simulator.py:378-380 updateVelocitiesToUsd = gm.ENABLE_HQ_RENDERING, False). The emitter adds a batch every step, so the falling stream restarts from its stale emission velocity every step; the PhysX F3 reference is affected, not clean (p1_particle_add_remove PhysX: 1.280 -> 0.202 m/s at one generate)"
+
+  f4_tilt_pour:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: metrics.onset_error_deg, op: in, value: [-5.0, 5.0],
+         why: "spilling over the rim (onset = 3rd particle over the lip) starts within 5 deg of tan(theta) = (H - h) / R, h = measured water top at the tilt start, updated for water that left (TEST_PLAN F4; review F4-1/F4-2/M3). Measured, not flat, h: PBD packs the water below the flat height of n (2r)^3, so the flat reference is the packing, not the spill dynamics (the level itself is F1 G3; flat-h error is I1). No onset by theta_ref + 10: censored value >= 10 (fails); drained before any onset: not measured (fails)"}
+      - {id: G2, level: G, metric: metrics.spilled_early_fraction, op: "<=", value: 0.01,
+         why: "<=1% of the water spills over the rim while theta < theta_ref(t) - 5 deg (TEST_PLAN F4)"}
+      - {id: G3, level: G, metric: metrics.leaked_before_onset_count, op: "==", value: 0,
+         why: "no particle leaves through the base or wall before the spill onset (decision 2026-12-03: through base / wall == 0 particles; was <= 5%): a container that drains before it spills cannot pass G2 vacuously (review F4-1). The particle-radius band is measurement tolerance only"}
+      - {id: I6, level: I, metric: metrics.leaked_before_onset_fraction, why: "the old G3 budget (<= 5%), info since 2026-12-03"}
+      - {id: I7, level: I, metric: metrics.leaked_tilt_count, why: "base / wall exits during the whole tilt (after the onset, exits at a steeply tilted lip may be classified 'walls')"}
+      - {id: I1, level: I, metric: metrics.onset_error_flat_deg, why: "same with the flat-layer h (no MPM float / swelling)"}
+      - {id: I2, level: I, metric: metrics.first_spill_deg}
+      - {id: G4p, level: G, backend: physx, metric: metrics.leak_during_rest_count, op: "==", value: 0,
+         why: "same as G4 on PhysX (separate id: strict xfail)"}
+      - {id: G4, level: G, backend: newton, metric: metrics.leak_during_rest_count, op: "==", value: 0,
+         why: "no particle leaves through the base / wall during the 2 s rest before the tilt (decision 2026-12-03: 0 particles; was <= 5%, and before that the validity check 'water_settled_inside' computed after physics had run; review M8)"}
+      - {id: I8, level: I, metric: metrics.leak_during_rest_fraction, why: "the old G4 budget (<= 5%), info since 2026-12-03"}
+      - {id: I4, level: I, metric: metrics.height_over_flat_reference_at_tilt_start}
+      - {id: I5, level: I, metric: metrics.h_meas0_over_h_flat0, why: "measured water top over the flat level of the same volume at the tilt start (PBD packing < 1, MPM swelling > 1)"}
+    xfail:
+      G4p: "[PhysX] the still, servo-held stockpot (70% fill) loses 4 of 1992 particles through the base (ExitZ bottom 4, walls 0) in the 2 s rest before the tilt (smoke 2026-12-03 fp/sm/f4_physx; fix round 2 smoke: 0.2%), with geometric spawn clearance; same family as the PhysX still-water losses of F1 G1pf / F5 G4p / X3 G2p. Kept at 0 (decision 2026-12-03: never loosen)"
+
+  f4b_carry:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: metrics.theta_error_over_tol, op: "<=", value: 1.0,
+         why: "baseline-corrected free-surface tilt within max(1 deg, 20%) of atan(a / g) while the acceleration is held (TEST_PLAN F4 b; review F4b-1). Negative control: container held still. No surface to fit (at rest or in the window): not measured, fails"}
+      - {id: G2, level: G, metric: metrics.leaked_count_motion, op: "==", value: 0,
+         why: "no particle leaves through the base / wall during the carry (decision 2026-12-03: through base / wall == 0 particles; was <= 5%). Over the rim is G3"}
+      - {id: I4, level: I, metric: metrics.leaked_fraction_motion, why: "the old G2 budget (<= 5%), info since 2026-12-03"}
+      - {id: G3, level: G, metric: metrics.unexpected_spill_fraction, op: "<=", value: 0.01,
+         why: "no spill over the rim when the tilted surface stays below it, H - h > R a / g (TEST_PLAN F4 b)"}
+      - {id: G4, level: G, metric: metrics.leaked_count_rest, op: "==", value: 0,
+         why: "no particle leaves through the base / wall during the 2 s rest before the carry (decision 2026-12-03: 0 particles; was <= 5%)"}
+      - {id: I5, level: I, metric: metrics.leaked_fraction_rest, why: "the old G4 budget (<= 5%), info since 2026-12-03"}
+      - {id: I1, level: I, metric: metrics.theta_surface_std_deg, why: "sloshing / fit noise over the window"}
+      - {id: I2, level: I, metric: metrics.theta_rest_deg, why: "baseline tilt of the fit at rest (subtracted)"}
+      - {id: I3, level: I, metric: metrics.theta_error_deg}
+
+  f5_water_weight:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish (checked every step)"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf (checked every step)"}
+      - {id: G1, level: G, backend: newton, metric: metrics.weight_ratio, op: in, value: [0.95, 1.05],
+         why: "the support carries the weight of the water the pot carries (interior region + water sunk into its base within the footprint; review M6), at the density OmniGibson declares for water (1000 kg/m^3; two-way coupling, TEST_PLAN F5). Negative control: water on the floor. No water carried: not measured (fails)"}
+      - {id: G1p, level: G, backend: physx, metric: metrics.weight_ratio, op: in, value: [0.95, 1.05],
+         why: "same as G1 on PhysX (separate id so the known PhysX particle-mass mismatch can be a strict xfail; the negative control is caught by G3)"}
+      - {id: G2, level: G, metric: metrics.in_pot_change_window_fraction, op: "<=", value: 0.01,
+         why: "the water is at rest in the pot during the force window: (max - min of the carried count over the window) / count at the window start (a draining pot carries a changing load; review F5-1, minor 13)"}
+      - {id: G3, level: G, metric: metrics.weight_ratio, op: ">=", value: 0.1,
+         why: "the water pushes on the pot at all (coupling present, whatever the particle mass). Negative control: water on the floor (~0)"}
+      - {id: G4p, level: G, backend: physx, metric: metrics.leak_count_max, op: "==", value: 0, when: {water_place: pot},
+         why: "same as G4 on PhysX (separate id: strict xfail)"}
+      - {id: G4, level: G, backend: newton, metric: metrics.leak_count_max, op: "==", value: 0, when: {water_place: pot},
+         why: "no water leaves the still pot (decision 2026-12-03: static containers leak 0 particles): ExitTracker on the pot's interior region (band = particle radius, measurement tolerance), any path (base, wall, over the rim; water sunk into the base is a bottom leak, though G1 still counts it as carried), max over the settle + force window"}
+      - {id: I1, level: I, metric: metrics.F_empty_over_m_pot_g, why: "sanity of the force read-out without water"}
+      - {id: I2, level: I, metric: metrics.in_pot_fraction_window}
+      - {id: I3, level: I, metric: metrics.weight_ratio_all_particles, why: "same with every particle added as the reference mass"}
+      - {id: I4, level: I, metric: metrics.implied_particle_mass_kg, why: "(F_full - F_empty) / (g n_carried): the particle mass the support actually feels"}
+      - {id: I5, level: I, metric: metrics.implied_over_declared_particle_mass, why: "implied particle mass / (rho (2r)^3): PhysX ~0.24 (its own particle volume), Newton ~1"}
+      - {id: I6, level: I, metric: metrics.weight_ratio_interior_only, why: "G1's ratio counting only the interior region (the pre-fix-round-2 definition)"}
+      - {id: I7, level: I, metric: metrics.in_base_fraction_window, why: "water whose centre sits in the pot's base (sank into the base collider), counted as carried"}
+    xfail:
+      G4p: "[PhysX] the still stockpot (50% fill, 1423 particles, geometric clearance from the USD collision meshes) throws 3 particles over the rim (smoke 2026-12-03 fp/sm/f5_physx: buckets over_rim 3, bottom 0, walls 0); same pattern as F1 G1pf (PhysX full stockpot: 4 out within 0.4 s, clear of the mesh by >= 1.3 cm). Kept at 0 (decision 2026-12-03: never loosen)"
+      G1p: "PhysX applies ~0.24 of the particle mass OmniGibson declares (rho (2r)^3, rho = 1000): OmniGibson sets MassAPI density 1000 on the particle set (physx_utils.create_physx_particleset_pointinstancer -> configure_particle_set) and PhysX converts density to particle mass with its own particle volume, not OmniGibson's (2r)^3 (implied_over_declared_particle_mass I5). The applied mass is not readable through OmniGibson, so G1p cannot be re-based on it; the coupling itself is G3"
+
+  f6_transfer:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "particles neither appear nor vanish"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, metric: metrics.transferred_fraction, op: ">=", value: 0.9,
+         why: ">=90% of the water is poured over the source's lip and ends up in the target (TEST_PLAN F6; leaks that land in the target do not count, review F6-1). Gated at tilt_s 4 s (plan): PhysX 0.907 / 0.923 / 0.965 at tilt_s 2 / 3 / 4 s (fix round 2 smokes), the spill being water that reached the target and splashed out (I5); review M5. Negative control: target moved away"}
+      - {id: G2, level: G, metric: metrics.source_base_wall_count, op: "==", value: 0,
+         why: "no particle leaves the source through its base or wall (decision 2026-12-03: through base / wall == 0 particles; exits classified where the path crossed out, cases/_fluid_backend.ExitZ). Spill / splash are judged by G1 (the transfer requirement)"}
+      - {id: I1, level: I, metric: metrics.spilled_fraction}
+      - {id: I2, level: I, metric: metrics.source_exits}
+      - {id: I3, level: I, metric: metrics.leaked_into_target_fraction}
+      - {id: I4, level: I, metric: predicates.target_filled_correct, why: "target Filled equals (true target fill >= 20%)"}
+      - {id: I5, level: I, metric: metrics.spilled_splashed_out_of_target_fraction, why: "spilled water that had been inside the target (rim splash / overflow; review M5)"}
+      - {id: I6, level: I, metric: metrics.spilled_never_reached_target_fraction, why: "spilled water that never entered the target (lip dribble / overshoot)"}
+
+  p1_particle_add_remove:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "the system holds exactly the particles the case added and kept (block + 1 - 1)"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, backend: newton, metric: metrics.generate_error_over_g_dt, op: "<=", value: 0.5,
+         why: "generating one particle 3 m away does not change the velocity of the falling block: velocities from positions (v = dp / dt over one step) of the untouched block particles across the event change by free fall, dv_z = -g dt, within 0.5 g dt (|median dv_z + g dt| / (g dt) <= 0.5; a velocity reset gives >= 1, a reset to rest at ~2 m/s ~5). Negative control: the case zeroes every velocity at the event (zero_velocity)"}
+      - {id: G1p, level: G, backend: physx, metric: metrics.generate_error_over_g_dt, op: "<=", value: 0.5,
+         why: "same as G1 on PhysX (separate id: strict xfail, see xfail)"}
+      - {id: G2, level: G, backend: newton, metric: metrics.remove_error_over_g_dt, op: "<=", value: 0.5,
+         why: "removing one block particle does not change the velocity of the other block particles (same measure and tolerance as G1)"}
+      - {id: G2p, level: G, backend: physx, metric: metrics.remove_error_over_g_dt, op: "<=", value: 0.5,
+         why: "same as G2 on PhysX (separate id: strict xfail, see xfail)"}
+      - {id: G3, level: G, metric: metrics.no_event_error_over_g_dt, op: "<=", value: 0.5,
+         why: "the same estimate on a step pair without any event gives free fall (the measurement is sound on this backend, so a G1 / G2 failure is the event, not the estimate)"}
+      - {id: I1, level: I, metric: metrics.fall_speed_generate_m_s, why: "fall speed of the untouched block over the step before / after the generate event (m/s), and free fall"}
+      - {id: I2, level: I, metric: metrics.fall_speed_remove_m_s, why: "same for the remove event"}
+      - {id: I3, level: I, metric: metrics.no_event_dv_z_m_s, why: "dv_z over a pair without events (-g dt expected)"}
+    xfail:
+      G1p: "[OmniGibson, PhysX] every generate_particles resets the velocity of ALL particles of the system: PhysxParticleInstancer.add_particles (micro_particle_system.py:116-131) rewrites all positions AND velocities from the USD `velocities` attribute, which PhysX never writes back (simulator.py:378-380: /physics/updateVelocitiesToUsd = gm.ENABLE_HQ_RENDERING, False by default). Measured (repro_velocity_reset.py, 2026-12-03): fall speed 1.672 -> 0.197 m/s (free fall 1.999). Newton keeps them (1.837 -> 2.162). Candidate fix (not applied: the suite tests OmniGibson as shipped): enable updateVelocitiesToUsd when a physical particle system exists (1.672 -> 1.979)"
+      G2p: "[OmniGibson, PhysX] same for remove_particles (micro_particle_system.py:134-148: torch_delete on the instancer arrays read back from USD, velocities stale): fall speed 1.672 -> 0.197 m/s in repro_velocity_reset.py --remove"
+
+  f7_faucet:
+    rules:
+      - {id: H1, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "alive particles == emitted - removed by the drain"}
+      - {id: H2, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: H3, level: H, metric: invariants.sim_step_exceptions, op: "==", value: 0, why: "og.sim.step() did not raise (a simulator exception is a physics failure, not a test error)"}
+      - {id: G1, level: G, metric: metrics.flux_particles_per_s, op: ">", value: 0,
+         why: "the faucet delivers a stream: water leaves the outlet zone (alive below the lowest spawn point - 2r, plus drained) at a positive rate (emitter + gravity; G2 is the physics). Negative control: faucet off"}
+      - {id: G2, level: G, metric: metrics.catch_fraction, op: ">=", value: 0.8,
+         why: "the container under the outlet catches the stream (requirement: 'a container below can catch'; review M7): in the catch's interior region at the end / emitted >= 80%. Reference + margin: PhysX 0.92 (f7_faucet_1202_1937); Newton 0.15-0.19 passed G1 alone. Negative control: catch moved off the stream (catch_offset_m). No water emitted: not measured (fails)"}
+      - {id: G3, level: G, backend: newton, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5, if_not_measured: info,
+         why: "adding (faucet) / removing (drain) particles does not change the velocity of the other particles (TEST_PLAN P1, p1_particle_add_remove G1/G2): at every step with an emission or drain removal, untouched stream particles below the spawn zone, above the bowl floor, already falling >= 0.5 m/s and out of reach of the event particles (Newton: 2 MPM cells = 10 cm) keep falling freely, |median dv_z + g dt| <= 0.5 g dt (velocities from positions). Not measured = info: on Newton the whole 5 cm fall from the spawn zone into the bowl is within 2 cells of freshly spawned water (sharing momentum with it is MPM physics, not a reset), so F7 usually has no judgeable pair there; P1 is the gate for Newton"}
+      - {id: G3p, level: G, backend: physx, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5,
+         why: "same as G3 on PhysX (separate id: strict xfail)"}
+      - {id: I6, level: I, metric: metrics.drain_overlap_points_end, why: "catch interior points inside the drain volume at the END (the catch may slide towards the drain during the run; the setup check drain_clear_of_catch guarantees 0 at the start)"}
+      - {id: I1, level: I, metric: metrics.flux_cv, why: "stream stability: std / mean of the outflow in 0.5 s bins (review F7-1; the emitter's own schedule is metrics.emitter_cv)"}
+      - {id: I2, level: I, metric: metrics.flux_l_per_min}
+      - {id: I4, level: I, metric: metrics.max_alive}
+      - {id: I5, level: I, metric: metrics.flux_over_emitter, why: "stream flux / emitter rate (~1: what is emitted falls away)"}
+    xfail:
+      G3p: "[OmniGibson, PhysX] every generate_particles / remove_particles resets the velocity of ALL particles (micro_particle_system.py:116-148 rewrite all velocities from the USD attribute, which PhysX never updates: simulator.py:378-380 updateVelocitiesToUsd = gm.ENABLE_HQ_RENDERING, False). The faucet emits and the drain removes during the run, so the stream restarts from the stale velocities at every event (p1_particle_add_remove PhysX: 1.280 -> 0.202 m/s at a generate, 1.834 -> 0.203 at a remove). This PhysX F7 reference is therefore affected, not a clean reference"
+
+  # ---- C (cloth) and X1/X2 (cloth + water): PR #2400 (Newton VBD cloth) only. main Newton ignores cloth, and the
+  # ---- cases are not run on PhysX (cloth unsupported on PhysX, OmniGibson #2042): CL.require_newton() raises there.
+  # ---- Strain gates use regular edges (rest length >= half the median): the remeshed dishtowel has 1818 of 5697
+  # ---- sliver edges whose tiny length changes read as large strains; the all-edge max is kept as I.
+  # ---- G rules apply only to runs without the test's cloth-points write-back to USD (kit_cloth_sync = false, recorded
+  # ---- as the effective value: false unless Kit renders): the write-back changes the physics (X12,
+  # ---- c1_x12_kit_sync_1202_0608); Kit runs with it are video-only (H rules still apply).
+  c1_rest:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any cloth particle"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: metrics.penetration_r, op: "<=", value: 2.0,
+         why: "TEST_PLAN C1: cloth particle centres over the top sink at most 2 particle radii below it (max over time from the first step, inside the top slab; centre-based, so up to 3 r of sphere overlap)"}
+      - {id: G2, level: G, when: {kit_cloth_sync: false}, metric: metrics.rest_speed_p99_median_mm_s, op: "<=", value: 1.0,
+         why: "TEST_PLAN C1: resting cloth moves <= 1 mm/s (median over the 0.25 s windows of the last 10 s of the 99th percentile particle speed, net displacement)"}
+      - {id: G3, level: G, when: {kit_cloth_sync: false}, metric: metrics.rest_pops, op: "<=", value: 1,
+         why: "at most one isolated jump ('pop': a window with p99 speed > max(1 mm/s, 5x the median)) in the last 10 s of rest"}
+      - {id: G4, level: G, when: {kit_cloth_sync: false}, metric: metrics.stretch_regular_max, op: "<=", value: 0.03,
+         why: "TEST_PLAN C1: no regular edge stretched more than 3% over its rest length (from t = 1 s); the dishtowel's authored rest shape is crumpled (3.1 cm thick), so pressing it flat already costs some strain"}
+      - {id: G5, level: G, when: {kit_cloth_sync: false}, metric: metrics.fell_off, op: "==", value: false, why: "the cloth does not slide off the support"}
+      - {id: I1, level: I, metric: metrics.stretch_max, why: "all edges incl. slivers"}
+      - {id: I2, level: I, metric: metrics.stretch_p99_max}
+      - {id: I3, level: I, metric: metrics.rest_speed_p99_max_mm_s, why: "worst 0.25 s window in the last 10 s"}
+      - {id: I4, level: I, metric: metrics.rest_speed_max_mm_s, why: "fastest particle in the last 10 s"}
+      - {id: I5, level: I, metric: metrics.jitter_amplitude_p99_mm, why: "per-particle position std over the last 10 s"}
+      - {id: I6, level: I, metric: metrics.centroid_drift_mm, why: "creep of the cloth centroid from t = 1 s to the end"}
+      - {id: I7, level: I, metric: metrics.rest_height_over_top_median_mm, why: "how high the cloth rests above the top"}
+      - {id: I8, level: I, metric: metrics.flatness_z_p99_mm, why: "99th percentile height above the top at the end"}
+      - {id: I9, level: I, metric: perf.ms_per_step_mean}
+
+  c2_hang:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any cloth particle"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: metrics.stretch_max_regular_far_from_pins, op: "<=", value: 0.03,
+         why: "TEST_PLAN C2: hanging cloth stretches at most 3% (regular edges > 3 cm from the pins, every step: the sheet's own stretch, without the strain concentration next to the pin patches); #2377 saw 28% at PhysX stiffness 1"}
+      - {id: G2, level: G, when: {kit_cloth_sync: false}, metric: metrics.pin_error_max_m, op: "<=", value: 0.002, why: "the pinned corners stay where they were pinned"}
+      - {id: I1, level: I, metric: metrics.stretch_max, why: "all edges incl. pin patches and slivers"}
+      - {id: I2, level: I, metric: metrics.stretch_p99_max, why: "99th percentile edge strain, max over time"}
+      - {id: I3, level: I, metric: metrics.stretch_end_max_regular_edges, why: "static hanging strain at the end"}
+      - {id: I4, level: I, metric: metrics.analytic_strain_estimate, why: "order of magnitude: weight / (width x 2 tri_ke)"}
+      - {id: I8, level: I, metric: metrics.stretch_max_regular_free_edges, why: "regular edges without a pinned endpoint, incl. the ring next to the pin patches (pin-adjacent strain concentration)"}
+      - {id: I5, level: I, metric: metrics.settle_time_s, why: "after this every 0.25 s window's p99 speed is < 5 mm/s (null = never)"}
+      - {id: I6, level: I, metric: metrics.sag_over_hang_length, why: "hang depth over the unstretched cloth length"}
+      - {id: I7, level: I, metric: perf.ms_per_step_mean}
+
+  c3_drape:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any cloth particle"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: predicates.draped_end, op: "==", value: true,
+         why: "every plan configuration drops the cloth over the support's edges, so it must end Draped (the off-table negative control must fail here)"}
+      - {id: G2, level: G, when: {kit_cloth_sync: false}, metric: predicates.overlaid_end, op: "==", value: true,
+         why: "every plan configuration covers more than half of the support's top, so it must end Overlaid"}
+      - {id: G3, level: G, when: {kit_cloth_sync: false}, metric: metrics.draped_mismatch, op: "==", value: 0,
+         why: "Draped equals the geometric truth (touching + centroid below the contacts, from all particles) at every 0.2 s sample after settling"}
+      - {id: G4, level: G, when: {kit_cloth_sync: false}, metric: metrics.overlaid_mismatch, op: "==", value: 0,
+         why: "Overlaid equals the geometric truth (touching + > 50% of the top covered, 2 cm grid) at every 0.2 s sample after settling"}
+      - {id: G5, level: G, when: {kit_cloth_sync: false}, metric: predicates.draped_flips_after_settle, op: "==", value: 0, why: "Draped does not flicker after t = 5 s"}
+      - {id: G6, level: G, when: {kit_cloth_sync: false}, metric: predicates.overlaid_flips_after_settle, op: "==", value: 0, why: "Overlaid does not flicker after t = 5 s"}
+      - {id: G7, level: G, when: {kit_cloth_sync: false}, metric: metrics.speed_p99_end_mm_s, op: "<=", value: 10.0,
+         why: "the cloth comes to rest in a stable draped shape: 99th percentile particle speed over the last 0.25 s <= 1 cm/s at 15 s"}
+      - {id: I1, level: I, metric: metrics.shape_rms_drift_mm, why: "RMS particle motion from t = 5 s to the end"}
+      - {id: I2, level: I, metric: metrics.coverage_end, why: "share of the top covered by the cloth (truth for Overlaid)"}
+      - {id: I3, level: I, metric: metrics.centroid_minus_contact_z_end_m, why: "truth for Draped (< 0)"}
+      - {id: I4, level: I, metric: metrics.truth_ambiguous_samples}
+      - {id: I5, level: I, metric: metrics.stretch_regular_max}
+      - {id: I6, level: I, metric: metrics.stretch_max}
+      - {id: I7, level: I, metric: perf.ms_per_step_mean}
+
+  c4_fold:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any cloth particle (settle, fold and rest)"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: predicates.unfolded_before, op: "==", value: true, why: "the settled flat cloth is Unfolded"}
+      - {id: G2, level: G, when: {kit_cloth_sync: false}, metric: predicates.folded_before, op: "==", value: false, why: "the settled flat cloth is not Folded"}
+      - {id: G3, level: G, when: {kit_cloth_sync: false}, metric: metrics.edge_reach_error_m, op: "<=", value: 0.01, why: "the moved edge reached its fold target (the fold motion happened)"}
+      - {id: G4, level: G, when: {kit_cloth_sync: false}, metric: predicates.folded_at_release, op: "==", value: true,
+         why: "carrying one edge over onto the far edge folds the cloth in half (test_folded_unfolded asserts Folded)"}
+      - {id: G5, level: G, when: {kit_cloth_sync: false}, metric: predicates.folded_stays, op: "==", value: true,
+         why: "TEST_PLAN C4: Folded stays true at every 0.1 s sample of the 10 s rest after release"}
+      - {id: G6, level: G, when: {kit_cloth_sync: false}, metric: predicates.folded_mismatch_rest, op: "==", value: 0,
+         why: "Folded equals the geometric truth (1 cm grid footprint < 0.75 of flat and the moved edge within 50% of the y-extent of the far edge (flat: ~100%)) at every rest sample"}
+      - {id: I1, level: I, metric: metrics.area_grid_ratio_end, why: "geometric footprint ratio vs flat"}
+      - {id: I2, level: I, metric: metrics.area_ratio_end, why: "FoldedLevel projected area ratio (Folded needs < 0.75)"}
+      - {id: I3, level: I, metric: metrics.diagonal_ratio_end, why: "FoldedLevel diagonal ratio (Folded needs < 0.85)"}
+      - {id: I4, level: I, metric: metrics.unfold_drift_rms_mm, why: "RMS particle motion from release + 1 s to the end (springing open)"}
+      - {id: I5, level: I, metric: metrics.stretch_regular_max}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+
+  c5_grasp:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any cloth particle"}
+      - {id: G0, level: G, when: {kit_cloth_sync: false}, metric: metrics.pinch_contact_both_faces, op: "==", value: true,
+         why: "the closed fingers touch the towel: >= 3 particles within r + 1 mm of each inner face, none counted inside a finger (close_gap = open_gap is the negative control)"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: metrics.dropped, op: "==", value: false, why: "the pinched towel is lifted and held, not dropped"}
+      - {id: G2, level: G, when: {kit_cloth_sync: false}, metric: metrics.lifted_off_bar, op: "==", value: true, why: "the towel actually came off the rack (lifted by the pinch)"}
+      - {id: G3, level: G, when: {kit_cloth_sync: false}, metric: metrics.slip_total_mm, op: "<=", value: 10.0,
+         why: "TEST_PLAN C5: the pinched particles move <= 1 cm relative to the fingers from closing to the end of the 10 s hold (same budget as R7)"}
+      - {id: G4, level: G, when: {kit_cloth_sync: false}, metric: metrics.finger_penetration_r, op: "<=", value: 2.0,
+         why: "TEST_PLAN C5: no particle centre deeper than 2 particle radii inside a finger (max over time)"}
+      - {id: G5, level: G, when: {kit_cloth_sync: false}, metric: metrics.pinched_kept_fraction, op: ">=", value: 0.8,
+         why: "a pinch, not a snag: >= 80% of the particles between the fingers after the squeeze are still between them (finger x/z extent) at the end of the hold; open fingers that hook and carry the towel fail here (review2 M2)"}
+      - {id: I1, level: I, metric: metrics.slip_mm, why: "pinched particles' motion relative to the fingers over the hold only"}
+      - {id: I2, level: I, metric: metrics.slip_during_lift_mm}
+      - {id: I3, level: I, metric: metrics.commanded_overlap_r, why: "how far the closing gap squeezes each finger face into the two layers' contact spheres (r); particle centres are never commanded into a finger"}
+      - {id: I4, level: I, metric: metrics.stretch_max_hold}
+      - {id: I5, level: I, metric: perf.ms_per_step_mean}
+
+  c6_inside:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf when the drawer closes on the towel"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: metrics.closed_fully, op: "==", value: true,
+         why: "TEST_PLAN C6: the drawer ends within 5 mm of its closed limit (also the no-towel control; close_speed 0 is the negative control)"}
+      - {id: G2, level: G, metric: metrics.in_drawer_fraction_end, op: ">=", value: 0.9, when: {kit_cloth_sync: false, towel: true},
+         why: "the towel is still in the drawer after it is shut (not squeezed out or through): particles in the drawer link's AABB minus a 2 cm slab on its front-panel side"}
+      - {id: G3, level: G, metric: predicates.inside_end, op: "==", value: true, when: {kit_cloth_sync: false, towel: true},
+         why: "TEST_PLAN C6: the towel in the shut drawer is Inside the cabinet (OmniGibson predicate; the physics is judged by G4)"}
+      - {id: G4, level: G, metric: metrics.inside_truth_end, op: "==", value: true, when: {kit_cloth_sync: false, towel: true},
+         why: "TEST_PLAN C6, geometric truth independent of the predicate: the drawer is shut (G1) with >= 90% of the towel's particles in its interior (G2)"}
+      - {id: I1, level: I, metric: metrics.in_drawer_aabb_fraction_end, why: "towel particles in the drawer link's full AABB (+5 mm), front panel included"}
+      - {id: I2, level: I, metric: metrics.rebound_max_m, why: "largest opening during the rest after closing (compare with the no-towel control)"}
+      - {id: I3, level: I, metric: metrics.joint_gap_end_m}
+      - {id: I4, level: I, metric: metrics.max_speed_m_s, why: "fastest cloth particle (reported velocity; explosion indicator)"}
+      - {id: I5, level: I, metric: predicates.inside_open, why: "Inside with the drawer still open"}
+      - {id: I6, level: I, metric: metrics.cloth_aabb_state_vs_particles_m, why: "diagnostic for Inside: AABB object state centre vs Newton particle centre"}
+      - {id: I7, level: I, metric: metrics.stretch_regular_end}
+    xfail:
+      G3: "[OmniGibson] Inside(towel, cabinet) is False although 100% of the towel's particles are in the drawer: the tensorized AABB object state skips cloth ('Cloth objects are disabled for now', object_states/aabb.py:35, on main d9933a807 and PR #2400), so the cloth's AABB is [inf, -inf] (I6 = nan; review smoke 1202_0321) and Inside cannot be true for any cloth"
+
+  x1_soak:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: H2, level: H, metric: metrics.water_lost_control, op: "==", value: 0, when: {absorb: false},
+         why: "without a remover no water particle disappears"}
+      - {id: G1, level: G, metric: metrics.gap_over_contact_tol, op: "in", value: [-1.0, 1.0], when: {kit_cloth_sync: false, absorb: false},
+         why: "water resting on the towel is within the 5 mm particle contact tolerance of the cloth surface, neither floating above it nor sunk into it (median over the last 2 s, water still above the table top); MPM water floats ~1.5 cm above rigid colliders"}
+      - {id: G5, level: G, when: {kit_cloth_sync: false}, metric: metrics.through_table_max, op: "==", value: 0,
+         why: "no water passes through the towel and the table top (below the top inside its footprint, max over time)"}
+      - {id: G2, level: G, metric: metrics.absorbed_without_contact, op: "==", value: 0, when: {kit_cloth_sync: false, absorb: true, water: top},
+         why: "water dropped from 5 cm: no particle is removed while > 5 mm from the cloth surface (isolates OmniGibson's cloth remover, which acts on the cloth AABB + 2 cm; see xfail)"}
+      - {id: G2C, level: G, metric: metrics.absorbed_without_contact, op: "==", value: 0, when: {kit_cloth_sync: false, absorb: true, water: contact},
+         why: "water spawned resting on the towel (1 mm gap): every particle is removed within the 5 mm contact range"}
+      - {id: G2H, level: G, metric: metrics.absorbed_without_contact, op: "==", value: 0, when: {kit_cloth_sync: false, absorb: true, water: held},
+         why: "negative control (towel held 1 cm above a puddle): absorption out of contact must be caught here"}
+      - {id: G3, level: G, metric: metrics.absorbed_in_contact_fraction, op: ">=", value: 1.0, when: {kit_cloth_sync: false, absorb: true, water: contact},
+         why: "test_saturated: a towel touching water absorbs all of it (limit = number of particles), every particle on contact"}
+      - {id: G4, level: G, metric: predicates.saturated_end, op: "==", value: true, when: {kit_cloth_sync: false, absorb: true},
+         why: "test_saturated: Saturated(water) is true once the limit is absorbed"}
+      - {id: G6, level: G, backend: newton, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5, if_not_measured: info,
+         why: "adding / removing particles does not change the velocity of the other particles (TEST_PLAN P1, p1_particle_add_remove): at every remover event, untouched particles in free flight and out of reach of the event particles (Newton: 2 MPM cells) keep falling freely, |median dv_z + g dt| <= 0.5 g dt (velocities from positions). Not measured = info: the drops are small (a few cm) and lie within 2 MPM cells of the removed water; P1 is the gate. Newton only (cloth cases do not run on PhysX)"}
+      - {id: I1, level: I, metric: metrics.gap_mm, why: "water surface to cloth surface (control)"}
+      - {id: I2, level: I, metric: metrics.absorbed_fraction, why: "removed by the remover, contact or not"}
+      - {id: I3, level: I, metric: metrics.removal_gap_median_mm}
+      - {id: I4, level: I, metric: metrics.removal_gap_max_mm}
+      - {id: I5, level: I, metric: metrics.first_absorb_t_s}
+      - {id: I6, level: I, metric: metrics.water_below_top_end_fraction, why: "water below the table top at the end"}
+    xfail:
+      G2: "[OmniGibson] remover acts on AABB + 2 cm without a contact test: the cloth ParticleRemover (particle_modifier.py, cloth branch, PARTICLE_MODIFIER_ADJACENCY_AREA_MARGIN = 0.02) removes water inside the cloth's AABB + 2 cm, so falling water is removed 2-5 cm above the towel (x1_soak_1202_0531: 18/18, median gap 31.5 mm). OmniGibson behaviour, not physics; the physics is judged by G1/G5 (absorb=false) and G2C/G3/G4 (water=contact)"
+
+  x2_wipe:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf"}
+      - {id: G1, level: G, when: {kit_cloth_sync: false}, metric: metrics.towel_travel_error_m, op: "<=", value: 0.01,
+         why: "the wipe happened: the towel centroid moved the 0.5 m stroke (speed 0 is a negative control)"}
+      - {id: G2, level: G, metric: metrics.removed_fraction, op: ">=", value: 0.98, when: {kit_cloth_sync: false, remover: true},
+         why: "drying_table: wiping removes >= 98% of the 108 particles (PR #2400 reports 107-108/108 with R1Pro); how they are removed is G3 (the 5 cm raised wipe is a negative control)"}
+      - {id: G3, level: G, metric: metrics.removed_without_contact, op: "==", value: 0, when: {kit_cloth_sync: false, remover: true, speed: 0.15},
+         why: "no particle is removed while > 5 mm from the towel (isolates OmniGibson's cloth remover, which acts on the cloth AABB + 2 cm; see xfail)"}
+      - {id: G4, level: G, when: {kit_cloth_sync: false}, metric: metrics.through_table, op: "==", value: 0,
+         why: "no water goes through the tabletop (> 1 cm in from its edges); PR #2400 saw 1-2 particles in about half the wipes"}
+      - {id: G5, level: G, metric: metrics.contacted_in_path_fraction, op: ">=", value: 0.98, when: {kit_cloth_sync: false, remover: false},
+         why: "without the remover: every water particle in the towel's swept path that stays on the table top comes within the 5 mm contact range of the towel during the wipe (MPM water must not float away from the cloth; water through the table is G4; the 5 cm raised wipe is a negative control)"}
+      - {id: G6, level: G, backend: newton, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5, if_not_measured: info,
+         why: "adding / removing particles does not change the velocity of the other particles (TEST_PLAN P1, p1_particle_add_remove): at every remover event, untouched particles in free flight and out of reach of the event particles (Newton: 2 MPM cells) keep falling freely, |median dv_z + g dt| <= 0.5 g dt (velocities from positions). Not measured = info: the water rests on the table, so there is rarely any free-falling water at a removal; P1 is the gate. Newton only (cloth cases do not run on PhysX)"}
+      - {id: I1, level: I, metric: metrics.removed_fraction, why: "removed by the remover, contact or not"}
+      - {id: I2, level: I, metric: metrics.removal_gap_median_mm}
+      - {id: I3, level: I, metric: metrics.removal_gap_max_mm}
+      - {id: I4, level: I, metric: metrics.through_table_first_stroke}
+      - {id: I5, level: I, metric: metrics.remaining_on_table}
+      - {id: I6, level: I, metric: metrics.displaced_fraction, why: "no-remover run: water the towel pushed > 2 cm"}
+      - {id: I7, level: I, metric: metrics.removed_in_contact_fraction, why: "removed within 5 mm of the towel, over n (low by OmniGibson's AABB remover, see G3)"}
+      - {id: I8, level: I, metric: metrics.contacted_in_path_fraction_all, why: "as G5 but including water that went through or off the table during the wipe"}
+    xfail:
+      G3: "[OmniGibson] remover acts on AABB + 2 cm without a contact test: the cloth ParticleRemover removes water inside the towel's AABB + 2 cm (particle_modifier.py, PARTICLE_MODIFIER_ADJACENCY_AREA_MARGIN = 0.02), so the approaching towel removes water before touching it (x2_wipe_gapfix_1202_1035: 58 removed > 5 mm away). OmniGibson behaviour, not physics; contact is judged without the remover (G5)"
+
+  # ---- step 5: B (robot) and I (whole scene) cases ----
+  b1_robot_stand:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_steps, op: "==", value: 0, why: "no NaN / inf in the robot base pose"}
+      - {id: G1, level: G, backend: physx, metric: metrics.still_max_drift_mm, op: "<=", value: 10.0,
+         why: "TEST_PLAN B1: standing still for 30 s the base moves <= 1 cm (3D) from where it was after the 2 s settle (base footprint link pose every env step); navigation and base-relative grasp poses assume a parked robot stays parked"}
+      - {id: G1N, level: G, backend: newton, metric: metrics.still_max_drift_mm, op: "<=", value: 10.0, when: {control: none},
+         why: "same as G1 on Newton (separate id so the known Newton creep can be a strict xfail)"}
+      - {id: G1C, level: G, backend: newton, metric: metrics.still_max_drift_mm, op: "<=", value: 10.0, when: {control: drop},
+         why: "same as G1 for the Newton drop negative control (spawned 5 cm up, scored from t=0): not xfailed, must FAIL"}
+      - {id: G2, level: G, metric: predicates.ontop_floor_fraction, op: ">=", value: 1.0,
+         why: "TEST_PLAN B1: OnTop(robot, floor) is True at every 0.5 s sample after the settle (still, drive, turn, stops; the drop control is sampled from t=0)"}
+      - {id: G3, level: G, metric: metrics.wheels_on_floor_fraction, op: ">=", value: 1.0,
+         why: "predicate-independent truth for G2 (TEST_PLAN 4.6c): at every env step after the settle the lowest floor-touching wheel link's AABB bottom is within +-1 cm of the floor top and the base tilts <= 2 deg (no sinking, no hopping of the whole base; a single lifted wheel is caught only through the 2 deg tilt bound, review2 m-5). Lowest wheel only: the wheel collision is a bounding sphere larger than the wheel mesh, whose AABB rides 5-12 mm above the floor as the wheel turns"}
+      - {id: G4, level: G, backend: physx, metric: metrics.distance_error_frac, op: "<=", value: 0.05,
+         why: "TEST_PLAN B1: commanded 1 m forward (0.25 m/s for 4 s through the eval velocity base controller); the net base displacement from drive start to 2 s after the stop differs by <= 5% from the command (PhysX reference)"}
+      - {id: G4N, level: G, backend: newton, metric: metrics.distance_error_frac, op: "<=", value: 0.05, when: {control: none},
+         why: "same as G4 on Newton (separate id so the known Newton shortfall can be a strict xfail)"}
+      - {id: G4C, level: G, backend: newton, metric: metrics.distance_error_frac, op: "<=", value: 0.05, when: {control: overdrive},
+         why: "same as G4 for the Newton overdrive negative control: not xfailed, must FAIL"}
+      - {id: I1, level: I, metric: metrics.turn_error_deg, why: "yaw turned minus the commanded 90 deg (0.5 rad/s for pi/2 s, 2 s stop); TEST_PLAN B1: documented, not gated"}
+      - {id: I2, level: I, metric: metrics.still_yaw_drift_deg, why: "largest yaw change while standing still"}
+      - {id: I3, level: I, metric: metrics.lateral_deviation_m, why: "sideways offset of the 1 m drive"}
+      - {id: I4, level: I, metric: metrics.still_max_net_rate_mm_s, why: "largest net base speed over 1 s windows while standing still"}
+      - {id: I5, level: I, metric: metrics.settle_speed_mm_s, why: "net base speed over the last 1 s of the 2 s settle"}
+      - {id: I6, level: I, metric: metrics.max_tilt_deg, why: "largest base tilt after the settle"}
+      - {id: I7, level: I, metric: predicates.ontop_vs_wheels_disagree, why: "OnTop samples that disagree with the wheel-contact truth"}
+      - {id: I8, level: I, metric: perf.ms_per_step_mean, why: "ms per env step (4 physics substeps)"}
+    xfail:
+      G1N: "Newton: the parked R1Pro base (eval velocity controller, zero command, 250 kg base) creeps forward at a steady ~0.6 mm/s, 17.9 mm over 30 s (b1_robot_stand_1202_1426 newton r0, almost purely +x, linear in time); PhysX moves 0.0001 mm"
+      G4N: "Newton: R1Pro base under the eval velocity controller (vel_kp 150, 250 kg base) settles at 0.2335 m/s for a 0.25 m/s command (6.6% low, constant during the drive), so 1 m commanded gives 0.930 m (7.0% short; b1_robot_stand_1202_1521 newton r0-r2); PhysX gives 0.971 m (2.9% short)"
+
+  i1_scene_rest:
+    # G rules skip the video config (render set: camera aim + handle refresh; not the evaluator's configuration, review2 M-15).
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any object pose"}
+      - {id: G1, level: G, metric: metrics.n_movers, op: "==", value: 0, when: {render: null},
+         why: "TEST_PLAN I1: no object of the full room moves more than 1 cm from its pose after OmniGibson's evaluator settle, at any env step of 30 s with nothing acting on it (every step since fix round 2: an object that hops and lands back between 0.5 s samples was invisible, review2 M-2; movers listed in metrics.movers with their end displacement). PhysX reference: largest displacement 5.18 mm (i1_scene_rest_1202_1312, 0.5 s sampling)"}
+      - {id: G2, level: G, metric: metrics.n_fell_out, when: {render: null}, op: "==", value: 0,
+         why: "nothing ends outside every floor's footprint (+10 cm) or entirely below the floor top"}
+      - {id: G3, level: G, metric: metrics.relations_geo_kept_fraction, when: {render: null}, op: ">=", value: 1.0,
+         why: "TEST_PLAN I1: 100% of the initial on-top / inside relations still hold, geometric truth independent of the predicates (4.6c): AABB condition still true and A's position in B's frame changed <= 1 cm"}
+      - {id: G4, level: G, metric: predicates.relations_pred_kept_fraction, when: {render: null}, op: ">=", value: 1.0,
+         why: "every OnTop / Inside pair that was True at t=0 is still True at 30 s (what BDDL :init checks see)"}
+      - {id: I1, level: I, metric: metrics.max_displacement_mm, why: "largest displacement of any object"}
+      - {id: I2, level: I, metric: metrics.joint_max_change_deg, why: "largest revolute joint change of any articulated object (doors, lids)"}
+      - {id: I3, level: I, metric: metrics.joint_max_change_mm, why: "largest prismatic joint change (drawers)"}
+      - {id: I4, level: I, metric: perf.ms_per_step_mean}
+      - {id: I5, level: I, metric: perf.gpu_mem_mb_peak, why: "GPU memory of the process (nvidia-smi), MiB"}
+      - {id: I6, level: I, metric: perf.rss_peak_mb}
+      - {id: I7, level: I, metric: predicates.ontop_pred_vs_geo_agree_t0, why: "OnTop vs the AABB on-top test at t=0 (crude geometry; informational)"}
+
+  i2_task_init:
+    # A SAMPLE of B100 tasks (plans/i2_task_init.yaml lists them), not the full B100 sweep. G rules skip the Kit
+    # video config (render set: viewer camera + handle refresh, not the evaluator's configuration; review2 M-15).
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any task object pose"}
+      - {id: G0, level: G, metric: predicates.init_true_at_start_fraction, op: ">=", value: 1.0, when: {render: null},
+         why: "TEST_PLAN I2 (sampled tasks): every BDDL :init condition holds right after OmniGibson's evaluator settle (25 substeps with the task objects held + reset): the settle is physics, so a condition it broke is a failure, not an entry to filter out (review2 B-4). PhysX reference: 7/7, 9/9, 19/19, 8/8 (i2_task_init_1202_1433)"}
+      - {id: G1, level: G, metric: predicates.init_kept_fraction, op: ">=", value: 1.0, when: {render: null},
+         why: "TEST_PLAN I2 (sampled tasks): every :init condition true at t=0 still holds after 10 s with the robot holding still (task's own compiled conditions and evaluator)"}
+      - {id: G2, level: G, metric: metrics.n_task_objects_moved, op: "==", value: 0, when: {render: null},
+         why: "no task object moves > 1 cm from its t=0 position at any env step of the 10 s hold (geometric truth independent of the predicates, TEST_PLAN 4.6c; 1 cm = I1 G1's mover bound). PhysX reference: largest displacement 4.3 mm (sorting_vegetables), 0.0 mm elsewhere (i2_task_init_1202_1433, sampled every 15 steps then)"}
+      - {id: I1, level: I, metric: predicates.init_false_at_start, why: "the conditions false at t=0 (G0), by index and text"}
+      - {id: I2, level: I, metric: metrics.task_objects_moved, why: "the movers of G2 with their max displacement (mm)"}
+      - {id: I3, level: I, metric: metrics.max_task_object_displacement_mm}
+      - {id: I4, level: I, metric: perf.ms_per_step_mean}
+      - {id: I5, level: I, metric: perf.gpu_mem_mb}
+
+  # ---- D visual particles (2026-12-02) ----
+  d1_dust_follow:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in plate or dust poses"}
+      - {id: H2, level: H, metric: invariants.count_drift_max, op: "==", value: 0, why: "no dust particle appears or vanishes while the plate is carried"}
+      - {id: G1, level: G, metric: metrics.rel_disp_p99_max_mm, op: "<=", value: 1.0,
+         why: "dust stays attached: per step the p99 over particles of the change of each particle's position in the plate frame (plate pose from the plate, dust from the dust system's pose API) is <= 1 mm, worst step over the lift / 0.5 m carry with 90 deg turn / put-down / 1.5 s rest (TEST_PLAN D1)"}
+      - {id: G2, level: G, metric: predicates.covered_false_steps, op: "==", value: 0, why: "Covered(plate, dust) reads True at every step (TEST_PLAN D1)"}
+      - {id: G3, level: G, metric: metrics.plate_travel_error_mm, op: "<=", value: 20.0, why: "the plate really moved 0.5 m (horizontal end-start displacement within 2 cm), so G1 cannot pass on a plate that never moved"}
+      - {id: G4, level: G, metric: metrics.plate_yaw_error_deg, op: "<=", value: 3.0, why: "the plate really turned 90 deg (within 3 deg)"}
+      - {id: G5, level: G, metric: metrics.plate_end_gap_mm, op: "in", value: [-5.0, 10.0], why: "the plate was put back down on the table (AABB bottom within -5 / +10 mm of the table top after the 1.5 s rest)"}
+      - {id: G6, level: G, when: {motion: teleport}, metric: metrics.cmd_frame_disp_p99_max_mm, op: "<=", value: 1.5,
+         why: "dust follows where the plate was PUT, judged in the commanded plate frame (the pose this test wrote), not in the link pose OmniGibson also uses to compute the dust pose (G1 shares that pose, so a stale link pose would pass G1): HORIZONTAL p99 distance from where the dust would sit on the plate at the commanded pose <= 1.5 mm over the motion phase (G1's 1 mm + margin). Horizontal only: after the pose write the plate falls freely for one step (vertical, 6.8 mm on Newton at 30 Hz), see I9; a one-step stale pose during the carry is ~13 mm horizontally"}
+      - {id: I9, level: I, metric: metrics.cmd_frame_disp_z_p99_max_mm, why: "vertical part of G6's deviation (one step of free fall after each pose write)"}
+      - {id: I1, level: I, metric: metrics.rel_disp_max_mm, why: "same as G1 with the max over particles"}
+      - {id: I5, level: I, metric: metrics.cmd_frame_disp_p99_max_mm, why: "commanded-frame displacement (G6); with motion=servo it includes the drive's tracking lag, so it is not gated there"}
+      - {id: I2, level: I, metric: metrics.path_tracking_error_max_mm, why: "plate pose after a step vs the commanded path pose (teleport: gravity during the step; servo: tracking lag)"}
+      - {id: I3, level: I, metric: metrics.n_dust}
+      - {id: I4, level: I, metric: perf.ms_per_step_mean}
+
+  d3_covered_threshold:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in dust poses"}
+      - {id: G1, level: G, metric: predicates.mismatches, op: "==", value: 0,
+         why: "Covered(plate, dust) equals (number of dust particles on the plate >= VISUAL_PARTICLE_THRESHOLD) for k in {0, 1, T-1, T, T+1}, read after 1 and after 11 steps; table dust around the plate must not count (TEST_PLAN D3)"}
+      - {id: I1, level: I, metric: metrics.threshold}
+      - {id: I2, level: I, metric: metrics.checks}
+
+  d2_dust_wipe:
+    xfail:
+      G2: "[OmniGibson] remover acts on AABB + 2 cm without a contact test. OmniGibson design, both backends: the visual-particle remover deletes every particle whose centre is within the wiper AABB + 2 cm per axis (particle_modifier.py _check_in_mesh, ADJACENCY margin 0.02), without a contact or footprint test; dust decals are ~1.5 cm half-diagonal, so decals 0.3-2.3 mm clear of the swept footprint are removed (PhysX smoke: 15 of 47 outside particles, at 15.5-17.5 mm centre distance)"
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in the wiper pose"}
+      - {id: G1, level: G, metric: metrics.removed_inside_fraction, op: ">=", value: 0.95,
+         why: ">= 95% of the dust whose centre the wiper's footprint (box bottom at its actual pose, union over the run) passed over is removed (TEST_PLAN D2)"}
+      - {id: G2, level: G, metric: metrics.removed_outside, op: "==", value: 0,
+         why: "no dust is removed whose decal never touched the swept footprint (centre farther from it than the decal's half diagonal) (TEST_PLAN D2: 0 removed outside the swept region)"}
+      - {id: G2b, level: G, metric: metrics.removed_beyond_margin, op: "==", value: 0,
+         why: "nothing beyond OmniGibson's own reach is removed: particles whose centre stayed farther than sqrt(2) x 2 cm + 1 mm (the corner of the AABB grown by 2 cm) from the swept footprint (guards at 3 / 5 cm) are never removed; not xfailed, this is what G2's xfail must not hide (review2 M4)"}
+      - {id: G3, level: G, metric: metrics.removal_dist_aabb_max_mm, op: "<=", value: 20.5,
+         why: "every removed particle was within OmniGibson's own adjacency area at the removing step: per-axis (L-inf) distance from its centre to the wiper's box AABB at its actual pose (before or after the step) <= 2 cm + 0.5 mm float. Checks that the remover saw the wiper where physics put it"}
+      - {id: G4, level: G, metric: predicates.covered_end, op: "==", value: false, why: "Covered(table, dust) is False after the wipe (all lane dust lies in the wiper's path)"}
+      - {id: G5, level: G, metric: metrics.wiper_gap_max_abs_mm, op: "<=", value: 5.0,
+         why: "the wiper slides on the table: |box bottom - table top| <= 5 mm during the whole stroke (TEST_PLAN D2 validity check; a G rule because it happens after scoring starts, 4.6b)"}
+      - {id: G6, level: G, metric: metrics.wiper_travel_error_mm, op: "<=", value: 20.0, why: "the wiper really travelled the 30 cm stroke (within 2 cm)"}
+      - {id: I1, level: I, metric: metrics.removed_touching, why: "removed particles whose decal only partly reaches under the path (not judged)"}
+      - {id: I2, level: I, metric: metrics.removed_outside_max_dist_mm, why: "farthest removed outside particle from the swept footprint"}
+      - {id: I3, level: I, metric: metrics.kept_outside_min_dist_mm, why: "closest kept outside particle"}
+      - {id: I4, level: I, metric: predicates.covered_false_time_s}
+      - {id: I5, level: I, metric: metrics.removed_total}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+
+
+  r9_soft_tagged:
+    # Same rules as r1_rest (cases/r9_soft_tagged.py runs r1_rest.run with six objects the knowledge base tags softBody)
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in any object pose"}
+      - {id: G1, level: G, metric: metrics.max_drift_mm, op: "<=", value: 1.0,
+         why: "a resting object stays within 1 mm of where it settled (t=2 s) for the whole run (as R1 G1)"}
+      - {id: G2, level: G, metric: metrics.max_net_rate_mm_s, op: "<=", value: 1.0,
+         why: "no drift: over the last 10 s no object moves faster than 1 mm/s net, displacement over 1 s windows (as R1 G2)"}
+      - {id: G2j, level: G, metric: metrics.max_jitter_rms_um, op: "<=", value: 50.0,
+         why: "no in-place jitter: RMS position deviation about the mean of each 1 s block <= 50 um (as R1 G2j)"}
+      - {id: G3, level: G, metric: metrics.max_rotation_deg, op: "<=", value: 1.0, why: "no slow spinning / rocking (<=1 deg from the settled pose; as R1 G3)"}
+      - {id: G4, level: G, metric: metrics.n_fell_off, op: "==", value: 0, why: "nothing falls off (z drop > 5 cm)"}
+      - {id: G5, level: G, metric: metrics.settle_speed_max_mm_s, op: "<=", value: 5.0,
+         why: "every object has come to rest 2 s after being set down 3 mm above the table (as R1 G5)"}
+      - {id: G6, level: G, metric: metrics.settle_gap_max_abs_mm, op: "<=", value: 10.0,
+         why: "after settling every object's bottom is within 1 cm of the table top (as R1 G6)"}
+      - {id: G7, level: G, metric: metrics.settle_tilt_upright_max_deg, op: "<=", value: 5.0,
+         why: "the cupcake and the marshmallow, set down upright, are still upright after settling (as R1 G7)"}
+      - {id: I1, level: I, metric: metrics.max_step_speed_mm_s, why: "max per-step pose change / dt over the last 10 s"}
+      - {id: I2, level: I, metric: metrics.max_jitter_rms_max_block_um, why: "worst single 1 s block of the G2j jitter RMS"}
+      - {id: I3, level: I, metric: metrics.max_creep_um_s, why: "least-squares drift rate over the scored window"}
+      - {id: I4, level: I, metric: metrics.max_sink_since_settle_mm, why: "how much further any bottom sank below its settled height"}
+      - {id: I5, level: I, metric: metrics.max_reported_velocity_mm_s, why: "engine-reported linear velocity (not a motion measurement)"}
+      - {id: I6, level: I, metric: perf.ms_per_step_mean}
+  r8_attached:
+    # cases/r8_attached.py. Gating configs (fix round 2, review2 B-3): OmniGibson's default, lens collisions ON (the lens
+    # and camera collision meshes overlap at the snapped pose and OmniGibson leaves the pair colliding, attached_to.py),
+    # i.e. what every task with `attached` runs. Its failures are strict xfails holding the measured numbers
+    # (r8 smoke 1202 22:35, scratchpad fix2_rigid/r8). lens_collisions=false isolates the joint: info config, and the
+    # configuration of the negative controls (PhysX holds the lens to 0.000 mm there).
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_max, op: "==", value: 0, why: "no NaN / inf in the camera or lens pose"}
+      - {id: G1b, level: G, metric: metrics.settle_offset_mm, op: "<=", value: 2.0, when: {control: none, lens_collisions: true},
+         why: "1 s after the attach (camera still) the lens is within 2 mm of the snapped pose in the camera frame: no sag, no push-out (TEST_PLAN R8)"}
+      - {id: G1, level: G, metric: metrics.drift_p99_mm, op: "<=", value: 2.0, when: {control: none, lens_collisions: true},
+         why: "while the camera is lifted 0.47 m, yawed 90 deg and rolled 60 deg in 3 s (+1 s hold) the lens stays within 2 mm (p99) of its settled pose in the camera frame (TEST_PLAN R8: <= 2 mm)"}
+      - {id: G6, level: G, metric: metrics.joint_lost_before_force, op: "==", value: 0, backend: physx, when: {control: none, lens_collisions: true},
+         why: "the attachment joint still exists when the force phase starts (5 s after the attach, nothing but gravity and the carry acting on it)"}
+      - {id: G6N, level: G, metric: metrics.joint_lost_before_force, op: "==", value: 0, backend: newton, when: {control: none, lens_collisions: true},
+         why: "same as G6 on Newton (separate id: G6 is a strict xfail on PhysX)"}
+      - {id: G2, level: G, metric: metrics.broke_under_force, op: "==", value: 1, when: {control: none, lens_collisions: true, force_factor: 2.0},
+         why: "pulled with up to 2x the break force (5000 N) the joint, alive when the pull starts, breaks and the lens ends > 1 cm from its pre-force pose (NotMeasured = FAIL if the joint was already gone: nothing was broken by the force)"}
+      - {id: G5, level: G, metric: metrics.joint_break_force_over_break_force, op: "in", value: [0.5, 1.5], when: {control: none, lens_collisions: true, force_factor: 2.0},
+         why: "the joint breaks near its break force: commanded force / breakForce at the step the joint disappears in [0.5, 1.5] (ramp 0 -> 2x over 2 s: resolution 0.033x, metrics.ramp_resolution_over_break_force). NotMeasured (FAIL) if it never broke or was gone before the force"}
+      - {id: G3, level: G, metric: metrics.joint_exists_end, op: "==", value: 1, backend: physx, when: {control: none, lens_collisions: true, force_factor: 0.5},
+         why: "pulled with 0.5x the break force the joint does not break (TEST_PLAN R8: not below the threshold)"}
+      - {id: G3N, level: G, metric: metrics.joint_exists_end, op: "==", value: 1, backend: newton, when: {control: none, lens_collisions: true, force_factor: 0.5},
+         why: "same as G3 on Newton (separate id: G3 is a strict xfail on PhysX)"}
+      - {id: G3L, level: G, metric: metrics.joint_exists_end, op: "==", value: 1, when: {lens_collisions: false, force_factor: 0.01},
+         why: "pulled with 1% of OmniGibson's break force (50 N), lens collisions off, the attachment does not break (TEST_PLAN R8: not below the threshold). A pull the reference can hold: PhysX breaks at breakForce / 31.6 = 158 N (TEST_PLAN 11 R8), Newton never broke. Configs: the unweakened twin (info, must pass) and the weak_break negative control (joint made with a fraction of the break force, judged against the nominal 5000 N: must FAIL)"}
+      - {id: G4, level: G, metric: metrics.pred_mismatch_steps, op: "==", value: 0, backend: physx, when: {control: none, lens_collisions: true},
+         why: "AttachedTo agrees with the truth (joint prim exists AND lens within 1 cm of the snapped pose) at every step outside the force phase (hold, carry, post), 2 grace steps after a transition. The in-pull disagreement of a stretched soft weld is I12 (review2 M-5)"}
+      - {id: G4N, level: G, metric: metrics.pred_mismatch_steps, op: "==", value: 0, backend: newton, when: {control: none, lens_collisions: true},
+         why: "same as G4 on Newton (separate id: strict xfail)"}
+      - {id: G1bC, level: G, metric: metrics.settle_offset_mm, op: "<=", value: 2.0, when: {control: unattached},
+         why: "negative control (lens only placed, not attached; collisions off): same as G1b, must FAIL"}
+      - {id: G1C, level: G, metric: metrics.drift_p99_mm, op: "<=", value: 2.0, when: {control: unattached},
+         why: "negative control (unattached): same as G1, must FAIL"}
+      - {id: I1, level: I, metric: metrics.separated_end, why: "lens > 1 cm from its pre-force pose at the end (whatever removed it)"}
+      - {id: I2, level: I, metric: metrics.joint_exists_end, why: "joint prim still there at the end"}
+      - {id: I3, level: I, metric: metrics.joint_break_force_over_break_force, why: "commanded force / breakForce when the joint prim disappeared (info in the collisions-off config: PhysX ~1/30, see TEST_PLAN 11 R8)"}
+      - {id: I4, level: I, metric: metrics.load_stretch_max_mm, why: "largest lens displacement under load while the joint existed"}
+      - {id: I5, level: I, metric: metrics.joint_lost_time_s, why: "time after the attach when the joint prim disappeared (any phase)"}
+      - {id: I6, level: I, metric: metrics.ramp_resolution_over_break_force, why: "force step of the ramp per sim step / breakForce"}
+      - {id: I7, level: I, metric: metrics.settle_rotation_deg}
+      - {id: I8, level: I, metric: metrics.rotation_p99_deg}
+      - {id: I9, level: I, metric: metrics.parent_tracking_pos_mm, why: "camera drive tracking error at the end of the motion"}
+      - {id: I10, level: I, metric: perf.ms_per_step_mean}
+      - {id: I12, level: I, metric: metrics.pred_mismatch_steps_force, why: "AttachedTo vs truth disagreements during the pull (a soft weld stretched > 1 cm while still present)"}
+    xfail:
+      G1b: "OmniGibson default (lens collisions on), both backends: PhysX: the overlapping lens-camera contact pushes the lens off one step after the attach and the joint breaks (joint gone at 0.067 s), settle offset 535 mm; Newton: the contact plus the soft weld leave the lens 13.2 mm / 9 deg off its seat (with collisions off: Newton 5.3 mm sag, PhysX 0.000 mm). r8 smoke 1202 (scratchpad fix2_rigid/r8 px_on_2, nw_on_2)"
+      G1: "OmniGibson default: PhysX lens already gone (drift p99 699 mm); Newton 2.19 mm p99 during the carry (the 13 mm offset of G1b moves with gravity as the camera rolls; collisions off: 5.3 mm). Same smokes as G1b"
+      G6: "PhysX, OmniGibson default: the lens-camera contact breaks the attachment joint one step after the attach (joint_lost_before_force = 1, at 0.067 s), i.e. every task that attaches two overlapping objects loses the attachment at once; Newton keeps the joint (G6N passes)"
+      G2: "OmniGibson default: PhysX: the joint is already gone before the pull (NotMeasured); Newton: the weld is a soft spring (about 5 kN/m), the pull reaches the 5 cm stop at ~0.05x the break force and the joint never breaks (broke_under_force 0, joint_exists_end 1)"
+      G5: "OmniGibson default: PhysX: joint gone before the pull (NotMeasured); Newton: never breaks (NotMeasured). With collisions off PhysX breaks at breakForce / (solver position iterations): 0.0317x with 32 iterations (OmniGibson default) and 0.0167x with 64 (diag_solver_iters smokes, ramp resolution 0.0017x; scratchpad fix2_rigid/r8 px_diag32 / px_diag64), so the rule would fail there too"
+      G3: "PhysX, OmniGibson default: the joint is gone before the 0.5x pull (contact push-out, see G6), joint_exists_end 0"
+      G4N: "Newton, OmniGibson default: the lens sits 13 mm off its seat (> the 1 cm truth band) with the joint present and AttachedTo True: 161 mismatching steps outside the pull (nw_on_2); PhysX 0 (joint and predicate both gone)"
+
+  # ---- B2 robot grasp (2026-12-02) ----
+  b2_robot_grasp:
+    rules:
+      - {id: H1, level: H, metric: invariants.nonfinite_hold_steps, op: "==", value: 0, why: "no NaN / inf in the held object's pose"}
+      - {id: G1, level: G, metric: metrics.success_rate_reached, op: ">=", value: 1.0, when: {grasping_mode: sticky},
+         why: "TEST_PLAN B2: grasp success rate not below PhysX's. The judge compares one run at a time, so the PhysX rate enters as a measured number: PhysX (reference, sticky) lifted and held 12/12 tries that reached the grasp check (b2_robot_grasp_1202_1757 main_physx/controlnone/r0: 9/9, box / cologne / apple x 3; 1202 smoke: 3/3), so the gate is p_ref = 1.0 (not loosened for sample size: a single failed try fails the run)"}
+      - {id: G1ph, level: G, metric: metrics.success_rate_reached, op: ">=", value: 0.75, when: {grasping_mode: physical},
+         note: "value = p_ph, the PhysX physical rate itself (rule set in advance: no sample-size allowance; p_ph < 0.5 = fix the test, do not gate). Measured 2026-12-03 23:29 (ws, f169488d4, ws_1203_b2phys r0): 6 of 8 reached tries (box 3/3, cologne 1/2, apple 2/3; the 9th try is a planner failure, not counted). The diagnostic run b2f_px with the same code gave the same 9 tries step for step, so PhysX is repeatable here. The 2 PhysX failures are a blow-up at first finger contact (hand and object thrown together, object ends on the floor), unexplained, kept as failures. History: before the 2026-12-03 night fix PhysX was 3/9 (the old check refused clamps with one finger at a joint stop; an object thrown up could count as a success). Newton physical: the fingers touch but squeeze ~1 N (stock OmniGibson Newton gripper gains kp 30 / kd 3, robots/robot.py BACKEND_POSITION_GAINS; PhysX 1e7 / 1e5, ~60-130 N) and nothing is lifted",
+         why: "same requirement as G1 with a purely physical grasp (robot grasping_mode physical: no assist joint, the object is held only by finger contact + friction under the finger drives; apparatus A:no_assist_joint and A:grasping_mode_used check that). Same rule as G1: value = the PhysX reference rate itself. Same success truth (and the grasp itself must have succeeded) and the same 'reached the grasp check' denominator; the physical grasp check = both finger links touch the object and the fingers stopped > 2 mm apart (cases/b2_robot_grasp.py physical_check; one finger may stand at a joint stop)"}
+      - {id: G2, level: G, metric: metrics.max_slip_mm_box, op: "<=", value: 10.0, when: {grasping_mode: sticky},
+         why: "TEST_PLAN B2: a lifted object moves <= 1 cm in the end-effector frame during the 10 s hold (max over lifted tries; NotMeasured, i.e. FAIL, when no try lifted the box; the drop control opens the hand, the object falls)"}
+      - {id: G3, level: G, metric: metrics.max_slip_mm_cologne, op: "<=", value: 10.0, when: {grasping_mode: sticky}, why: "same as G2 for the cologne bottle"}
+      - {id: G2ph, level: G, metric: metrics.max_slip_mm_box, op: "<=", value: 10.0, when: {grasping_mode: physical},
+         why: "same as G2 with the physical grasp (TEST_PLAN B2's 1 cm, not calibrated: the PhysX physical smoke must pass it, else suspect the test first). Here slip is real slip of the box between the fingers (friction), which is what TEST_PLAN B2 asks about"}
+      - {id: G3ph, level: G, metric: metrics.max_slip_mm_cologne, op: "<=", value: 10.0, when: {grasping_mode: physical}, why: "same as G2ph for the cologne bottle"}
+      - {id: I1, level: I, metric: metrics.max_slip_mm_apple,
+         why: "apple slip, not gated (both grasping modes): on PhysX (reference) the sticky grasp closes the fingers 5 mm into the round apple and it moves 6-46 mm in the hand during the 10 s hold (b2_robot_grasp_1202_1757: 8.6 / 6.3 / 45.8 mm), so the 1 cm budget is a sticky-grasp artifact there, not a physics comparison; physical mode: a top pinch of a sphere, recorded until PhysX physical data exist"}
+      - {id: I2, level: I, metric: metrics.max_penetration_mm, why: "deepest finger hull vertex inside an object hull (or the reverse) during the hold; convex-hull vertex test = lower bound"}
+      - {id: I3, level: I, metric: metrics.success_rate_box}
+      - {id: I4, level: I, metric: metrics.success_rate_cologne}
+      - {id: I5, level: I, metric: metrics.success_rate_apple}
+      - {id: I6, level: I, metric: metrics.grasp_primitive_ok_rate, why: "tries where the GRASP primitive itself reported success (sticky: its in-hand check; physical: the case's grasp check, both fingers on the object)"}
+      - {id: I7, level: I, metric: metrics.n_lifted}
+      - {id: I8, level: I, metric: perf.mean_try_s}
+      - {id: I9, level: I, metric: perf.ms_per_step_mean}
+      - {id: I10, level: I, metric: perf.rss_peak_mb, why: "PhysX peaks at ~9.2 GB (plan: memory_mb 9500 on PhysX entries)"}
+      - {id: I11, level: I, metric: metrics.reach_rate, why: "tries where the primitive got as far as 'Checking grasp' (planner / navigation succeeded)"}
+      - {id: I12, level: I, metric: metrics.success_rate, why: "lifted and held over ALL tries (planner failures included)"}
+      - {id: I14, level: I, metric: metrics.grasping_mode_used, why: "robot.grasping_mode the run really used (gated by apparatus A:grasping_mode_used)"}
+      - {id: I16, level: I, metric: metrics.grip_force_n, why: "physical mode: the squeeze the finger drives apply at the grasp check (mean of the two measured finger joint efforts, N; median over tries that reached the check). Explains a physical-grasp failure: weight / (2 x friction 1.0) is what the fingers must at least squeeze (box 0.5 kg: 2.5 N)"}
+      - {id: I15, level: I, metric: metrics.max_lift_slip_mm, why: "object motion in the hand frame during the 15 cm lift (grasp check -> end of lift), max over tries past the grasp; physical mode: slip under the lift's acceleration"}
+      - {id: I13, level: I, metric: metrics.compat_shims, why: "OmniGibson / cuRobo / warp shims applied in-process (cases/_bi_common.apply_primitive_compat): B2 runs on a patched stack; stock OmniGibson d9933a807 cannot run the primitives (get_world_scale removed in #2329 on both backends; CUDA-device tensors on Newton)"}

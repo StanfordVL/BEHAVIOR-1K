@@ -1,0 +1,11 @@
+# D3 Covered threshold for visual particles (step 5, 2026-12-02). Both backends, repeat 3; default threshold (1) and an
+# in-process override (3) to check the rule is a count >= T; off-by-one expectation as negative control; one Kit video.
+# FINAL plan, Generated from physics_suite/plans/d3_covered_threshold.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 5a035b8fcbd8ba71
+name: d3_covered_threshold
+requirement: Covered(obj, dust) is True exactly when at least VISUAL_PARTICLE_THRESHOLD dust particles sit on obj.
+timeout_s: 900
+runs:
+  - {case: d3_covered_threshold, checkouts: [main], backends: [newton, physx], grid: {threshold: [default, 3]}, repeat: 3}
+  - {case: d3_covered_threshold, checkouts: [main], backends: [newton, physx], grid: {expect_offset: [1]}, expect: fail, fail_rules: [G1], why: 'negative control: off-by-one expectation'}
+  - {case: d3_covered_threshold, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

@@ -1,0 +1,14 @@
+# B1 robot stands on the floor (step 5): R1Pro on the Rs_int floor, still 30 s, drive 1 m, turn 90 deg.
+# Robot configured as the challenge eval robot (omnigibson/eval/r1pro.yaml velocity base controller, 250 kg base link).
+# Negative controls: spawned 5 cm above the floor with scoring from t=0 (drop), commanded distance 25% short of the
+# executed one (overdrive); both must FAIL. One Kit video (Newton).
+# FINAL plan, Generated from physics_suite/plans/b1_robot_stand.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 055f3f25ed475e9e
+name: b1_robot_stand
+requirement: R1Pro stands still on the floor (drift <= 1 cm, OnTop true) and its base drives 1 m / turns 90 deg as commanded (distance error <= 5%).
+timeout_s: 1800
+runs:
+  - {case: b1_robot_stand, checkouts: [main], backends: [newton, physx], grid: {control: [none]}, repeat: 3}
+  - {case: b1_robot_stand, checkouts: [main], backends: [newton, physx], grid: {control: [drop]}, expect: fail, fail_rules: [G1, G1C], why: 'negative control: robot spawned 5 cm above the floor, scored at once (still-drift rule must fail)'}
+  - {case: b1_robot_stand, checkouts: [main], backends: [newton, physx], grid: {control: [overdrive]}, expect: fail, fail_rules: [G4, G4C], why: 'negative control: driven 25% longer than commanded (distance-error rule must fail)'}
+  - {case: b1_robot_stand, checkouts: [main], backends: [newton], grid: {control: [none], render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

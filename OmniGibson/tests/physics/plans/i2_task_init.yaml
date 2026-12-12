@@ -1,0 +1,17 @@
+# I2 task initial states (step 5): a SAMPLE of 4 B100 tasks (4 of the 7 challenge scenes), template instance each, 10 s
+# still. Trimmed from 7: a big house takes ~35 min per Newton run (model build + MuJoCo conversion ~10 min each). One config = one task, repeat 1 per task (each task is its own scene; deviation from "all B100").
+# Negative control: one init object moved 0.6 m sideways / 0.3 m up at t=0 (must FAIL). One gl video (Newton).
+# Fix round 2: G0 (all :init true right after the settle) and G2 (no task object moves > 1 cm, every env step) are gated
+# (review2 B-4); the sample is fixed (not rotated per batch: per-task xfails / comparisons need the same tasks).
+# PhysX runs are on Kit (~7.5-7.8 GB RSS): memory_mb 9500.
+# FINAL plan, Generated from physics_suite/plans/i2_task_init.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 883e6c3b32a4752a
+name: i2_task_init
+requirement: Every BDDL :init condition of a loaded challenge task instance (a sample of B100 tasks) holds after OmniGibson's settle and still holds, with no task object moving > 1 cm, after 10 s of doing nothing.
+timeout_s: 3600
+runs:
+  - {case: i2_task_init, checkouts: [main], backends: [newton], grid: {task: [sorting_vegetables, sorting_books_on_shelf, putting_dirty_dishes_in_sink, make_gift_bags_for_baby_showers], control: [none]}}
+  - {case: i2_task_init, checkouts: [main], backends: [physx], grid: {task: [sorting_vegetables, sorting_books_on_shelf, putting_dirty_dishes_in_sink, make_gift_bags_for_baby_showers], control: [none]}, memory_mb: 9500}
+  - {case: i2_task_init, checkouts: [main], backends: [newton], grid: {task: [make_gift_bags_for_baby_showers], control: [perturb]}, expect: fail, fail_rules: [G1], why: 'negative control: one init object moved'}
+  - {case: i2_task_init, checkouts: [main], backends: [physx], grid: {task: [make_gift_bags_for_baby_showers], control: [perturb]}, expect: fail, fail_rules: [G1], why: 'negative control: one init object moved', memory_mb: 9500}
+  - {case: i2_task_init, checkouts: [main], backends: [newton], grid: {task: [make_gift_bags_for_baby_showers], control: [none], render: [gl]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=gl: Newton''s OpenGL viewer, ~2 GB less memory than Kit): not a gate'}

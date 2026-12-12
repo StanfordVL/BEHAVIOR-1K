@@ -1,0 +1,13 @@
+# R6 Inside (review fix round): one trial per process, repeated across processes; Inside judged against geometry
+# (>= 50% of the bowl's hull points in the cabinet's fillable interior volume; outer-AABB truth recorded as a second
+# opinion). Negative control: bowl placed on top of the cabinet.
+# FINAL plan, Generated from physics_suite/plans/r6_inside.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: ba511fcd9cd30377
+name: r6_inside
+requirement: A bowl placed inside a cabinet stays inside and is reported Inside, every time (mirror of the flaky test_inside, judged against geometry).
+timeout_s: 900
+runs:
+  - {case: r6_inside, checkouts: [main], backends: [newton], repeat: 10}
+  - {case: r6_inside, checkouts: [main], backends: [physx], repeat: 3}
+  - {case: r6_inside, checkouts: [main], backends: [newton, physx], grid: {place: [on_top]}, expect: fail, fail_rules: [G2], why: 'negative control: bowl on top of the cabinet'}
+  - {case: r6_inside, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

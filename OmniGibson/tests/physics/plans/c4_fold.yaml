@@ -1,0 +1,15 @@
+# C4 fold + C5 pinch-lift-hold (Newton VBD cloth, #2400, on main). PhysX: not run (cloth unsupported on PhysX, #2042).
+# Gating configurations run 3 times (2 without rendering + 1 with Kit video); one negative control each.
+# C4 grab_mode mass0: at the PR head of review smoke 1202_0321 the set_particle_positions() hold lasted only the first
+# physics step of a sim step, so in hold mode the carried edge missed its target by 2.9 cm; mass0 reached it exactly.
+# (Still so at PR head 83c1592dc. apparatus A:grab_followed_target checks the carried edge was where it was put after
+# every fold step.)
+# FINAL plan, Generated from physics_suite/plans/c4_c5_cloth.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 0ce37b50f6989356
+name: c4_fold
+requirement: 'A cloth folded in half becomes Folded and stays folded at rest (folded: 34 tasks, unfolded: 7).'
+timeout_s: 3600
+runs:
+  - {case: c4_fold, checkouts: [main], backends: [newton], grid: {cloth: [carpet], render: [none]}, params: {grab_mode: mass0}, repeat: 2}
+  - {case: c4_fold, checkouts: [main], backends: [newton], grid: {cloth: [carpet], render: [kit]}, params: {grab_mode: mass0, kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD for Kit, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: c4_fold, checkouts: [main], backends: [newton], grid: {cloth: [carpet], render: [none], fold_frac: [0.0]}, params: {grab_mode: mass0}, expect: fail, fail_rules: [G4, G5], why: 'negative control: the edge is lifted and put back, not folded'}
