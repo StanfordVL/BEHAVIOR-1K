@@ -449,6 +449,8 @@ if [ "$OMNIGIBSON" = true ]; then
 
     # Override isaacsim-core's older newton pin; keep in sync with extras_require["newton"] in OmniGibson/setup.py
     # newton 1.9 needs warp-lang >= 1.19, newer than the omni.warp.core Kit bundles (1.17.0)
+    # Its mujoco-core shares the mujoco/ package dir with the older newton's mujoco, so remove that one first
+    python -m pip uninstall -y mujoco
     python -m pip install "newton[sim]==1.9.0" "warp-lang==1.19.0"
 
     echo "OmniGibson installation completed successfully!"

@@ -221,7 +221,10 @@ jobs:
       # isaacsim-core pins an older newton; install OmniGibson's pin on top (as setup.sh does)
       - name: Install Newton
         if: matrix.backend == 'newton'
-        run: conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
+        run: |
+          # newton 1.9's mujoco-core shares the mujoco/ package dir with the image's older mujoco
+          conda run -n "$CONDA_ENV" --no-capture-output pip uninstall -y mujoco
+          conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
 
       - name: Print env
         run: printenv
