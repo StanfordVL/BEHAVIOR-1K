@@ -7,6 +7,7 @@ Shared base for render backends built on Newton's standalone viewers, for Newton
 
 Both give VisionSensor ``rgb`` capture through headless viewers shared between camera resources, synced to a camera
 prim's world pose on capture.
+Windowed runs also have a separate native viewer for navigation and keyboard input.
 
 Only ``rgb`` is supported: neither viewer has an equivalent to Replicator's
 depth/segmentation/bbox/optical-flow/pointcloud annotators, so ``create_annotator()`` raises for any
@@ -17,12 +18,14 @@ import math
 
 import numpy as np
 import torch as th
+import warp as wp
 
 import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
+from omnigibson.macros import gm
 from omnigibson.render_backends.base import RenderBackend
-from omnigibson.utils.ui_utils import create_module_logger
+from omnigibson.utils.ui_utils import PygletKeyboard, create_module_logger
 from omnigibson.utils.usd_utils import get_world_pose
 
 log = create_module_logger(module_name=__name__)
@@ -33,10 +36,7 @@ _LOCAL_FORWARD = th.tensor([0.0, 0.0, -1.0])
 
 
 class _NewtonCameraResource:
-    """One USD camera prim's live world pose, rendered through its backend's headless viewer.
-
-    The viewer is NOT private to this resource: every resource of the same resolution shares a viewer.
-    """
+    """Track a USD camera prim for sensor capture or the interactive viewer."""
 
     def __init__(self, backend, prim_path, resolution):
         self.backend = backend
@@ -69,12 +69,10 @@ class _NewtonCameraResource:
             return math.degrees(2.0 * math.atan(math.tan(horizontal_fov / 2.0) / aspect))
         return None
 
-    def _sync_camera(self):
-        from pyglet.math import Vec3 as PyVec3
-
-        pos, quat = get_world_pose(self.prim_path)
+    def _sync_camera(self, pose=None):
+        pos, quat = get_world_pose(self.prim_path) if pose is None else pose
         forward = T.quat_apply(quat, _LOCAL_FORWARD.to(quat.device))
-        self._viewer.camera.pos = PyVec3(*pos.tolist())
+        self._viewer.camera.pos = lazy.pyglet.math.Vec3(*pos.tolist())
         self._viewer.camera.look_at((pos + forward).tolist())
         # ViewerRTX only pushes the camera to the renderer when it is flagged dirty
         self._viewer._camera_dirty = True
@@ -94,7 +92,7 @@ class _NewtonCameraResource:
         self._viewer.end_frame()
 
         # (H, W, 3) uint8, host copy regardless of the viewer's own rendering device.
-        rgb = self._viewer.get_frame().numpy()
+        rgb = self.backend._read_viewer_rgb(self._viewer)
         # Match Replicator's "rgb" annotator convention (RGBA, not RGB). The end frame is always opaque in Newton.
         h, w, _ = rgb.shape
         rgba = np.empty((h, w, 4), dtype=np.uint8)
@@ -115,8 +113,6 @@ def _log_fluid_surfaces(viewer, backend):
 
     MPM particles are ~2 cm beads at the default radius, so log_state()'s particle spheres read as a pile of marbles.
     """
-    import warp as wp
-
     meshes = backend.get_fluid_surface_meshes()
     # A system with no reconstructable surface (e.g. a few isolated droplets) still needs drawing as particles
     bare = {instancer_path for instancer_path, mesh in meshes.items() if mesh is None}
@@ -186,6 +182,9 @@ class NewtonViewerRenderBackend(RenderBackend):
         super().__init__(sim=sim)
         # Offscreen viewers shared between camera resources, keyed by _get_viewer()'s viewer key.
         self._shared_viewers = {}
+        self._interactive_camera = None
+        self._interactive_pose = None
+        self._keyboard = PygletKeyboard()
 
     def _get_viewer(self, width, height, fov=None):
         """
@@ -205,18 +204,24 @@ class NewtonViewerRenderBackend(RenderBackend):
             ViewerGL or ViewerRTX: Shared viewer for this key, bound to the current Newton model
         """
         key = (width, height, None if fov is None else round(fov, 3)) if self.fov_fixed_at_build else (width, height)
+        viewer = self._ensure_model_viewer(self._shared_viewers.get(key), width, height, fov, headless=True)
+        self._shared_viewers[key] = viewer
+        return viewer
+
+    def _ensure_model_viewer(self, viewer, width, height, fov, *, headless):
+        """Create or rebind a viewer for the current Newton model."""
         model = self.sim.physics_backend._model
-        viewer = self._shared_viewers.get(key)
         if viewer is not None and viewer.model is not model:
             # Model was rebuilt (dynamic object add/remove): a viewer still bound to the
             # old one renders stale geometry.
+            if not headless:
+                self._keyboard.bind(None)
             viewer = self._rebind_viewer(viewer, model)
             if viewer is not None:
                 # set_model() destroyed the meshes _log_fluid_surfaces() logged
                 viewer._og_fluid_surfaces = {}
         if viewer is None:
-            # _sync_camera() poses the camera from the tracked prim before every capture
-            viewer = self._create_viewer(width=width, height=height)
+            viewer = self._create_viewer(width=width, height=height, headless=headless)
             viewer.set_model(model)
             # Render the model's baked-in visual shapes (physics_backends/newton_visuals.py), not its collision shapes
             viewer.show_collision = False
@@ -224,17 +229,17 @@ class NewtonViewerRenderBackend(RenderBackend):
             if fov is not None:
                 # ViewerRTX reads this once, when it initializes on the first end_frame()
                 viewer.camera.fov = fov
-            self._shared_viewers[key] = viewer
         return viewer
 
-    def _create_viewer(self, width, height):
+    def _create_viewer(self, width, height, *, headless=True):
         """
         Args:
             width (int): Viewer width in pixels
             height (int): Viewer height in pixels
+            headless (bool): Whether to create an offscreen viewer
 
         Returns:
-            ViewerGL or ViewerRTX: New headless viewer, not yet bound to a model
+            ViewerGL or ViewerRTX: New viewer, not yet bound to a model
         """
         raise NotImplementedError()
 
@@ -249,9 +254,73 @@ class NewtonViewerRenderBackend(RenderBackend):
         """
         raise NotImplementedError()
 
+    @property
+    def viewer_window(self):
+        return self._keyboard.window
+
+    def set_keyboard_callback(self, callback):
+        self._keyboard.callback = callback
+
+    def _window_for_viewer(self, viewer):
+        raise NotImplementedError()
+
+    def _read_viewer_rgb(self, viewer):
+        return viewer.get_frame().numpy()
+
     def render(self):
-        # Nothing to tick globally: each camera resource renders on-demand in get_modality_data().
-        pass
+        """
+        Draw the interactive window and handle its input in windowed runs.
+        Camera observations are rendered on demand through offscreen viewers in both modes.
+        """
+        sensor = self.sim.viewer_camera
+        physics = self.sim.physics_backend
+        if gm.HEADLESS or sensor is None or physics._model is None or not any(s.initialized for s in self.sim.scenes):
+            return
+
+        # Keep a dedicated viewer so sensor captures cannot move the interactive camera.
+        if self._interactive_camera is None:
+            self._interactive_camera = _NewtonCameraResource(
+                self, sensor.prim_path, (sensor.image_width, sensor.image_height)
+            )
+        camera = self._interactive_camera
+        viewer = camera._viewer
+        if viewer is None or viewer.model is not physics._model:
+            camera._viewer = self._ensure_model_viewer(
+                viewer, camera.width, camera.height, camera._vertical_fov(), headless=False
+            )
+            if camera._viewer is not viewer:
+                self._interactive_pose = None
+            viewer = camera._viewer
+
+        # Apply changes to the USD camera pose and preserve mouse navigation between them.
+        pose = get_world_pose(camera.prim_path)
+        values = (tuple(pose[0].tolist()), tuple(pose[1].tolist()))
+        if values != self._interactive_pose:
+            camera._sync_camera(pose)
+            self._interactive_pose = values
+
+        # OpenGL has a window before drawing. OVRTX creates it during the first frame.
+        self._keyboard.bind(self._window_for_viewer(viewer))
+        viewer.begin_frame(self.sim.current_time)
+        viewer.log_state(physics._state_0)
+        _log_fluid_surfaces(viewer, physics)
+        viewer.end_frame()
+        self._keyboard.bind(self._window_for_viewer(viewer))
+        if self._keyboard.exit_requested or not viewer.is_running():
+            self.close()
+            raise SystemExit(0)
+
+    def close(self):
+        window = self._keyboard.window
+        self._keyboard.bind(None)
+        self._keyboard.callback = None
+        if self._interactive_camera is not None:
+            if self._interactive_camera._viewer is not None:
+                if window is not None and window.context is not None:
+                    window.switch_to()
+                self._interactive_camera._viewer.close()
+            self._interactive_camera = None
+            self._interactive_pose = None
 
     def create_camera_resource(self, prim_path, resolution, force_new=False):
         return _NewtonCameraResource(self, prim_path, resolution)

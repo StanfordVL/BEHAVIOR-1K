@@ -163,6 +163,70 @@ class KeyboardEventHandler:
         cls.KEYBOARD_CALLBACKS.get(f"{controller}_{button}", lambda: None)()
 
 
+class PygletKeyboard:
+    """
+    Translate Pyglet window events into OmniGibson keyboard events.
+
+    The Warp, OpenGL, and OVRTX viewers use this adapter to pass keyboard input
+    to KeyboardRobotController for robot teleoperation.
+
+    The callback receives an event type and key name and returns True to consume the event.
+    Escape sets exit_requested so the viewer can close after dispatching events.
+    """
+
+    _KEY_NAMES = {
+        **{f"_{i}": f"KEY_{i}" for i in range(10)},
+        "BRACKETLEFT": "LEFT_BRACKET",
+        "BRACKETRIGHT": "RIGHT_BRACKET",
+    }
+
+    def __init__(self):
+        self.window = None
+        self.callback = None
+        self.exit_requested = False
+        self._pressed = {}
+
+    def bind(self, window):
+        """Move the handlers to a new window, or detach them when passed None."""
+        if window is self.window:
+            return
+        self.on_deactivate()
+        if self.window is not None:
+            self.window.remove_handlers(self)
+        self.window = window
+        self.exit_requested = False
+        if window is not None:
+            window.push_handlers(self)
+
+    def on_key_press(self, symbol, modifiers):
+        """Forward a press or repeat and track keys consumed by the callback."""
+        key = lazy.pyglet.window.key
+        if symbol == key.ESCAPE:
+            self.exit_requested = True
+            return lazy.pyglet.event.EVENT_HANDLED
+        name = key.symbol_string(symbol)
+        name = self._KEY_NAMES.get(name, name)
+        event_type = "KEY_REPEAT" if symbol in self._pressed else "KEY_PRESS"
+        if self.callback is not None and self.callback(event_type, name):
+            self._pressed.pop(symbol, None)
+            self._pressed[symbol] = name
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_key_release(self, symbol, modifiers):
+        """Forward the release of a key previously consumed by the callback."""
+        name = self._pressed.pop(symbol, None)
+        if name is not None and self.callback is not None:
+            self.callback("KEY_RELEASE", name)
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_deactivate(self):
+        """Release held keys when the window loses focus or is detached."""
+        if self.callback is not None:
+            for name in self._pressed.values():
+                self.callback("KEY_RELEASE", name)
+        self._pressed.clear()
+
+
 @contextlib.contextmanager
 def suppress_omni_log(channels):
     """

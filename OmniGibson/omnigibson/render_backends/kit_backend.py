@@ -19,11 +19,13 @@ import socket
 import sys
 import tempfile
 import traceback
+import warnings
 from contextlib import nullcontext
 from pathlib import Path
 
 import torch as th
 import warp as wp
+from numba.core.errors import NumbaPerformanceWarning
 
 import omnigibson as og
 import omnigibson.lazy as lazy
@@ -31,6 +33,8 @@ from omnigibson.macros import create_module_macros, gm
 from omnigibson.render_backends.base import RenderBackend
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import LightingMode
+from omnigibson.utils.physx_utils import bind_material
+from omnigibson.utils.render_utils import create_pbr_material
 from omnigibson.utils.ui_utils import create_module_logger, logo_small
 
 # Create module logger
@@ -187,14 +191,7 @@ def launch_kit_app():
 
         # Omni's logging is super annoying and overly verbose, so suppress it by modifying the logging levels
         if not gm.DEBUG:
-            import warnings
-
-            try:
-                from numba.core.errors import NumbaPerformanceWarning
-
-                warnings.simplefilter("ignore", category=NumbaPerformanceWarning)
-            except ImportError:
-                pass
+            warnings.simplefilter("ignore", category=NumbaPerformanceWarning)
 
             # Find a more elegant way to prune omni logging
             if gm.NO_OMNI_LOGS:
@@ -384,6 +381,26 @@ class KitRenderBackend(RenderBackend):
         super().__init__(sim=sim)
         # update_rendered_poses()'s per-body cache: (prim_paths it was built for, Fabric paths, authored world scales)
         self._body_pose_cache = None
+        self._keyboard_subscription = None
+
+    def set_keyboard_callback(self, callback):
+        if self._keyboard_subscription is not None:
+            interface, keyboard, subscription = self._keyboard_subscription
+            interface.unsubscribe_to_keyboard_events(keyboard, subscription)
+            self._keyboard_subscription = None
+        if callback is not None:
+            interface = lazy.carb.input.acquire_input_interface()
+            keyboard = lazy.omni.appwindow.get_default_app_window().get_keyboard()
+
+            def on_keyboard_event(event):
+                callback(str(event.type).split(".")[-1], str(event.input).split(".")[-1])
+                return True
+
+            subscription = interface.subscribe_to_keyboard_events(keyboard, on_keyboard_event)
+            self._keyboard_subscription = (interface, keyboard, subscription)
+
+    def close(self):
+        self.set_keyboard_callback(None)
 
     def apply_renderer_settings(self):
         self.sim._set_renderer_settings()
@@ -432,9 +449,6 @@ class KitRenderBackend(RenderBackend):
     # render backend.
 
     def create_default_pbr_material(self, scope_path, material_path, target_prim_path):
-        from omnigibson.utils.physx_utils import bind_material
-        from omnigibson.utils.render_utils import create_pbr_material
-
         with self.sim.editing_usd():
             self.sim.stage.DefinePrim(scope_path, "Scope")
         create_pbr_material(prim_path=material_path)

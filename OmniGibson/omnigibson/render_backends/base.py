@@ -52,6 +52,12 @@ class RenderBackend(ABC):
         """Return the backend's open Pyglet window for keyboard input, if available."""
         return None
 
+    def set_keyboard_callback(self, callback):
+        """
+        Install a callback taking (event_type, key_name) and returning True for handled keys.
+        """
+        raise NotImplementedError("This render backend does not provide keyboard input.")
+
     def set_viewer_camera_frames(self, frames=(), *, named_frames=None):
         """Display RGB images or an iterable of (name, RGB image) pairs in the viewer's camera dock."""
 
