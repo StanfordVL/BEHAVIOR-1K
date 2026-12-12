@@ -95,24 +95,24 @@ def main(random_selection=False, headless=False, short_exec=False):
         orientation=th.tensor([-0.23898481, 0.48475231, 0.75464013, -0.37204802]),
     )
 
-    # Create teleop controller
-    action_generator = KeyboardRobotController(robot=robot)
-
-    # Print out relevant keyboard info if using keyboard teleop
-    action_generator.print_keyboard_teleop_info()
+    teleop = not (headless or gm.HEADLESS or random_selection)
+    if teleop:
+        action_generator = KeyboardRobotController(robot=robot)
+        action_generator.print_keyboard_teleop_info()
 
     # Other helpful user info
     print("Running demo with grasping mode {}.".format(grasping_mode))
-    print("Press ESC to quit")
+    if teleop:
+        print("Press ESC to quit")
 
     # Loop control until user quits
     max_steps = -1 if not short_exec else 100
     step = 0
     while step != max_steps:
-        if random_selection:
+        if not teleop:
             # Sample new random action every 30 steps
             if step % 30 == 0:
-                random_action = action_generator.get_random_action() * 0.05
+                random_action = (th.rand(robot.action_dim, device=og.sim.device) * 2 - 1) * 0.05
             action = random_action
         else:
             action = action_generator.get_teleop_action()
