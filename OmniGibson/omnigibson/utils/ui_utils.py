@@ -163,6 +163,70 @@ class KeyboardEventHandler:
         cls.KEYBOARD_CALLBACKS.get(f"{controller}_{button}", lambda: None)()
 
 
+class PygletKeyboard:
+    """
+    Translate Pyglet window events into OmniGibson keyboard events.
+
+    The Warp, OpenGL, and OVRTX viewers use this adapter to pass keyboard input
+    to KeyboardRobotController for robot teleoperation.
+
+    The callback receives an event type and key name and returns True to consume the event.
+    Escape sets exit_requested so the viewer can close after dispatching events.
+    """
+
+    _KEY_NAMES = {
+        **{f"_{i}": f"KEY_{i}" for i in range(10)},
+        "BRACKETLEFT": "LEFT_BRACKET",
+        "BRACKETRIGHT": "RIGHT_BRACKET",
+    }
+
+    def __init__(self):
+        self.window = None
+        self.callback = None
+        self.exit_requested = False
+        self._pressed = {}
+
+    def bind(self, window):
+        """Move the handlers to a new window, or detach them when passed None."""
+        if window is self.window:
+            return
+        self.on_deactivate()
+        if self.window is not None:
+            self.window.remove_handlers(self)
+        self.window = window
+        self.exit_requested = False
+        if window is not None:
+            window.push_handlers(self)
+
+    def on_key_press(self, symbol, modifiers):
+        """Forward a press or repeat and track keys consumed by the callback."""
+        key = lazy.pyglet.window.key
+        if symbol == key.ESCAPE:
+            self.exit_requested = True
+            return lazy.pyglet.event.EVENT_HANDLED
+        name = key.symbol_string(symbol)
+        name = self._KEY_NAMES.get(name, name)
+        event_type = "KEY_REPEAT" if symbol in self._pressed else "KEY_PRESS"
+        if self.callback is not None and self.callback(event_type, name):
+            self._pressed.pop(symbol, None)
+            self._pressed[symbol] = name
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_key_release(self, symbol, modifiers):
+        """Forward the release of a key previously consumed by the callback."""
+        name = self._pressed.pop(symbol, None)
+        if name is not None and self.callback is not None:
+            self.callback("KEY_RELEASE", name)
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_deactivate(self):
+        """Release held keys when the window loses focus or is detached."""
+        if self.callback is not None:
+            for name in self._pressed.values():
+                self.callback("KEY_RELEASE", name)
+        self._pressed.clear()
+
+
 @contextlib.contextmanager
 def suppress_omni_log(channels):
     """
@@ -293,24 +357,13 @@ class KeyboardRobotController:
     Simple class for controlling OmniGibson robots using keyboard commands
     """
 
-    # pyglet key names (pyglet.window.key.symbol_string) that differ from carb.input.KeyboardInput names
-    _PYGLET_TO_CARB_KEY_NAMES = {
-        **{f"_{i}": f"KEY_{i}" for i in range(10)},
-        "BRACKETLEFT": "LEFT_BRACKET",
-        "BRACKETRIGHT": "RIGHT_BRACKET",
-    }
-
-    def __init__(self, robot, window=None):
+    def __init__(self, robot):
         """
         Args:
             robot (BaseRobot): robot to control
-            window (None or pyglet.window.Window): If specified, reads keyboard input from this pyglet window (e.g.
-                when running without Kit). The caller is responsible for pumping its events (window.dispatch_events())
-                every step. Otherwise, reads keyboard input from the Kit app window
         """
         # Store relevant info from robot
         self.robot = robot
-        self.window = window
         self.action_dim = robot.action_dim
         self.controller_info = dict()
         self.joint_idx_to_group_key = dict()
@@ -356,43 +409,7 @@ class KeyboardRobotController:
         self.populate_keypress_mapping()
 
         # Register the keyboard callback function
-        self.register_keyboard_handler()
-
-    def register_keyboard_handler(self):
-        """
-        Sets up the keyboard callback functionality, with either the pyglet window or omniverse
-        """
-        if self.window is not None:
-            import pyglet
-
-            def on_key_press(symbol, modifiers):
-                self.handle_key_event(event_type="KEY_PRESS", key=self._pyglet_key_name(symbol))
-                # Consume the event so pyglet's default handler doesn't close the window on ESC
-                return pyglet.event.EVENT_HANDLED
-
-            def on_key_release(symbol, modifiers):
-                self.handle_key_event(event_type="KEY_RELEASE", key=self._pyglet_key_name(symbol))
-                return pyglet.event.EVENT_HANDLED
-
-            self.window.push_handlers(on_key_press=on_key_press, on_key_release=on_key_release)
-        else:
-            appwindow = lazy.omni.appwindow.get_default_app_window()
-            input_interface = lazy.carb.input.acquire_input_interface()
-            keyboard = appwindow.get_keyboard()
-            self._keyboard_sub = input_interface.subscribe_to_keyboard_events(keyboard, self.keyboard_event_handler)
-
-    def _pyglet_key_name(self, symbol):
-        """
-        Args:
-            symbol (int): pyglet key symbol
-
-        Returns:
-            str: Equivalent carb.input.KeyboardInput name for @symbol
-        """
-        import pyglet
-
-        name = pyglet.window.key.symbol_string(symbol)
-        return self._PYGLET_TO_CARB_KEY_NAMES.get(name, name)
+        og.sim.render_backend.set_keyboard_callback(self.keyboard_event_handler)
 
     def register_custom_keymapping(self, key, description, callback_fn):
         """
@@ -403,7 +420,7 @@ class KeyboardRobotController:
             key (str or carb.input.KeyboardInput): Key (or carb.input.KeyboardInput name, e.g. "R") to map to callback
                 function
             description (str): Description for the callback function
-            callback_fn (function): Callback function, should have signature:
+            callback_fn (function): Callback run when the key is pressed, with signature:
 
                 callback_fn() -> None
         """
@@ -520,12 +537,15 @@ class KeyboardRobotController:
             else:
                 raise ValueError("Unknown controller name received: {}".format(info["name"]))
 
-    def keyboard_event_handler(self, event, *args, **kwargs):
-        # Omniverse keyboard callback: forward to the backend-agnostic handler using carb's enum names
-        self.handle_key_event(event_type=str(event.type).split(".")[-1], key=str(event.input).split(".")[-1])
-
-        # Callback always needs to return True
-        return True
+    def keyboard_event_handler(self, event_type, key):
+        if (
+            key in self.keypress_mapping
+            or key in self.custom_keymapping
+            or key in {"KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5", "KEY_6", "M", "ESCAPE"}
+        ):
+            self.handle_key_event(event_type, key)
+            return True
+        return False
 
     def handle_key_event(self, event_type, key):
         """
@@ -574,7 +594,6 @@ class KeyboardRobotController:
                 self.robot.visualize_sensors()
 
             elif key in self.custom_keymapping:
-                # Run custom press
                 self.custom_keymapping[key]["callback"]()
 
             elif key == "ESCAPE":

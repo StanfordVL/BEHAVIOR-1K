@@ -13,6 +13,13 @@ incrementally.
 import contextlib
 from abc import ABC, abstractmethod
 
+from omnigibson.utils.usd_utils import (
+    _create_mesh_prim_standalone,
+    compute_path_world_aabb,
+    copy_mesh_prim_to_path,
+    copy_prim_tree_to_path,
+)
+
 
 class RenderBackend(ABC):
     """
@@ -52,8 +59,18 @@ class RenderBackend(ABC):
         """Return the backend's open Pyglet window for keyboard input, if available."""
         return None
 
-    def set_viewer_camera_frames(self, frames=(), *, named_frames=None):
-        """Display RGB images or an iterable of (name, RGB image) pairs in the viewer's camera dock."""
+    def set_keyboard_callback(self, callback):
+        """
+        Install a callback taking (event_type, key_name) and returning True for handled keys.
+        """
+        raise NotImplementedError("This render backend does not provide keyboard input.")
+
+    def set_viewer_cameras(self, named_cameras):
+        """
+        Choose dock feeds using (label, VisionSensor) pairs. Pass "all" for automatic selection
+        or [] to hide the dock.
+        """
+        raise NotImplementedError("This render backend does not support camera dock selection.")
 
     # ---- Simulator setup hooks ----
 
@@ -94,8 +111,6 @@ class RenderBackend(ABC):
 
     def copy_prim(self, source_prim_path, dest_prim_path):
         """Copies the prim at @source_prim_path, and its whole subtree, to @dest_prim_path."""
-        from omnigibson.utils.usd_utils import copy_prim_tree_to_path
-
         copy_prim_tree_to_path(source_prim_path, dest_prim_path)
 
     def copy_mesh_prim(self, source_prim_path, dest_prim_path):
@@ -103,8 +118,6 @@ class RenderBackend(ABC):
         Copies the single, childless Mesh prim at @source_prim_path to @dest_prim_path. Narrower than
         copy_prim(); the caller guarantees there is no subtree to carry along.
         """
-        from omnigibson.utils.usd_utils import copy_mesh_prim_to_path
-
         copy_mesh_prim_to_path(source_prim_path, dest_prim_path)
 
     def deactivate_prim(self, prim):
@@ -151,8 +164,6 @@ class RenderBackend(ABC):
         Authors a @primitive_type mesh (one of `PRIMITIVE_MESH_TYPES`) at @prim_path, optionally
         tessellated to @u_patches x @v_patches.
         """
-        from omnigibson.utils.usd_utils import _create_mesh_prim_standalone
-
         _create_mesh_prim_standalone(primitive_type, prim_path, u_patches=u_patches, v_patches=v_patches, stage=stage)
 
     def compute_world_aabb(self, prim_path):
@@ -161,8 +172,6 @@ class RenderBackend(ABC):
             2-tuple: (aabb_min, aabb_max) world-frame axis-aligned bounds of @prim_path, each a
                 3-tuple of floats.
         """
-        from omnigibson.utils.usd_utils import compute_path_world_aabb
-
         return compute_path_world_aabb(prim_path)
 
     def recompute_extents(self, prim):
