@@ -9,18 +9,21 @@ class GLRenderBackend(NewtonViewerRenderBackend):
 
     def _create_viewer(self, width, height, *, headless=True):
         viewer_gl = lazy.newton.viewer.ViewerGL
-        if not headless:
-            return viewer_gl(width=width, height=height, headless=False)
-
-        # A live ViewerGL disables Pyglet's event queue globally. Queue resize events until the offscreen window
-        # finishes initializing, then restore the live viewer's event handling.
+        # A live ViewerGL disables Pyglet's event queue globally. Queue resize events while any new window
+        # initializes. Newton switches back to immediate dispatch when it finishes setting up a live window.
         window_type = lazy.pyglet.window.Window
         event_queue_enabled = window_type._enable_event_queue
+        viewer = None
         try:
             window_type._enable_event_queue = True
-            return viewer_gl(width=width, height=height, headless=True)
+            viewer = viewer_gl(width=width, height=height, headless=headless)
         finally:
-            window_type._enable_event_queue = event_queue_enabled
+            if headless or viewer is None:
+                window_type._enable_event_queue = event_queue_enabled
+        if not headless:
+            # Closing the previous window can leave the shared event loop marked as exited.
+            lazy.pyglet.app.event_loop.has_exit = False
+        return viewer
 
     def _window_for_viewer(self, viewer):
         return viewer.renderer.window

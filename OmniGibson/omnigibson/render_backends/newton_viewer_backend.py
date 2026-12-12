@@ -185,6 +185,7 @@ class NewtonViewerRenderBackend(RenderBackend):
         self._interactive_camera = None
         self._interactive_pose = None
         self._keyboard = PygletKeyboard()
+        self._closed = False
 
     def _get_viewer(self, width, height, fov=None):
         """
@@ -272,9 +273,11 @@ class NewtonViewerRenderBackend(RenderBackend):
         Draw the interactive window and handle its input in windowed runs.
         Camera observations are rendered on demand through offscreen viewers in both modes.
         """
+        if self._closed or gm.HEADLESS:
+            return
         sensor = self.sim.viewer_camera
         physics = self.sim.physics_backend
-        if gm.HEADLESS or sensor is None or physics._model is None or not any(s.initialized for s in self.sim.scenes):
+        if sensor is None or physics._model is None or not any(s.initialized for s in self.sim.scenes):
             return
 
         # Keep a dedicated viewer so sensor captures cannot move the interactive camera.
@@ -311,6 +314,8 @@ class NewtonViewerRenderBackend(RenderBackend):
             raise SystemExit(0)
 
     def close(self):
+        # Clearing the scene can still trigger render calls after this window is closed.
+        self._closed = True
         window = self._keyboard.window
         self._keyboard.bind(None)
         self._keyboard.callback = None
