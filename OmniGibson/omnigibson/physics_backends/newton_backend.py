@@ -5,6 +5,7 @@ import torch as th
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
+from omnigibson.physics_backends import newton_raycast
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
@@ -179,6 +180,40 @@ def _gather_body_states_kernel():
 
     _GATHER_BODY_STATES_KERNEL = gather_body_states
     return gather_body_states
+
+
+def _reset_mpm_grid(mpm, particle_q):
+    """
+    Reallocates @mpm's fixed grid around @particle_q. Newton 1.8+ allocates the grid and the fields sized to it only in
+    its constructor, so redo that allocation; 1.7 rebuilds a cleared scratchpad on its next step.
+    """
+    import newton
+    import warp as wp
+    from packaging.version import Version
+
+    if mpm._scratchpad is None or Version(newton.__version__).release < (1, 8):
+        mpm._scratchpad = None
+        return
+    from newton._src.solvers.implicit_mpm.solver_implicit_mpm import ImplicitMPMScratchpad, LastStepData
+
+    mpm._last_step_data = LastStepData()
+    with wp.ScopedDevice(mpm.model.device):
+        mpm._scratchpad = ImplicitMPMScratchpad()
+        mpm._rebuild_scratchpad(mpm._particles_to_cells(particle_q))
+        mpm._require_velocity_space_fields(mpm._scratchpad, mpm._mpm_model.has_compliant_particles)
+        mpm._require_collision_space_fields(mpm._scratchpad, mpm._last_step_data)
+        mpm._require_strain_space_fields(mpm._scratchpad, mpm._last_step_data)
+        if mpm._sparse_rebuildable and mpm.collider_basis[:3] != "pic":
+            mpm._last_step_data.require_keyed_impulses(mpm._scratchpad.collider_node_count, mpm.model.device)
+    mpm._velocity_nodes_per_strain_sample = (
+        mpm._scratchpad.velocity_nodes_per_element if mpm.strain_basis != "Q1" and mpm.velocity_basis == "Q1" else -1
+    )
+
+
+def _mpm_grid_allocated(mpm):
+    """Whether @mpm has a fixed grid allocated."""
+    scratch = mpm._scratchpad
+    return scratch is not None and scratch.grid is not None
 
 
 def _interpolate_body_poses(body_q_a, body_q_b, t):
@@ -586,7 +621,9 @@ class NewtonRigidBodyHandle:
             return pos.unsqueeze(0), T.convert_quat(quat_wxyz_from_xyzw, to="wxyz").unsqueeze(0)
         body_q = _wp_to_torch(self._backend._state_0.body_q)
         pos = body_q[self._body_idx, :3].unsqueeze(0)
-        quat_wxyz = T.convert_quat(body_q[self._body_idx, 3:7], to="wxyz").unsqueeze(0)
+        # body_q stores (x, y, z, w); reorder to (w, x, y, z) with one gather (same values as T.convert_quat, without
+        # its torch.compile dispatch, which costs more than the copy for a single pose)
+        quat_wxyz = body_q[self._body_idx, [6, 3, 4, 5]].unsqueeze(0)
         # Always copy: an int index gives a live view of body_q, and callers rely on fresh tensors like PhysX's.
         return pos.clone(), quat_wxyz.clone()
 
@@ -709,6 +746,9 @@ class _NewtonBatchArticulationView:
             )
             self._link_paths_per_robot.append([p for p, _ in items])
             self._body_idx_per_robot.append([idx for _, idx in items])
+        self._body_idx_matrix = None
+        self._dof_idx_cache = {}
+        self._rows_tensor_cache = {}
 
     @property
     def prim_paths(self):
@@ -724,43 +764,103 @@ class _NewtonBatchArticulationView:
         padded = [t if t.numel() == max_dof else th.cat([t, t.new_zeros(max_dof - t.numel())]) for t in per_handle]
         return th.stack(padded, dim=0)
 
+    def _dof_index_matrix(self, attr):
+        """
+        (n_robots, n_dof) index of every handle's @attr ("_global_q_idx" / "_global_qd_idx"), for one gather instead
+        of one indexing op per robot; None when the robots' dof counts differ. Rebuilt whenever a handle's index
+        tensor is replaced (handles re-resolve their indices on a model rebuild).
+        """
+        idxs = [getattr(h, attr) for h in self._handles]
+        cached = self._dof_idx_cache.get(attr)
+        if cached is not None and len(cached[0]) == len(idxs) and all(a is b for a, b in zip(cached[0], idxs)):
+            return cached[1]
+        if not idxs or any(i is None for i in idxs) or len({int(i.numel()) for i in idxs}) != 1:
+            mat = None
+        else:
+            mat = th.stack(idxs, dim=0)
+        self._dof_idx_cache[attr] = (idxs, mat)
+        return mat
+
+    def _padded_dof_index_matrix(self, attr):
+        """
+        (n_robots, max_dof) index of every handle's @attr padded with 0, and the (n_robots, max_dof) mask of the real
+        entries (None when every robot has max_dof dofs); None if a handle has no index. Cached like
+        _dof_index_matrix.
+        """
+        idxs = [getattr(h, attr) for h in self._handles]
+        key = ("padded", attr)
+        cached = self._dof_idx_cache.get(key)
+        if cached is not None and len(cached[0]) == len(idxs) and all(a is b for a, b in zip(cached[0], idxs)):
+            return cached[1]
+        if not idxs or any(i is None for i in idxs):
+            result = None
+        else:
+            counts = [int(i.numel()) for i in idxs]
+            max_dof = max(counts)
+            if len(set(counts)) == 1:
+                result = (th.stack(idxs, dim=0), None)
+            else:
+                device = idxs[0].device
+                mat = th.zeros((len(idxs), max_dof), dtype=th.long, device=device)
+                mask = th.zeros((len(idxs), max_dof), dtype=th.bool, device=device)
+                for row, (i, n) in enumerate(zip(idxs, counts)):
+                    mat[row, :n] = i
+                    mask[row, :n] = True
+                result = (mat, mask)
+        self._dof_idx_cache[key] = (idxs, result)
+        return result
+
+    def _gather_dof(self, source, attr, getter):
+        """Same as _stack_dof(@getter) (zero-padded to the largest dof count), as one gather from @source."""
+        padded = self._padded_dof_index_matrix(attr)
+        if padded is None:
+            return self._stack_dof(getter)
+        mat, mask = padded
+        values = _wp_to_torch(source)[mat]
+        return (
+            values if mask is None else th.where(mask, values, th.zeros((), dtype=values.dtype, device=values.device))
+        )
+
     def get_dof_positions(self):
-        return self._stack_dof(lambda h: h.get_joint_positions())
+        return self._gather_dof(self._backend._state_0.joint_q, "_global_q_idx", lambda h: h.get_joint_positions())
 
     def get_dof_velocities(self):
-        return self._stack_dof(lambda h: h.get_joint_velocities())
+        return self._gather_dof(self._backend._state_0.joint_qd, "_global_qd_idx", lambda h: h.get_joint_velocities())
 
     def get_dof_position_targets(self):
-        return self._stack_dof(lambda h: h.get_joint_position_targets())
+        return self._gather_dof(
+            self._backend._control.joint_target_q, "_global_qd_idx", lambda h: h.get_joint_position_targets()
+        )
 
     def get_dof_velocity_targets(self):
-        return self._stack_dof(lambda h: h.get_joint_velocity_targets())
+        return self._gather_dof(
+            self._backend._control.joint_target_qd, "_global_qd_idx", lambda h: h.get_joint_velocity_targets()
+        )
 
     def get_dof_actuation_forces(self):
         return self._stack_dof(lambda h: h.get_measured_joint_efforts())
 
+    def _body_index_matrix(self, device):
+        """(n_robots, n_links) body indices on @device (one gather for all robots and links), cached."""
+        if self._body_idx_matrix is None or self._body_idx_matrix.device != device:
+            self._body_idx_matrix = th.tensor(self._body_idx_per_robot, dtype=th.long, device=device)
+        return self._body_idx_matrix
+
     def get_root_transforms(self):
         body_q = _wp_to_torch(self._backend._state_0.body_q)
-        transforms = []
-        for idxs in self._body_idx_per_robot:
-            root_idx = idxs[0]
-            transforms.append(body_q[root_idx, :7].clone())
-        return th.stack(transforms, dim=0)
+        return body_q[self._body_index_matrix(body_q.device)[:, 0], :7]
 
     def get_root_velocities(self):
         body_qd = _wp_to_torch(self._backend._state_0.body_qd)
-        return th.stack([body_qd[idxs[0]] for idxs in self._body_idx_per_robot], dim=0)
+        return body_qd[self._body_index_matrix(body_qd.device)[:, 0]]
 
     def get_link_transforms(self):
         body_q = _wp_to_torch(self._backend._state_0.body_q)
-        result = []
-        for idxs in self._body_idx_per_robot:
-            result.append(th.stack([body_q[idx, :7] for idx in idxs], dim=0))
-        return th.stack(result, dim=0)
+        return body_q[self._body_index_matrix(body_q.device), :7]
 
     def get_link_velocities(self):
         body_qd = _wp_to_torch(self._backend._state_0.body_qd)
-        return th.stack([th.stack([body_qd[idx] for idx in idxs], dim=0) for idxs in self._body_idx_per_robot], dim=0)
+        return body_qd[self._body_index_matrix(body_qd.device)]
 
     def get_generalized_mass_matrices(self):
         return th.stack([self._backend._compute_mass_matrix(h) for h in self._handles], dim=0)
@@ -779,23 +879,44 @@ class _NewtonBatchArticulationView:
     def get_dof_projected_joint_forces(self):
         raise NotImplementedError("Projected joint forces are not implemented for the Newton backend.")
 
+    def _scatter_dof(self, target, data, indices):
+        """target[robot's dofs] = data[row] for each row in @indices, as one scatter when the dof counts match."""
+        # Index arrays from BatchControlViewAPI carry their rows as a list (reading a device array back waits for the GPU)
+        rows = getattr(indices, "_host_rows", None)
+        if rows is None:
+            rows = indices.tolist() if hasattr(indices, "tolist") else list(indices)
+        mat = self._dof_index_matrix("_global_qd_idx")
+        if mat is None or not rows or data.dim() != 2 or data.shape[1] != mat.shape[1]:
+            for row in rows:
+                target[self._handles[row]._global_qd_idx] = data[row]
+            return
+        target[mat[self._rows_tensor(rows, mat.device)]] = data[self._rows_tensor(rows, data.device)]
+
+    def _rows_tensor(self, rows, device):
+        """@rows (list of int) as a long tensor on @device, cached (copying it to the device waits for the GPU)."""
+        key = (tuple(rows), str(device))
+        rows_t = self._rows_tensor_cache.get(key)
+        if rows_t is None:
+            if len(self._rows_tensor_cache) > 64:
+                self._rows_tensor_cache.clear()
+            rows_t = th.as_tensor(rows, dtype=th.long).to(device)
+            self._rows_tensor_cache[key] = rows_t
+        return rows_t
+
     def set_dof_position_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_q)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._scatter_dof(target, data, indices)
 
     def set_dof_velocity_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_qd)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._scatter_dof(target, data, indices)
 
     def set_dof_actuation_forces_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_f)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._scatter_dof(target, data, indices)
 
 
 class NewtonParticleInstancer(ParticleInstancer):
@@ -1001,7 +1122,7 @@ class _NewtonRigidBodyBatchView:
         self._refresh_if_stale()
         if self.count == 0:
             return th.zeros((0, 7), device=self._backend.sim.device)
-        return _wp_to_torch(self._backend._state_0.body_q)[self._body_indices].clone()
+        return _wp_to_torch(self._backend._state_0.body_q)[self._body_indices]  # an index tensor: already a copy
 
     def set_transforms(self, data, indices=None):
         if self.count == 0:
@@ -1026,7 +1147,7 @@ class _NewtonRigidBodyBatchView:
     def get_velocities(self):
         if self.count == 0:
             return th.zeros((0, 6), device=self._backend.sim.device)
-        return _wp_to_torch(self._backend._state_0.body_qd)[self._body_indices].clone()
+        return _wp_to_torch(self._backend._state_0.body_qd)[self._body_indices]  # an index tensor: already a copy
 
     def set_velocities(self, data, indices=None):
         if self.count == 0:
@@ -1087,44 +1208,22 @@ class _NewtonRigidContactView:
         return self._max_contact_data_count
 
     def get_contact_force_matrix(self, dt):
-        matrix = th.zeros((self.sensor_count, self.filter_count, 3), device=self._backend.sim.device)
-        if self.sensor_count == 0 or self.filter_count == 0:
-            return matrix
-        data = self._backend._contact_matrix_data()
+        R, C = self.sensor_count, self.filter_count
+        if R == 0 or C == 0:
+            return th.zeros((R, C, 3), device=self._backend.sim.device)
+        data = self._backend._contact_body_data()
         if data is None:
-            return matrix
-        shape0, shape1, force = data
-        if len(shape0) == 0:
-            return matrix
-        body0, body1 = self._contact_bodies(shape0, shape1)
-        r0, c1 = self._row_lookup[body0 + 1], self._col_lookup[body1 + 1]
-        r1, c0 = self._row_lookup[body1 + 1], self._col_lookup[body0 + 1]
-        fwd = (r0 >= 0) & (c1 >= 0)
-        rev = (r1 >= 0) & (c0 >= 0) & ~((r1 == r0) & (c0 == c1))
-        if fwd.any():
-            matrix.index_put_((r0[fwd], c1[fwd]), force[fwd], accumulate=True)
-        if rev.any():
-            matrix.index_put_((r1[rev], c0[rev]), -force[rev], accumulate=True)
-        return matrix
+            return th.zeros((R, C, 3), device=self._backend.sim.device)
+        return self._backend._batched_contact_result(self, "matrix").clone()
 
     def get_net_contact_forces(self, dt):
-        net = th.zeros((self.sensor_count, 3), device=self._backend.sim.device)
-        if self.sensor_count == 0:
-            return net
-        data = self._backend._contact_matrix_data()
+        R = self.sensor_count
+        if R == 0:
+            return th.zeros((0, 3), device=self._backend.sim.device)
+        data = self._backend._contact_body_data()
         if data is None:
-            return net
-        shape0, shape1, force = data
-        if len(shape0) == 0:
-            return net
-        body0, body1 = self._contact_bodies(shape0, shape1)
-        r0, r1 = self._row_lookup[body0 + 1], self._row_lookup[body1 + 1]
-        fwd, rev = r0 >= 0, r1 >= 0
-        if fwd.any():
-            net.index_put_((r0[fwd],), force[fwd], accumulate=True)
-        if rev.any():
-            net.index_put_((r1[rev],), -force[rev], accumulate=True)
-        return net
+            return th.zeros((R, 3), device=self._backend.sim.device)
+        return self._backend._batched_contact_result(self, "net").clone()
 
     def get_contact_data(self, dt):
         device = self._backend.sim.device
@@ -1288,6 +1387,13 @@ class NewtonBackend(PhysicsBackend):
         self._bvh_dirty = True
         self._contact_report_contacts = None
         self._contacts_dirty = True
+        self._contact_data_cache = None
+        self._contact_batch = {}
+        self._contact_batch_now = {"matrix": [], "net": []}
+        self._contact_batch_prev = {"matrix": [], "net": []}
+        self._contact_group_cache = {}
+        # Per-physics-step snapshots of the contact report and body poses (see snapshot_contacts)
+        self._contact_snaps = None
         self._rebuilding = False
         self._path_joint_map = {}
         self._path_cloth_particle_map = {}  # cloth entity prim_path -> (particle_start, particle_end)
@@ -1324,6 +1430,9 @@ class NewtonBackend(PhysicsBackend):
         self._step_graphs = {}
         self._step_graph_substeps = 0
         self._step_graph_disabled = False
+        self._rigid_collide_graph_disabled = False
+        # A JOINT_DOF_PROPERTIES notification owed to the solver (see _notify_dof_properties_changed)
+        self._dof_notify_pending = False
         self._breakable_joints = {}
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
@@ -1571,14 +1680,18 @@ class NewtonBackend(PhysicsBackend):
     # Warp forbids kernel-module loads during capture, and SolverMuJoCo loads its modules lazily.
     _STEP_GRAPH_WARMUP_SUBSTEPS = 3
 
-    def _step_graph(self, dt, collide=False):
-        """With @collide, the graph replays a cloth substep: the collision pipeline and the coupled solver step."""
+    def _step_graph(self, dt, collide=False, rigid_collide=False):
+        """
+        With @collide, the graph replays a cloth substep: the collision pipeline and the coupled solver step.
+        With @rigid_collide, it replays a rigid step: the collision pipeline, then the solver step (the same kernels
+        in the same order as launching them one by one, without their per-launch host cost).
+        """
         if self._step_graph_disabled or not gm.USE_NEWTON_STEP_GRAPH:
             return None
         if self._solver is None or self._model is None or self._model.device.is_cpu:
             return None
 
-        key = (id(self._state_0), id(self._state_1), dt, collide)
+        key = (id(self._state_0), id(self._state_1), dt, collide, rigid_collide)
         graph = self._step_graphs.get(key)
         if graph is not None:
             return graph
@@ -1591,13 +1704,18 @@ class NewtonBackend(PhysicsBackend):
 
         try:
             with wp.ScopedCapture() as capture:
-                if collide:
+                if collide or rigid_collide:
                     self._collision_pipeline.collide(self._state_0, self._contacts)
                 self._solver.step(self._state_0, self._state_1, self._control, self._contacts, dt)
                 if collide:
                     self._clamp_cloth_proxy_forces()
             graph = capture.graph
         except Exception as e:
+            if rigid_collide:
+                # Keep the solver-only graph: the caller collides eagerly and asks again without the pipeline
+                self._rigid_collide_graph_disabled = True
+                log.warning(f"Capturing the collision pipeline in the step graph failed ({e}); launching it eagerly.")
+                return None
             self._step_graph_disabled = True
             log.warning(f"Newton physics step graph capture failed ({e}); falling back to uncaptured steps.")
             return None
@@ -1618,6 +1736,7 @@ class NewtonBackend(PhysicsBackend):
         if self._pre_step_cb is not None:
             self._pre_step_cb()
 
+        self._flush_model_notifications()
         if self._solver is not None:
             if self._mpm_in_place:
                 self._keep_fluid_grid_around_particles()
@@ -1708,9 +1827,16 @@ class NewtonBackend(PhysicsBackend):
             else:
                 # Replay this substep from a CUDA graph when one is available.
                 step_dt = self.get_physics_dt()
-                if self._collision_pipeline is not None:
+                # The collision pipeline goes into the step graph too, unless capturing it failed once
+                rigid_collide = self._collision_pipeline is not None and not self._rigid_collide_graph_disabled
+                graph = self._step_graph(step_dt, rigid_collide=rigid_collide)
+                if graph is None and rigid_collide and self._rigid_collide_graph_disabled:
+                    # Capturing the collision pipeline failed just now: capture the solver step alone
+                    rigid_collide = False
+                    graph = self._step_graph(step_dt)
+                # Launch the collision pipeline eagerly unless the graph replays it
+                if self._collision_pipeline is not None and (graph is None or not rigid_collide):
                     self._collision_pipeline.collide(self._state_0, self._contacts)
-                graph = self._step_graph(step_dt)
                 if graph is not None:
                     import warp as wp
 
@@ -1958,6 +2084,7 @@ class NewtonBackend(PhysicsBackend):
         joint_X_p[list(joint_idx), :3] = pos + v + 2.0 * (w * uv + th.linalg.cross(u, uv))
         joint_X_p[list(joint_idx), 3:] = T.quat_multiply(quat.T, joint_X_c[:, 3:].T).T
         _wp_to_torch(self._state_0.body_q)[body_idx] = th.cat([pos, quat], dim=1)
+        self._flush_model_notifications()
         self._solver.notify_model_changed(newton.ModelFlags.JOINT_PROPERTIES)
         self._bvh_dirty = True
 
@@ -2007,6 +2134,7 @@ class NewtonBackend(PhysicsBackend):
                 moved_fixed_root = True
 
         if moved_fixed_root and self._solver is not None:
+            self._flush_model_notifications()
             self._solver.notify_model_changed(newton.ModelFlags.JOINT_PROPERTIES)
         self._step_graphs = {}
         self._sync_fk()
@@ -2019,6 +2147,11 @@ class NewtonBackend(PhysicsBackend):
         # every target after a free joint (7 coords, 6 DOFs) by one slot.
         newton.use_coord_layout_targets = False
 
+        # Contact snapshots of this render step index the current model: process them before it changes
+        from omnigibson.utils.usd_utils import RigidContactAPI
+
+        RigidContactAPI.process_snapshots()
+        self._flush_model_notifications()
         self._joints_dirty = False
         self._step_graphs = {}
         self._step_graph_substeps = 0
@@ -2564,7 +2697,8 @@ class NewtonBackend(PhysicsBackend):
         _wp_to_torch(self._model.joint_target_q).copy_(default_target_q)
 
         if self._model.joint_dof_count > 0:
-            self._model.request_state_attributes("mujoco:qfrc_actuator")
+            if hasattr(self._model, "request_state_attributes"):  # removed in Newton 1.9 (solver observables)
+                self._model.request_state_attributes("mujoco:qfrc_actuator")
         self._state_0 = self._model.state()
         self._state_1 = self._model.state()
         mpm_state = getattr(self._state_0, "mpm", None)
@@ -2579,7 +2713,15 @@ class NewtonBackend(PhysicsBackend):
         )
         self._control = self._model.control()
         self._model.rigid_contact_max = self._RIGID_CONTACT_MAX
-        self._contacts = self._model.contacts()
+        # Model.contacts() was removed in Newton 1.9
+        if hasattr(self._model, "contacts"):
+            self._contacts = self._model.contacts()
+        else:
+            self._contacts = newton.Contacts(
+                self._model.rigid_contact_max,
+                getattr(self._model, "soft_contact_max", 0) or 0,
+                device=self._model.device,
+            )
 
         if self._model.joint_count > 0:
             _wp_to_torch(self._state_0.joint_q).copy_(joint_q)
@@ -2757,12 +2899,18 @@ class NewtonBackend(PhysicsBackend):
 
         self._contact_report_contacts = None
         if has_rigid:
-            self._contact_report_contacts = newton.Contacts(
-                self._RIGID_CONTACT_MAX,
-                0,
-                device=self._model.device,
-                requested_attributes={"force"},
-            )
+            try:
+                self._contact_report_contacts = newton.Contacts(
+                    self._RIGID_CONTACT_MAX,
+                    0,
+                    device=self._model.device,
+                    requested_attributes={"force"},
+                )
+            except TypeError:  # Newton 1.9: Contacts has no force attribute; the force array is allocated here
+                self._contact_report_contacts = newton.Contacts(self._RIGID_CONTACT_MAX, 0, device=self._model.device)
+                self._contact_report_contacts.force = wp.zeros(
+                    self._RIGID_CONTACT_MAX, dtype=wp.spatial_vector, device=self._model.device
+                )
         self._contacts_dirty = True
 
         self._known_object_paths = frozenset(obj.prim_path for obj in objects)
@@ -2867,9 +3015,18 @@ class NewtonBackend(PhysicsBackend):
 
     def _make_collision_pipeline(self, newton, rigid_contact_max):
         """Rigid shape contacts for MuJoCo; MPM resolves particle-collider contact itself."""
+        self._prepare_collision_kernels()
         return newton.CollisionPipeline(
             self._model, broad_phase="explicit", rigid_contact_max=rigid_contact_max, soft_contact_max=0
         )
+
+    @staticmethod
+    def _prepare_collision_kernels():
+        """Workarounds that must be in place before Newton builds its collision kernels."""
+        if gm.NEWTON_CONVEX_MANIFOLD_WORKAROUND:
+            from omnigibson.physics_backends import newton_convex_manifold_fix
+
+            newton_convex_manifold_fix.apply()
 
     def _make_mpm_solver(self, model, config, cloth_particles=None):
         """
@@ -2908,7 +3065,7 @@ class NewtonBackend(PhysicsBackend):
                     # Bodies keep their masses so the fluid's push accounts for how they give way
                 )
                 # The constructor's grid spans the cloth particles too, so reallocate it on the next step
-                solver._scratchpad = None
+                _reset_mpm_grid(solver, model.particle_q)
             solver._mpm_model.collider.material_projection_threshold.fill_(self._FLUID_PROJECTION_THRESHOLD)
             return solver
         finally:
@@ -3684,24 +3841,25 @@ class NewtonBackend(PhysicsBackend):
         positions = _wp_to_torch(self._state_0.particle_q)[:, :3]
         positions = th.cat([positions[start:end] for start, end in spans])
         lower, upper = positions.min(dim=0).values, positions.max(dim=0).values
-        if mpm._scratchpad is None or self._fluid_grid_bounds is None:
+        if not _mpm_grid_allocated(mpm) or self._fluid_grid_bounds is None:
             # The grid gets allocated around the particles' current bounds on the next step
             self._fluid_grid_bounds = (lower, upper)
             return
         grid_lower, grid_upper = self._fluid_grid_bounds
         reach = mpm.grid_padding * mpm.voxel_size - self._FLUID_GRID_EDGE_MARGIN
         if bool((lower < grid_lower - reach).any() or (upper > grid_upper + reach).any()):
-            mpm._scratchpad = None
+            _reset_mpm_grid(mpm, self._state_0.particle_q)
             self._fluid_grid_bounds = (lower, upper)
 
     def _notify_fluid_particles_changed(self, mpm, grid_changed):
         """Lets @mpm pick up changed particle flags; with @grid_changed, also reallocates its grid."""
         import newton
 
+        self._flush_model_notifications()
         mpm.notify_model_changed(newton.ModelFlags.MODEL_PROPERTIES)
         if grid_changed:
             # A "fixed" grid is allocated once around the active particles, so new particles may fall outside it
-            mpm._scratchpad = None
+            _reset_mpm_grid(mpm, self._state_0.particle_q)
             self._fluid_grid_bounds = None
         # The surfaces' particle masks follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
@@ -4002,6 +4160,7 @@ class NewtonBackend(PhysicsBackend):
         self._notify_inertial_properties_changed()
 
     def _notify_inertial_properties_changed(self):
+        self._flush_model_notifications()
         if self._solver is not None:
             import newton
 
@@ -4034,6 +4193,20 @@ class NewtonBackend(PhysicsBackend):
         _assign(model.joint_effort_limit, idx, th.where(is_robot, limit, current))
 
     def _notify_dof_properties_changed(self):
+        # Owed, not sent: setting gains / limits / friction joint by joint (as robots and controllers do on load) sent
+        # one notification each, and each recomputes the solver's constants for the whole model (~0.3 s in a house
+        # scene). A notification only reads the model as it is when sent, so the last of a run of them gives the
+        # result of all; _flush_model_notifications sends the owed one before anything uses the solver (a step, a read
+        # of its data, another notification, a rebuild).
+        if self._solver is not None:
+            self._dof_notify_pending = True
+            self._step_graphs = {}
+
+    def _flush_model_notifications(self):
+        """Sends the solver the JOINT_DOF_PROPERTIES notification owed since the last one, if any."""
+        if not self._dof_notify_pending:
+            return
+        self._dof_notify_pending = False
         if self._solver is not None:
             import newton
 
@@ -4224,6 +4397,7 @@ class NewtonBackend(PhysicsBackend):
         """The live SolverMuJoCo instance backing this model's rigid dynamics, or None if there's no
         rigid content at all (fluid-only scenes).
         """
+        self._flush_model_notifications()
         if self._solver is None:
             return None
         import newton
@@ -4244,18 +4418,240 @@ class NewtonBackend(PhysicsBackend):
             return
         solver = self._get_mujoco_solver()
         if solver is not None and self._contact_report_contacts is not None:
-            solver.update_contacts(self._contact_report_contacts, self._state_0)
+            # Newton 1.9 removed update_contacts; its public replacement (solver observables) is marked experimental,
+            # so the method behind it fills the contact geometry and forces here
+            if hasattr(solver, "_populate_contact_observables"):
+                solver._populate_contact_observables(self._contact_report_contacts, self._contact_report_contacts.force)
+            else:
+                solver.update_contacts(self._contact_report_contacts, self._state_0)
         self._contacts_dirty = False
+        self._contact_data_cache = None
+        # The views queried over the last step make the next step's batch
+        self._contact_batch_prev = self._contact_batch_now
+        self._contact_batch_now = {"matrix": [], "net": []}
+        self._contact_batch = {}
+
+    def _batched_contact_result(self, view, kind):
+        """
+        @view's contact force matrix (@kind "matrix") or net contact forces ("net") for the current contacts, which
+        must exist (see _contact_body_data). The first query after a physics step computes the result of every
+        compatible view queried over the previous step at once (one pass for all scenes instead of one per scene);
+        the later queries read it from there. Each view's cells take only its own contacts, accumulated in the same
+        order as computing that view alone, so every result is the same as computing it alone.
+        """
+        now = self._contact_batch_now[kind]
+        if not any(u is view for u in now):
+            now.append(view)
+        results = self._contact_batch.get(kind)
+        if results is None:
+            shape = view._row_lookup.shape
+            group = [
+                u
+                for u in self._contact_batch_prev[kind]
+                if u._row_lookup.shape == shape and u._row_lookup.device == view._row_lookup.device
+            ]
+            if not any(u is view for u in group):
+                group.append(view)
+            results = self._contact_batch[kind] = self._compute_contact_batch(group, kind)
+        result = results.get(id(view))
+        if result is None:
+            # A view first queried after this step's batch ran
+            result = results[id(view)] = self._compute_contact_batch([view], kind)[id(view)]
+        return result
+
+    def _contact_group_layout(self, group, kind):
+        """Stacked lookups and output offsets of the views in @group (cached while the group stays the same)."""
+        cached = self._contact_group_cache.get(kind)
+        if cached is not None and len(cached[0]) == len(group) and all(a is b for a, b in zip(cached[0], group)):
+            return cached[1]
+        device = group[0]._row_lookup.device
+        rows = th.stack([v._row_lookup for v in group])
+        cols = th.stack([v._col_lookup for v in group]) if kind == "matrix" else None
+        widths = [v.filter_count for v in group] if kind == "matrix" else [1] * len(group)
+        sizes = [v.sensor_count * w for v, w in zip(group, widths)]
+        offsets = [sum(sizes[:i]) for i in range(len(group))]
+        layout = (
+            rows,
+            cols,
+            th.tensor(widths, dtype=th.long, device=device).unsqueeze(1),
+            th.tensor(offsets, dtype=th.long, device=device).unsqueeze(1),
+            offsets,
+            sum(sizes),
+        )
+        self._contact_group_cache[kind] = (tuple(group), layout)
+        return layout
+
+    @staticmethod
+    def _accumulate_contact_cells(flat, layout, kind, body0, body1, force, base, spare):
+        """
+        Adds every contact's @force into the output cells of the views laid out by @layout (see _contact_group_layout)
+        in @flat: forward pairs (+force), then reverse pairs (-force), each cell in contact order, as computing one
+        view alone does. The views' cells are disjoint. @base (int, or a (1, n_contacts) long tensor) offsets each
+        contact's cells; pairs outside a view go to row @spare (instead of boolean-mask indexing, which waits for
+        the GPU).
+        """
+        rows, cols, widths, offsets = layout[:4]
+        b0, b1 = body0 + 1, body1 + 1
+        if kind == "matrix":
+            r0, c1 = rows[:, b0], cols[:, b1]
+            r1, c0 = rows[:, b1], cols[:, b0]
+            fwd = (r0 >= 0) & (c1 >= 0)
+            rev = (r1 >= 0) & (c0 >= 0) & ~((r1 == r0) & (c0 == c1))
+            fwd_idx = th.where(fwd, base + offsets + r0 * widths + c1, spare)
+            rev_idx = th.where(rev, base + offsets + r1 * widths + c0, spare)
+        else:
+            r0, r1 = rows[:, b0], rows[:, b1]
+            fwd_idx = th.where(r0 >= 0, base + offsets + r0, spare)
+            rev_idx = th.where(r1 >= 0, base + offsets + r1, spare)
+        n_views = rows.shape[0]
+        flat.index_put_((fwd_idx.reshape(-1),), force.repeat(n_views, 1), accumulate=True)
+        flat.index_put_((rev_idx.reshape(-1),), (-force).repeat(n_views, 1), accumulate=True)
+
+    def _compute_contact_batch(self, group, kind):
+        """{id(view): result} for every view in @group (see _batched_contact_result)."""
+        body0, body1, force = self._contact_body_data()
+        layout = self._contact_group_layout(group, kind)
+        offsets_list, total = layout[4], layout[5]
+        flat = th.zeros((total + 1, 3), device=force.device, dtype=force.dtype)
+        self._accumulate_contact_cells(flat, layout, kind, body0, body1, force, base=0, spare=total)
+        out = {}
+        for v, start in zip(group, offsets_list):
+            if kind == "matrix":
+                out[id(v)] = flat[start : start + v.sensor_count * v.filter_count].view(
+                    v.sensor_count, v.filter_count, 3
+                )
+            else:
+                out[id(v)] = flat[start : start + v.sensor_count]
+        return out
 
     def _contact_matrix_data(self):
+        """
+        (shape0, shape1, force) of the current contacts, or None without a contact report. Computed once per
+        contact refresh (one GPU sync for the count) and shared by every contact view until the next physics step.
+        """
         self._ensure_contacts_fresh()
         if self._contact_report_contacts is None:
             return None
-        n = int(_wp_to_torch(self._contact_report_contacts.rigid_contact_count).reshape(-1)[0].item())
-        shape0 = _wp_to_torch(self._contact_report_contacts.rigid_contact_shape0)[:n].long()
-        shape1 = _wp_to_torch(self._contact_report_contacts.rigid_contact_shape1)[:n].long()
-        force = _wp_to_torch(self._contact_report_contacts.force)[:n, :3]
-        return shape0, shape1, force
+        if self._contact_data_cache is None:
+            contacts = self._contact_report_contacts
+            n = int(_wp_to_torch(contacts.rigid_contact_count).reshape(-1)[0].item())
+            shape0 = _wp_to_torch(contacts.rigid_contact_shape0)[:n].long()
+            shape1 = _wp_to_torch(contacts.rigid_contact_shape1)[:n].long()
+            force = _wp_to_torch(contacts.force)[:n, :3]
+            shape_body = _wp_to_torch(self._model.shape_body)
+            self._contact_data_cache = (shape0, shape1, force, shape_body[shape0], shape_body[shape1])
+        return self._contact_data_cache[:3]
+
+    def _contact_body_data(self):
+        """(body0, body1, force) of the current contacts, or None when there are none (see _contact_matrix_data)."""
+        if self._contact_matrix_data() is None:
+            return None
+        shape0, _, force, body0, body1 = self._contact_data_cache
+        if len(shape0) == 0:
+            return None
+        return body0, body1, force
+
+    # ---- Per-physics-step snapshots for RigidContactAPI ----
+    #
+    # RigidContactAPI needs every physics step's contact force matrices, net contact forces and body transforms, but
+    # only reads them once per render step. Computing them at each physics step waits for the GPU (the contact count
+    # sizes the result) and runs per scene; instead each physics step copies the raw contact report and the body poses
+    # into a snapshot slot on the GPU (no wait), and snapshot_contact_results / snapshot_body_transforms compute every
+    # slot's results at once later, exactly as the per-step getters would have then (same contacts, same lookups, same
+    # summation order per cell).
+
+    def snapshot_contacts(self, slot, n_slots):
+        """Copies this physics step's contact report and body poses into snapshot slot @slot (of @n_slots)."""
+        self._ensure_contacts_fresh()
+        body_q = _wp_to_torch(self._state_0.body_q)
+        contacts = self._contact_report_contacts
+        cap = contacts.rigid_contact_max if contacts is not None else 0
+        snap = self._contact_snaps
+        if (
+            snap is None
+            or snap["n_slots"] != n_slots
+            or snap["body_q"].shape[1:] != body_q.shape
+            or snap["shape0"].shape[1] != cap
+            or snap["generation"] != self._model_generation
+        ):
+            device = body_q.device
+            snap = self._contact_snaps = {
+                "n_slots": n_slots,
+                "generation": self._model_generation,
+                "body_q": th.empty((n_slots, *body_q.shape), dtype=body_q.dtype, device=device),
+                "count": th.zeros(n_slots, dtype=th.int32, device=device),
+                "shape0": th.empty((n_slots, cap), dtype=th.int32, device=device),
+                "shape1": th.empty((n_slots, cap), dtype=th.int32, device=device),
+                "force": th.empty((n_slots, cap, 3), dtype=th.float32, device=device),
+                "counts_host": None,
+            }
+        snap["body_q"][slot].copy_(body_q)
+        if contacts is None:
+            snap["count"][slot] = 0
+            return
+        snap["count"][slot : slot + 1].copy_(_wp_to_torch(contacts.rigid_contact_count).reshape(-1)[:1])
+        snap["shape0"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape0))
+        snap["shape1"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape1))
+        snap["force"][slot].copy_(_wp_to_torch(contacts.force)[:, :3])
+
+    def read_snapshot_counts(self):
+        """Fetches the snapshots' contact counts to the host (the one GPU sync of snapshot processing)."""
+        snap = self._contact_snaps
+        snap["counts_host"] = snap["count"].tolist() if snap is not None else None
+
+    def snapshot_contact_results(self, slots, views, kind):
+        """
+        {id(view): result} for every contact view in @views: its contact force matrix (@kind "matrix", (S, R, C, 3))
+        or net contact forces ("net", (S, R, 3)) at each of the S snapshot @slots (read_snapshot_counts first). Same
+        values as _batched_contact_result at each step: the steps' contacts go through one accumulation with the
+        steps' outputs side by side, and a cell still takes only its own step's contacts, in contact order.
+        """
+        snap = self._contact_snaps
+        S = len(slots)
+        device = self.sim.device
+        out = {}
+        group = []
+        for v in views:
+            R, C = v.sensor_count, v.filter_count
+            if R == 0 or (kind == "matrix" and C == 0):
+                out[id(v)] = th.zeros((S, R, C, 3) if kind == "matrix" else (S, R, 3), device=device)
+            else:
+                group.append(v)
+        if not group:
+            return out
+        layout = self._contact_group_layout(group, kind)
+        rows, offsets_list, total = layout[0], layout[4], layout[5]
+        flat = th.zeros((S * total + 1, 3), device=rows.device, dtype=th.float32)
+        counts = snap["counts_host"] if snap is not None else None
+        segs = [(k, slot, counts[slot]) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0]
+        if segs:
+            shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segs]).long()
+            shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segs]).long()
+            force = th.cat([snap["force"][slot, :n] for _, slot, n in segs])
+            base = th.cat([th.full((n,), k * total, dtype=th.long, device=force.device) for k, _, n in segs]).unsqueeze(
+                0
+            )
+            shape_body = _wp_to_torch(self._model.shape_body)
+            # As _compute_contact_batch, each contact offset by its step's block
+            self._accumulate_contact_cells(
+                flat, layout, kind, shape_body[shape0], shape_body[shape1], force, base=base, spare=S * total
+            )
+        steps = flat[: S * total].view(S, total, 3)
+        for v, start in zip(group, offsets_list):
+            if kind == "matrix":
+                out[id(v)] = steps[:, start : start + v.sensor_count * v.filter_count].view(
+                    S, v.sensor_count, v.filter_count, 3
+                )
+            else:
+                out[id(v)] = steps[:, start : start + v.sensor_count]
+        return out
+
+    def snapshot_body_transforms(self, slots, view):
+        """(S, B, 7) poses of @view's bodies at each of the S snapshot @slots, as view.get_transforms() then."""
+        view._refresh_if_stale()
+        if view.count == 0:
+            return th.zeros((len(slots), 0, 7), device=self.sim.device)
+        return self._contact_snaps["body_q"][slots][:, view._body_indices]
 
     def _body_scale(self, prim_path):
         from pxr import Gf
@@ -4347,7 +4743,6 @@ class NewtonBackend(PhysicsBackend):
         return self._raycast_closest_rays(origins, dirs, distances)
 
     def _raycast_closest_rays(self, origins, dirs, distances):
-        import newton
         import warp as wp
 
         n_rays = len(origins)
@@ -4359,7 +4754,7 @@ class NewtonBackend(PhysicsBackend):
         out_dist = wp.zeros(n_rays, dtype=wp.float32, device=dev)
         out_shape_id = wp.full(n_rays, -1, dtype=wp.int32, device=dev)
         out_normal = wp.zeros(n_rays, dtype=wp.vec3, device=dev)
-        newton.intersect_ray(
+        newton_raycast.intersect_ray(
             self._model,
             ray_origins=wp.array(origins, dtype=wp.vec3, device=dev),
             ray_directions=wp.array(dirs, dtype=wp.vec3, device=dev),
@@ -4398,7 +4793,6 @@ class NewtonBackend(PhysicsBackend):
         return results
 
     def raycast_all(self, origin, dir, distance, reportFn):
-        import newton
         import warp as wp
 
         if self._model is None or self._model.shape_count == 0:
@@ -4418,7 +4812,7 @@ class NewtonBackend(PhysicsBackend):
             out_dist = wp.zeros(1, dtype=wp.float32, device=dev)
             out_shape_id = wp.full(1, -1, dtype=wp.int32, device=dev)
             out_normal = wp.zeros(1, dtype=wp.vec3, device=dev)
-            newton.intersect_ray(
+            newton_raycast.intersect_ray(
                 self._model,
                 ray_origins=wp.array([cur_origin], dtype=wp.vec3, device=dev),
                 ray_directions=wp.array([dir], dtype=wp.vec3, device=dev),

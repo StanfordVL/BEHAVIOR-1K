@@ -228,6 +228,11 @@ class ControllerView:
         return cb.to_torch(cls._controller_groups[group_key].get_control(controller_idx))
 
     @classmethod
+    def get_control_token(cls, group_key: str, controller_idx: int):
+        """See BaseController.control_token: None, or a token unchanged exactly as long as get_control is."""
+        return cls._controller_groups[group_key].control_token(controller_idx)
+
+    @classmethod
     def get_use_delta_commands(cls, group_key: str) -> bool:
         return cls._controller_groups[group_key].use_delta_commands
 
