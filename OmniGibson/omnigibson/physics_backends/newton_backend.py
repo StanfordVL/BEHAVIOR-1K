@@ -3572,8 +3572,9 @@ class NewtonBackend(PhysicsBackend):
 
     def _project_cloth_path_fluid(self, dt):
         """
-        _project_fluid_outside_colliders() for the cloth path's fluid solver: its bodies end the step where the cloth
-        path left them (_fluid_rigid_end), and the cloth particles, a collider here, stay as they are.
+        Pushes fluid that sank into a collider back out, like _project_fluid_outside_colliders(), when there's cloth in
+        the scene. Uses the body poses at the end of the cloth step (_fluid_rigid_end) and leaves the cloth particles
+        where they are.
         """
         from types import SimpleNamespace
 
