@@ -1627,6 +1627,7 @@ class NewtonBackend(PhysicsBackend):
                 if self._collision_pipeline is not None:
                     self._collision_pipeline.collide(self._state_0, self._contacts)
                 self._solver.step(self._state_0, self._state_0, self._control, self._contacts, self.get_physics_dt())
+                self._project_fluid_outside_colliders(self.get_physics_dt())
             elif self._path_cloth_particle_map:
                 substep_dt = self.get_physics_dt() / self._PARTICLE_SUBSTEPS
                 # Hold applied forces through every substep, so they deliver a full step's impulse
@@ -2835,6 +2836,9 @@ class NewtonBackend(PhysicsBackend):
     # Minimum MPM collider thickness (m): the "pic" collider basis rests particles a few mm inside colliders, which
     # sank them through thinner ones
     _FLUID_COLLIDER_THICKNESS = 0.011
+    # How deep (m) fluid particles may sink into a collider before each step pushes them back out (newton's water
+    # example uses a quarter voxel): shallower, the push squeezes the resting water down
+    _FLUID_PROJECTION_THRESHOLD = 0.25 * _FLUID_VOXEL_SIZE
     # How far (m) short of a collider surface vertices pulled back through it stop: collision shapes are a bit bigger
     # than what's drawn
     _FLUID_SURFACE_CLIP_INSET = 0.01
@@ -2903,6 +2907,7 @@ class NewtonBackend(PhysicsBackend):
                 )
                 # The constructor's grid spans the cloth particles too, so reallocate it on the next step
                 solver._scratchpad = None
+            solver._mpm_model.collider.material_projection_threshold.fill_(self._FLUID_PROJECTION_THRESHOLD)
             return solver
         finally:
             margin.copy_(original)
@@ -3554,6 +3559,44 @@ class NewtonBackend(PhysicsBackend):
         self._path_fluid_particle_map.pop(instancer_path, None)
         if n_particles > 0:
             self._fluid_particles_dirty = True
+
+    def _project_fluid_outside_colliders(self, dt):
+        """
+        Pushes fluid particles that sank more than _FLUID_PROJECTION_THRESHOLD into a collider back out, as newton's
+        MPM examples do every step: the MPM step only stops particles moving into colliders, so ones seeping through
+        a pot's base kept going.
+        """
+        from types import SimpleNamespace
+
+        from newton.solvers import SolverImplicitMPM
+
+        if isinstance(self._solver, SolverImplicitMPM):
+            self._solver.project_outside(self._state_0, self._state_0, dt)
+            return
+        import newton
+        import warp as wp
+
+        # Kinematic bodies still sit where the step began (nothing integrates them) while MPM carried the water on with
+        # them: project against where their velocity took them, or water a moving wall carries is pushed out through it
+        body_q = wp.clone(self._state_0.body_q)
+        kinematic = (_wp_to_torch(self._model.body_flags) & int(newton.BodyFlags.KINEMATIC)) != 0
+        if kinematic.any():
+            pose, vel = _wp_to_torch(body_q)[kinematic], _wp_to_torch(self._state_0.body_qd)[kinematic]
+            com = _wp_to_torch(self._model.body_com)[kinematic]
+            quat = T.quat_multiply(T.axisangle2quat(vel[:, 3:] * dt).T, pose[:, 3:7].T).T
+            pos = pose[:, :3] + _quat_rotate_batch(pose[:, 3:7], com) + vel[:, :3] * dt - _quat_rotate_batch(quat, com)
+            _wp_to_torch(body_q)[kinematic] = th.cat([pos, quat], dim=1)
+        # SolverCoupledProxy: its "mpm" entry holds every particle and body in order, but in its own arrays, whose
+        # body velocities are the proxies' (projecting against those squeezed deep water until it blew up)
+        state = SimpleNamespace(
+            particle_q=self._state_0.particle_q,
+            particle_qd=self._state_0.particle_qd,
+            particle_count=self._state_0.particle_count,
+            mpm=self._solver.entry_state("mpm", "output").mpm,
+            body_q=body_q,
+            body_qd=self._state_0.body_qd,
+        )
+        self._solver.solver("mpm").project_outside(state, state, dt)
 
     def _get_live_fluid_solver(self):
         """The live SolverImplicitMPM and the models and states holding its particles, or None if unavailable."""
