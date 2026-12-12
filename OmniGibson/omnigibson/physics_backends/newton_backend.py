@@ -454,13 +454,14 @@ class NewtonArticulationHandle:
         _assign(self._backend._control.joint_f, idx, efforts)
 
     def get_joint_position_targets(self, joint_indices=None, clone=True):
-        return _wp_to_torch(self._backend._control.joint_target_q)[self._idx(joint_indices)].unsqueeze(0)
+        # Position targets are coordinate-indexed, as joint_q (newton 1.9 dropped the DOF-indexed layout)
+        return _wp_to_torch(self._backend._control.joint_target_q)[self._idx_q(joint_indices)].unsqueeze(0)
 
     def get_joint_velocity_targets(self, joint_indices=None, clone=True):
         return _wp_to_torch(self._backend._control.joint_target_qd)[self._idx(joint_indices)].unsqueeze(0)
 
     def set_joint_position_targets(self, positions, joint_indices=None, indices=None):
-        idx = self._idx(joint_indices)
+        idx = self._idx_q(joint_indices)
         _assign(self._backend._control.joint_target_q, idx, positions)
 
     def set_joint_velocity_targets(self, velocities, joint_indices=None, indices=None):
@@ -468,7 +469,7 @@ class NewtonArticulationHandle:
         _assign(self._backend._control.joint_target_qd, idx, velocities)
 
     def get_applied_actions(self):
-        pos = _wp_to_torch(self._backend._control.joint_target_q)[self._global_qd_idx].unsqueeze(0)
+        pos = _wp_to_torch(self._backend._control.joint_target_q)[self._global_q_idx].unsqueeze(0)
         vel = _wp_to_torch(self._backend._control.joint_target_qd)[self._global_qd_idx].unsqueeze(0)
         return _AppliedActions(pos, vel)
 
@@ -817,7 +818,7 @@ class _NewtonBatchArticulationView:
         target = _wp_to_torch(self._backend._control.joint_target_q)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
         for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+            target[self._handles[row]._global_q_idx] = data[row]
 
     def set_dof_velocity_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_qd)
@@ -2049,10 +2050,6 @@ class NewtonBackend(PhysicsBackend):
         import newton
         import warp as wp
 
-        # Every joint target here is indexed by DOF (qd). newton>=1.7 defaults to coordinate-shaped targets, which shifts
-        # every target after a free joint (7 coords, 6 DOFs) by one slot.
-        newton.use_coord_layout_targets = False
-
         self._joints_dirty = False
         self._step_graphs = {}
         self._step_graph_substeps = 0
@@ -2594,7 +2591,7 @@ class NewtonBackend(PhysicsBackend):
             n_dof = (
                 self._model.joint_dof_count if j == self._model.joint_count - 1 else int(joint_qd_start[j + 1])
             ) - qd_start
-            default_target_q[qd_start : qd_start + n_dof] = joint_q[q_start : q_start + n_dof]
+            default_target_q[q_start : q_start + n_dof] = joint_q[q_start : q_start + n_dof]
         _wp_to_torch(self._model.joint_target_q).copy_(default_target_q)
 
         if self._model.joint_dof_count > 0:
