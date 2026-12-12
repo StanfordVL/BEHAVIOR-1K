@@ -1,7 +1,9 @@
 import math
 from collections import deque
 
+import numpy as np
 import torch as th
+from packaging.version import Version
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
@@ -179,6 +181,27 @@ def _gather_body_states_kernel():
 
     _GATHER_BODY_STATES_KERNEL = gather_body_states
     return gather_body_states
+
+
+def _skip_shapeless_body_excludes(newton):
+    """
+    Speeds up building SolverMuJoCo on newton < 1.9.
+
+    Older newton adds useless contact excludes for bodies with no colliding shapes, ~300k in a house scene, which take
+    over an hour to build. Newton 1.9 skips them, so remove this once we upgrade.
+    """
+    solver_cls = newton.solvers.SolverMuJoCo
+    find = solver_cls._find_body_collision_filter_pairs
+    if Version(newton.__version__) >= Version("1.9.0rc1") or getattr(find, "_og_patched", False):
+        return
+
+    def find_skipping_shapeless(model, selected_bodies, colliding_shapes):
+        with_shapes = set(model.shape_body.numpy()[np.asarray(colliding_shapes, dtype=np.int64)].tolist())
+        selected_bodies = np.asarray(selected_bodies)
+        return find(model, selected_bodies[[int(body) in with_shapes for body in selected_bodies]], colliding_shapes)
+
+    find_skipping_shapeless._og_patched = True
+    solver_cls._find_body_collision_filter_pairs = staticmethod(find_skipping_shapeless)
 
 
 def _interpolate_body_poses(body_q_a, body_q_b, t):
@@ -1327,6 +1350,12 @@ class NewtonBackend(PhysicsBackend):
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
         self._mass_properties_dirty = False
+        # Joint gains / limits / friction and body masses / COMs written since the last step, for the solver to pick up
+        # (one notify for all)
+        self._dof_properties_dirty = False
+        self._inertial_properties_dirty = False
+        # Joints whose friction was authored on the stage while playing, checked against the model before the next step
+        self._joints_friction_authored = set()
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
         self._known_macro_particle_paths = frozenset()
@@ -1610,9 +1639,22 @@ class NewtonBackend(PhysicsBackend):
             self._macro_particles_dirty = False
             self._fluid_particles_dirty = False
             self._joints_dirty = True
+        if self._joints_friction_authored:
+            self._joints_dirty |= not self._authored_joint_friction_in_model()
+            self._joints_friction_authored = set()
         if self._joints_dirty:
             self._joints_dirty = False
             self._rebuild()
+        if self._dof_properties_dirty or self._inertial_properties_dirty:
+            import newton
+
+            flags = (newton.ModelFlags.JOINT_DOF_PROPERTIES if self._dof_properties_dirty else 0) | (
+                newton.ModelFlags.BODY_INERTIAL_PROPERTIES if self._inertial_properties_dirty else 0
+            )
+            self._dof_properties_dirty = self._inertial_properties_dirty = False
+            if self._solver is not None:
+                self._solver.notify_model_changed(flags)
+                self._step_graphs = {}
 
         if self._pre_step_cb is not None:
             self._pre_step_cb()
@@ -2009,6 +2051,7 @@ class NewtonBackend(PhysicsBackend):
         # Every joint target here is indexed by DOF (qd). newton>=1.7 defaults to coordinate-shaped targets, which shifts
         # every target after a free joint (7 coords, 6 DOFs) by one slot.
         newton.use_coord_layout_targets = False
+        _skip_shapeless_body_excludes(newton)
 
         self._joints_dirty = False
         self._step_graphs = {}
@@ -2023,6 +2066,11 @@ class NewtonBackend(PhysicsBackend):
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
+            # Joint friction authored for the first time while playing (objects initializing) resyncs, but its setter
+            # writes the model too: rebuild only if the model doesn't have it by the next step
+            if path.IsPropertyPath() and path.name == "physxJoint:jointFriction" and not self.is_stopped():
+                self._joints_friction_authored.add(str(path.GetPrimPath()))
+                continue
             prim = stage.GetPrimAtPath(path.GetPrimPath())
             # Removed visual particles (e.g. wiped-off dust) have no physics, and rebuilding for them reset the cloth
             if (not prim or not prim.IsValid()) and self._is_visual_particle_path(path.GetPrimPath()):
@@ -2030,6 +2078,21 @@ class NewtonBackend(PhysicsBackend):
             if not prim or not prim.IsValid() or prim.IsA(lazy.pxr.UsdPhysics.Joint):
                 self._joints_dirty = True
                 return
+
+    def _authored_joint_friction_in_model(self):
+        """Whether every joint in _joints_friction_authored has its stage friction in the model already."""
+        model = self._model
+        friction = _wp_to_torch(model.joint_friction)
+        qd_start = model.joint_qd_start.numpy()
+        for path in self._joints_friction_authored:
+            j = self._path_joint_map.get(path)
+            value = self.sim.stage.GetPrimAtPath(path).GetAttribute("physxJoint:jointFriction").Get()
+            if j is None or value is None:
+                return False
+            stop = qd_start[j + 1] if j + 1 < model.joint_count else model.joint_dof_count
+            if not th.allclose(friction[qd_start[j] : stop], th.tensor(float(value), device=friction.device)):
+                return False
+        return True
 
     def _is_visual_particle_path(self, path):
         """Whether @path (an Sdf.Path) names a particle of an active visual particle system."""
@@ -3945,11 +4008,8 @@ class NewtonBackend(PhysicsBackend):
         self._notify_inertial_properties_changed()
 
     def _notify_inertial_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.BODY_INERTIAL_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step, as joint properties are: loading a robot sets each link's COM in turn
+        self._inertial_properties_dirty = True
 
     def _apply_robot_effort_limits(self, idx):
         """
@@ -3977,11 +4037,9 @@ class NewtonBackend(PhysicsBackend):
         _assign(model.joint_effort_limit, idx, th.where(is_robot, limit, current))
 
     def _notify_dof_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.JOINT_DOF_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step: each notify reruns MuJoCo's set_const (~1 s), and loading writes joint gains,
+        # limits and friction one joint at a time
+        self._dof_properties_dirty = True
 
     def create_articulation_view(self, prim_path):
         handle = NewtonArticulationHandle(self, prim_path)
