@@ -1692,6 +1692,7 @@ class NewtonBackend(PhysicsBackend):
                             _wp_to_torch(self._fluid_rigid_end[1]).copy_(step_body_qd)
                             body_q.copy_(_interpolate_body_poses(body_q_begin, body_q_end, k / n_sub))
                             self._step_fluid(self.get_physics_dt() / n_sub)
+                            self._project_cloth_path_fluid(self.get_physics_dt() / n_sub)
                             sub_wrench = self._coupled_fluid_body_wrenches()
                             wrench = sub_wrench if wrench is None else wrench + sub_wrench
                         body_q.copy_(body_q_end)
@@ -1702,6 +1703,7 @@ class NewtonBackend(PhysicsBackend):
                         self._fluid_solver.step(
                             self._state_0, self._state_0, self._control, None, self.get_physics_dt()
                         )
+                        self._project_cloth_path_fluid(self.get_physics_dt())
                     particle_qd[cloth_ids] = cloth_qd
             else:
                 # Replay this substep from a CUDA graph when one is available.
@@ -3597,6 +3599,31 @@ class NewtonBackend(PhysicsBackend):
             body_qd=self._state_0.body_qd,
         )
         self._solver.solver("mpm").project_outside(state, state, dt)
+
+    def _project_cloth_path_fluid(self, dt):
+        """
+        Pushes fluid that sank into a collider back out, like _project_fluid_outside_colliders(), when there's cloth in
+        the scene. Uses the body poses at the end of the cloth step (_fluid_rigid_end) and leaves the cloth particles
+        where they are.
+        """
+        from types import SimpleNamespace
+
+        state = self._state_0
+        if self._fluid_coupled is not None:
+            body_q, body_qd = self._fluid_rigid_end
+            state = SimpleNamespace(
+                particle_q=self._state_0.particle_q,
+                particle_qd=self._state_0.particle_qd,
+                particle_count=self._state_0.particle_count,
+                mpm=self._fluid_coupled.entry_state("mpm", "output").mpm,
+                body_q=body_q,
+                body_qd=body_qd,
+            )
+        cloth_ids = self._fluid_cloth_collider[1]
+        particle_q, particle_qd = _wp_to_torch(self._state_0.particle_q), _wp_to_torch(self._state_0.particle_qd)
+        cloth_q, cloth_qd = particle_q[cloth_ids].clone(), particle_qd[cloth_ids].clone()
+        self._fluid_solver.project_outside(state, state, dt)
+        particle_q[cloth_ids], particle_qd[cloth_ids] = cloth_q, cloth_qd
 
     def _get_live_fluid_solver(self):
         """The live SolverImplicitMPM and the models and states holding its particles, or None if unavailable."""
