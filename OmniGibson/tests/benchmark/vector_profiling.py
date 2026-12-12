@@ -124,8 +124,6 @@ def main():
     apply_macros(args)
 
     load_start = time.time()
-    og.launch()
-
     cfg = make_config(args)
     cfg["env"]["num_envs"] = args.n_envs
     if args.deep_profiling:
