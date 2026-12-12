@@ -1340,6 +1340,7 @@ class _NewtonPhysicsSimView:
 
 class NewtonBackend(PhysicsBackend):
     supports_contact_reporting = True
+    merges_control_targets_on_device = True
 
     # Imported object joints are zero-gain DOFs that drift under contact/gravity without passive damping.
     _PASSIVE_OBJECT_JOINT_KD = 5.0
@@ -1362,6 +1363,8 @@ class NewtonBackend(PhysicsBackend):
         self._solver = None
         self._collision_pipeline = None
         self._mpm_in_place = False
+        # Body index tensors of get_world_poses_batched(), by body indices and device
+        self._pose_rows_cache = {}
         # Fluid solver stepped after the cloth substeps when a scene has both
         self._fluid_solver = None
         # SolverCoupledProxy stepping it against the rigid bodies
@@ -4029,7 +4032,6 @@ class NewtonBackend(PhysicsBackend):
         Pulls the surface @vertices that a collider separates from their nearest particle in [@start, @end) back
         through it, since the surface kernel reaches through thin walls. Returns the indices of the triangles left.
         """
-        import newton
         import warp as wp
 
         verts = wp.to_torch(vertices)
@@ -4045,7 +4047,7 @@ class NewtonBackend(PhysicsBackend):
         device = self._model.device
         hit_dist = wp.zeros(n, dtype=wp.float32, device=device)
         hit_shape = wp.full(n, -1, dtype=wp.int32, device=device)
-        newton.intersect_ray(
+        newton_raycast.intersect_ray(
             self._model,
             ray_origins=wp.from_torch(origins.contiguous(), dtype=wp.vec3),
             ray_directions=wp.from_torch(directions.contiguous(), dtype=wp.vec3),
@@ -4160,6 +4162,28 @@ class NewtonBackend(PhysicsBackend):
         handle = NewtonArticulationHandle(self, prim_path)
         self._articulation_handles[prim_path] = handle
         return handle
+
+    def get_world_poses_batched(self, prims):
+        """Every prim's body pose from one gather of body_q (the values NewtonRigidBodyHandle.get_world_poses gives)."""
+        if self.is_stopped():
+            return None
+        idx = []
+        for prim in prims:
+            view = getattr(prim, "_rigid_prim_view", None)
+            if not isinstance(view, NewtonRigidBodyHandle) or not view._valid:
+                return None
+            idx.append(view._body_idx)
+        body_q = _wp_to_torch(self._state_0.body_q)
+        key = (tuple(idx), str(body_q.device))
+        rows = self._pose_rows_cache.get(key)
+        if rows is None:
+            if len(self._pose_rows_cache) > 64:
+                self._pose_rows_cache.clear()
+            # Copying the indices to the device waits for the GPU, so it happens once per set of prims
+            rows = th.tensor(idx, dtype=th.long).to(body_q.device)
+            self._pose_rows_cache[key] = rows
+        q = body_q[rows]
+        return q[:, :3].contiguous(), q[:, 3:7].contiguous()
 
     def create_rigid_body_view(self, prim_path):
         handle = NewtonRigidBodyHandle(self, prim_path)
@@ -4430,11 +4454,14 @@ class NewtonBackend(PhysicsBackend):
         Adds every contact's @force into the output cells of the views laid out by @layout (see _contact_group_layout)
         in @flat: forward pairs (+force), then reverse pairs (-force), each cell in contact order, as computing one
         view alone does. The views' cells are disjoint. @base (int, or a (1, n_contacts) long tensor) offsets each
-        contact's cells; pairs outside a view go to row @spare (instead of boolean-mask indexing, which waits for
-        the GPU).
+        contact's cells; pairs outside a view go to rows @spare onwards, one row each (instead of boolean-mask indexing,
+        which waits for the GPU): @flat needs @spare + n_views * n_contacts rows (see _contact_cells_buffer). One row
+        each, as the accumulation sums each row's entries serially in one thread: a shared spare row would gather
+        nearly every (view, contact) pair of many views. A real cell's entries, and their order, are the same.
         """
         rows, cols, widths, offsets = layout[:4]
         b0, b1 = body0 + 1, body1 + 1
+        spare = spare + th.arange(rows.shape[0] * body0.shape[-1], device=body0.device).view(rows.shape[0], -1)
         if kind == "matrix":
             r0, c1 = rows[:, b0], cols[:, b1]
             r1, c0 = rows[:, b1], cols[:, b0]
@@ -4450,12 +4477,17 @@ class NewtonBackend(PhysicsBackend):
         flat.index_put_((fwd_idx.reshape(-1),), force.repeat(n_views, 1), accumulate=True)
         flat.index_put_((rev_idx.reshape(-1),), (-force).repeat(n_views, 1), accumulate=True)
 
+    @staticmethod
+    def _contact_cells_buffer(n_cells, n_views, n_contacts, device):
+        """Zeroed (n_cells + spare rows, 3) output of _accumulate_contact_cells for @n_views views and @n_contacts."""
+        return th.zeros((n_cells + n_views * n_contacts, 3), device=device, dtype=th.float32)
+
     def _compute_contact_batch(self, group, kind):
         """{id(view): result} for every view in @group (see _batched_contact_result)."""
         body0, body1, force = self._contact_body_data()
         layout = self._contact_group_layout(group, kind)
         offsets_list, total = layout[4], layout[5]
-        flat = th.zeros((total + 1, 3), device=force.device, dtype=force.dtype)
+        flat = self._contact_cells_buffer(total, len(group), body0.shape[0], force.device)
         self._accumulate_contact_cells(flat, layout, kind, body0, body1, force, base=0, spare=total)
         out = {}
         for v, start in zip(group, offsets_list):
@@ -4564,9 +4596,9 @@ class NewtonBackend(PhysicsBackend):
             return out
         layout = self._contact_group_layout(group, kind)
         rows, offsets_list, total = layout[0], layout[4], layout[5]
-        flat = th.zeros((S * total + 1, 3), device=rows.device, dtype=th.float32)
         counts = snap["counts_host"] if snap is not None else None
         segs = [(k, slot, counts[slot]) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0]
+        flat = self._contact_cells_buffer(S * total, len(group), sum(n for _, _, n in segs), rows.device)
         if segs:
             shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segs]).long()
             shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segs]).long()
@@ -4594,7 +4626,10 @@ class NewtonBackend(PhysicsBackend):
         view._refresh_if_stale()
         if view.count == 0:
             return th.zeros((len(slots), 0, 7), device=self.sim.device)
-        return self._contact_snaps["body_q"][slots][:, view._body_indices]
+        body_q = self._contact_snaps["body_q"]
+        # A slice when the slots are consecutive: indexing with a list copies it to the GPU, which waits for the GPU
+        consecutive = slots == list(range(slots[0], slots[0] + len(slots)))
+        return (body_q[slots[0] : slots[0] + len(slots)] if consecutive else body_q[slots])[:, view._body_indices]
 
     def _body_scale(self, prim_path):
         from pxr import Gf

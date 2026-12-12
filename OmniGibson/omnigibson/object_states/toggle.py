@@ -160,6 +160,9 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
     # list[list[GeomPrim]]: visual toggle-button markers, one per tracked object. Shape (S, O).
     # Used in _check_overlap and color updates.
     visual_markers = None
+    # Whether VALUES_CPU holds VALUES: set after each refresh (its sync), cleared by _set_value (which writes VALUES only)
+    # and when the arrays are rebuilt; while set, _get_value reads the host copy instead of waiting for the GPU
+    _values_cpu_current = False
 
     # Contact masks
     # R_s = number of contact-matrix rows (links on the "who is touching" side) for scene s
@@ -230,6 +233,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         )
 
         # Base class rebuilds OBJ_IDXS, IDX_OBJS, VALUES (with value carry-over for toggle bool)
+        cls._values_cpu_current = False
         super().initialize_view()
 
         S, O = len(cls.IDX_OBJS), len(cls.OBJ_IDXS)
@@ -645,6 +649,12 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         )
 
     @classmethod
+    def pre_update(cls, dt=0.0):
+        # VALUES changes from here until the refresh's sync (post_update)
+        cls._values_cpu_current = False
+        super().pre_update(dt)
+
+    @classmethod
     def post_update(cls):
         """Sync visual marker colors for changed objects.
 
@@ -653,28 +663,28 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         """
         if cls.VALUES_CPU is None or cls.VALUES_CPU.numel() == 0:
             return
-        diff = cls.VALUES_CPU != cls.PREV_VALUES
-        changed_mask = th.any(diff, dim=tuple(range(2, diff.ndim))) if diff.ndim > 2 else diff
-        for s_idx in range(cls.VALUES_CPU.shape[0]):
-            for obj_idx in th.where(changed_mask[s_idx])[0].tolist():
-                obj = cls.IDX_OBJS[s_idx][obj_idx]
-                if obj is None:
-                    # Column vacated in this scene (e.g. mid-play object removal) but kept
-                    # alive by another scene sharing the relative prim path — see IDX_OBJS.
-                    continue
-                obj.state_updated()
-                marker = cls.visual_markers[s_idx][obj_idx]
-                # Assets without a togglebutton meta link get no marker (_init_marker leaves
-                # the entry None and skips them); there is no color to sync. Same guard as
-                # _check_overlap's.
-                if marker is None:
-                    continue
-                marker.color = cls.COLOR_ON if bool(cls.VALUES_CPU[s_idx, obj_idx].item()) else cls.COLOR_OFF
+        for s_idx, obj_idx in cls._changed_rows():
+            obj = cls.IDX_OBJS[s_idx][obj_idx]
+            if obj is None:
+                # Column vacated in this scene (e.g. mid-play object removal) but kept
+                # alive by another scene sharing the relative prim path — see IDX_OBJS.
+                continue
+            obj.state_updated()
+            marker = cls.visual_markers[s_idx][obj_idx]
+            # Assets without a togglebutton meta link get no marker (_init_marker leaves
+            # the entry None and skips them); there is no color to sync. Same guard as
+            # _check_overlap's.
+            if marker is None:
+                continue
+            marker.color = cls.COLOR_ON if bool(cls.VALUES_CPU[s_idx, obj_idx].item()) else cls.COLOR_OFF
+        # Called after the refresh's sync: the graph has copied VALUES to VALUES_CPU
+        cls._values_cpu_current = True
 
     def _get_value(self):
         s = self.obj.scene.idx
         obj_idx = self.OBJ_IDXS[self.obj.relative_prim_path]
-        return bool(self.VALUES[s, obj_idx].item())
+        values = self.VALUES_CPU if type(self)._values_cpu_current else self.VALUES
+        return bool(values[s, obj_idx].item())
 
     def _set_value(self, new_value):
         """
@@ -694,6 +704,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         s = self.obj.scene.idx
         obj_idx = self.OBJ_IDXS[self.obj.relative_prim_path]
         self.VALUES[s, obj_idx] = 1.0 if new_value else 0.0
+        type(self)._values_cpu_current = False
         if self.marker is not None:
             self.marker.color = type(self).COLOR_ON if new_value else type(self).COLOR_OFF
         return True
