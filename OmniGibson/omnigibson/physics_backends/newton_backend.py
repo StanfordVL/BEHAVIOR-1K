@@ -1292,8 +1292,9 @@ class NewtonBackend(PhysicsBackend):
         self._path_joint_map = {}
         self._path_cloth_particle_map = {}  # cloth entity prim_path -> (particle_start, particle_end)
         self._cloth_stiffness_scale = {}  # cloth prim_path -> k its stiffness defaults were scaled by
-        # Cloth particles placed by set_cloth_particle_positions(), held there through the next step
+        # Cloth particles placed by set_cloth_particle_positions(), held there through the next og.sim.step()
         self._held_cloth_particles = None
+        self._held_cloth_steps_left = 0
         # Cloth prim paths whose particle velocities were set since the last step
         self._cloth_velocities_set = set()
         # body index -> its FIXED world joint
@@ -1635,6 +1636,7 @@ class NewtonBackend(PhysicsBackend):
                     # Plus the fluid's push over the previous step
                     applied_body_f += self._fluid_body_wrench
                 body_q_begin = _wp_to_torch(self._state_0.body_q).clone() if self._fluid_coupled is not None else None
+                held_flags = self._freeze_held_cloth_particles()
                 for i in range(self._PARTICLE_SUBSTEPS):
                     if self._kinematic_moves:
                         self._apply_kinematic_moves((i + 1) / self._PARTICLE_SUBSTEPS)
@@ -1655,8 +1657,13 @@ class NewtonBackend(PhysicsBackend):
                     self._state_0, self._state_1 = self._state_1, self._state_0
                 self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
-                    self._hold_cloth_particles(release=True)
-                    self._held_cloth_particles = None
+                    _wp_to_torch(self._vbd_solver().model.particle_flags)[self._held_cloth_particles[0]] = held_flags
+                    self._held_cloth_steps_left -= 1
+                    if self._held_cloth_steps_left > 0:
+                        self._hold_cloth_particles()
+                    else:
+                        self._hold_cloth_particles(release=True)
+                        self._held_cloth_particles = None
                 self._cloth_velocities_set = set()
                 self._stepped_since_rebuild = True
                 if self._fluid_solver is not None:
@@ -3421,6 +3428,8 @@ class NewtonBackend(PhysicsBackend):
                 idx = th.cat([held_idx[keep], idx])
                 positions, velocities = th.cat([held_pos[keep], positions]), th.cat([held_vel[keep], velocities])
             self._held_cloth_particles = (idx, positions, velocities)
+            # Through every physics step of the next og.sim.step(): freed for the rest, they sag and get yanked back
+            self._held_cloth_steps_left = round(self.sim.get_sim_step_dt() / self.get_physics_dt())
             self._hold_cloth_particles()
             return
         prim = self.sim.stage.GetPrimAtPath(prim_path)
@@ -3433,6 +3442,27 @@ class NewtonBackend(PhysicsBackend):
             p_local_full[idxs] = p_local
             p_local = p_local_full
         prim.GetAttribute("points").Set(lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
+
+    def _vbd_solver(self):
+        """The SolverVBD stepping the cloth: self._solver, or its entry in a coupled solver."""
+        import newton
+
+        return self._solver if isinstance(self._solver, newton.solvers.SolverVBD) else self._solver.solver("vbd")
+
+    def _freeze_held_cloth_particles(self):
+        """
+        Clears ACTIVE on the held cloth particles in the model VBD reads (a coupled solver's view has its own flags), so
+        VBD keeps them in place instead of the cloth dragging them between substeps. Returns their previous flags.
+        """
+        if self._held_cloth_particles is None:
+            return None
+        import newton
+
+        flags = _wp_to_torch(self._vbd_solver().model.particle_flags)
+        idx = self._held_cloth_particles[0]
+        held_flags = flags[idx].clone()
+        flags[idx] = held_flags & ~int(newton.ParticleFlags.ACTIVE)
+        return held_flags
 
     def _hold_cloth_particles(self, release=False):
         """
