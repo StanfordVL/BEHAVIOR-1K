@@ -1398,8 +1398,9 @@ class NewtonBackend(PhysicsBackend):
         self._path_joint_map = {}
         self._path_cloth_particle_map = {}  # cloth entity prim_path -> (particle_start, particle_end)
         self._cloth_stiffness_scale = {}  # cloth prim_path -> k its stiffness defaults were scaled by
-        # Cloth particles placed by set_cloth_particle_positions(), held there through the next step
+        # Cloth particles placed by set_cloth_particle_positions(), held there through the next og.sim.step()
         self._held_cloth_particles = None
+        self._held_cloth_steps_left = 0
         # Cloth prim paths whose particle velocities were set since the last step
         self._cloth_velocities_set = set()
         # body index -> its FIXED world joint
@@ -1754,6 +1755,7 @@ class NewtonBackend(PhysicsBackend):
                     # Plus the fluid's push over the previous step
                     applied_body_f += self._fluid_body_wrench
                 body_q_begin = _wp_to_torch(self._state_0.body_q).clone() if self._fluid_coupled is not None else None
+                held_flags = self._freeze_held_cloth_particles()
                 for i in range(self._PARTICLE_SUBSTEPS):
                     if self._kinematic_moves:
                         self._apply_kinematic_moves((i + 1) / self._PARTICLE_SUBSTEPS)
@@ -1774,8 +1776,13 @@ class NewtonBackend(PhysicsBackend):
                     self._state_0, self._state_1 = self._state_1, self._state_0
                 self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
-                    self._hold_cloth_particles(release=True)
-                    self._held_cloth_particles = None
+                    _wp_to_torch(self._vbd_solver().model.particle_flags)[self._held_cloth_particles[0]] = held_flags
+                    self._held_cloth_steps_left -= 1
+                    if self._held_cloth_steps_left > 0:
+                        self._hold_cloth_particles()
+                    else:
+                        self._hold_cloth_particles(release=True)
+                        self._held_cloth_particles = None
                 self._cloth_velocities_set = set()
                 self._stepped_since_rebuild = True
                 if self._fluid_solver is not None:
@@ -1804,6 +1811,7 @@ class NewtonBackend(PhysicsBackend):
                             _wp_to_torch(self._fluid_rigid_end[1]).copy_(step_body_qd)
                             body_q.copy_(_interpolate_body_poses(body_q_begin, body_q_end, k / n_sub))
                             self._step_fluid(self.get_physics_dt() / n_sub)
+                            self._project_cloth_path_fluid(self.get_physics_dt() / n_sub)
                             sub_wrench = self._coupled_fluid_body_wrenches()
                             wrench = sub_wrench if wrench is None else wrench + sub_wrench
                         body_q.copy_(body_q_end)
@@ -1814,6 +1822,7 @@ class NewtonBackend(PhysicsBackend):
                         self._fluid_solver.step(
                             self._state_0, self._state_0, self._control, None, self.get_physics_dt()
                         )
+                        self._project_cloth_path_fluid(self.get_physics_dt())
                     particle_qd[cloth_ids] = cloth_qd
             else:
                 # Replay this substep from a CUDA graph when one is available.
@@ -3576,6 +3585,8 @@ class NewtonBackend(PhysicsBackend):
                 idx = th.cat([held_idx[keep], idx])
                 positions, velocities = th.cat([held_pos[keep], positions]), th.cat([held_vel[keep], velocities])
             self._held_cloth_particles = (idx, positions, velocities)
+            # Through every physics step of the next og.sim.step(): freed for the rest, they sag and get yanked back
+            self._held_cloth_steps_left = round(self.sim.get_sim_step_dt() / self.get_physics_dt())
             self._hold_cloth_particles()
             return
         prim = self.sim.stage.GetPrimAtPath(prim_path)
@@ -3588,6 +3599,27 @@ class NewtonBackend(PhysicsBackend):
             p_local_full[idxs] = p_local
             p_local = p_local_full
         prim.GetAttribute("points").Set(lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
+
+    def _vbd_solver(self):
+        """The SolverVBD stepping the cloth: self._solver, or its entry in a coupled solver."""
+        import newton
+
+        return self._solver if isinstance(self._solver, newton.solvers.SolverVBD) else self._solver.solver("vbd")
+
+    def _freeze_held_cloth_particles(self):
+        """
+        Clears ACTIVE on the held cloth particles in the model VBD reads (a coupled solver's view has its own flags), so
+        VBD keeps them in place instead of the cloth dragging them between substeps. Returns their previous flags.
+        """
+        if self._held_cloth_particles is None:
+            return None
+        import newton
+
+        flags = _wp_to_torch(self._vbd_solver().model.particle_flags)
+        idx = self._held_cloth_particles[0]
+        held_flags = flags[idx].clone()
+        flags[idx] = held_flags & ~int(newton.ParticleFlags.ACTIVE)
+        return held_flags
 
     def _hold_cloth_particles(self, release=False):
         """
@@ -3724,6 +3756,31 @@ class NewtonBackend(PhysicsBackend):
             body_qd=self._state_0.body_qd,
         )
         self._solver.solver("mpm").project_outside(state, state, dt)
+
+    def _project_cloth_path_fluid(self, dt):
+        """
+        Pushes fluid that sank into a collider back out, like _project_fluid_outside_colliders(), when there's cloth in
+        the scene. Uses the body poses at the end of the cloth step (_fluid_rigid_end) and leaves the cloth particles
+        where they are.
+        """
+        from types import SimpleNamespace
+
+        state = self._state_0
+        if self._fluid_coupled is not None:
+            body_q, body_qd = self._fluid_rigid_end
+            state = SimpleNamespace(
+                particle_q=self._state_0.particle_q,
+                particle_qd=self._state_0.particle_qd,
+                particle_count=self._state_0.particle_count,
+                mpm=self._fluid_coupled.entry_state("mpm", "output").mpm,
+                body_q=body_q,
+                body_qd=body_qd,
+            )
+        cloth_ids = self._fluid_cloth_collider[1]
+        particle_q, particle_qd = _wp_to_torch(self._state_0.particle_q), _wp_to_torch(self._state_0.particle_qd)
+        cloth_q, cloth_qd = particle_q[cloth_ids].clone(), particle_qd[cloth_ids].clone()
+        self._fluid_solver.project_outside(state, state, dt)
+        particle_q[cloth_ids], particle_qd[cloth_ids] = cloth_q, cloth_qd
 
     def _get_live_fluid_solver(self):
         """The live SolverImplicitMPM and the models and states holding its particles, or None if unavailable."""
