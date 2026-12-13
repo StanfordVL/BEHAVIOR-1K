@@ -376,23 +376,31 @@ def _viewer_color_for_mesh(mesh):
 
 
 def _fan_triangulate_faces(counts, indices, flip_winding, selected_face_indices=None):
-    selected_face_indices = set(selected_face_indices) if selected_face_indices is not None else None
-    faces = []
-    corner_indices = []
-    cursor = 0
-    for face_idx, count in enumerate(counts):
-        face = indices[cursor : cursor + count]
-        if selected_face_indices is None or face_idx in selected_face_indices:
-            for tri_idx in range(1, count - 1):
-                tri = [face[0], face[tri_idx], face[tri_idx + 1]]
-                corners = [cursor, cursor + tri_idx, cursor + tri_idx + 1]
-                if flip_winding:
-                    tri = tri[::-1]
-                    corners = corners[::-1]
-                faces.append(tri)
-                corner_indices.extend(corners)
-        cursor += count
-    return np.array(faces, dtype=np.int32), np.array(corner_indices, dtype=np.int32)
+    """
+    (faces (T, 3) int32, corner_indices (3T,) int32): fan triangles (0, k, k + 1) of the selected faces, in face order,
+    with their positions in @indices; reversed if @flip_winding. Both are (0,)-shaped if there is no triangle.
+    """
+    counts = np.asarray(counts, dtype=np.int64).reshape(-1)
+    indices = np.asarray(indices)
+    starts = np.cumsum(counts) - counts
+    n_tris = np.maximum(counts - 2, 0)
+    if selected_face_indices is not None:
+        selected = np.zeros(len(counts), dtype=bool)
+        wanted = np.fromiter((int(i) for i in selected_face_indices), dtype=np.int64)
+        selected[wanted[(wanted >= 0) & (wanted < len(counts))]] = True
+        n_tris = np.where(selected, n_tris, 0)
+    total = int(n_tris.sum())
+    if total == 0:
+        return np.array([], dtype=np.int32), np.array([], dtype=np.int32)
+    face_of_tri = np.repeat(np.arange(len(counts)), n_tris)
+    # k = 1 .. count - 2 within each face
+    k = np.arange(total) - np.repeat(np.cumsum(n_tris) - n_tris, n_tris) + 1
+    cursor = starts[face_of_tri]
+    corners = np.stack([cursor, cursor + k, cursor + k + 1], axis=1)
+    if flip_winding:
+        corners = corners[:, ::-1]
+    faces = indices[corners]
+    return faces.astype(np.int32), corners.reshape(-1).astype(np.int32)
 
 
 def _load_uvs(prim, points, indices, counts):
