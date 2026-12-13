@@ -272,6 +272,15 @@ def _load_texture_unit(path, size=None):
 
 
 @functools.lru_cache(maxsize=512)
+def _texture_mean_luminance(path):
+    """Mean of the texture at ``path`` in PIL's "L" mode, in [0, 1]. Cached: every copy of an asset reads the same maps"""
+    from PIL import Image, ImageStat
+
+    with Image.open(path) as image:
+        return ImageStat.Stat(image.convert("L")).mean[0] / 255.0
+
+
+@functools.lru_cache(maxsize=512)
 def _bake_vray_maps(diffuse_path, reflection_path, glossiness_path):
     """(albedo uint8 RGBA, metallic, roughness) for a VRay material, or None if it has no real reflection layer."""
     try:
@@ -305,17 +314,12 @@ def _with_vray_reflection(props, prim):
     if not paths:
         return props
     if "metalness" in paths:
-        from PIL import Image, ImageStat
-
         # A reflection map is not a metalness map: even dielectrics reflect.
         # Preserve the authored base texture and reduce the PBR maps to scalars for ViewerRTX.
         try:
-            with Image.open(paths["metalness"]) as image:
-                metallic = ImageStat.Stat(image.convert("L")).mean[0] / 255.0
-            converted = dict(props, metallic=metallic)
+            converted = dict(props, metallic=_texture_mean_luminance(paths["metalness"]))
             if converted.get("roughness") is None and "glossiness" in paths:
-                with Image.open(paths["glossiness"]) as image:
-                    converted["roughness"] = 1.0 - ImageStat.Stat(image.convert("L")).mean[0] / 255.0
+                converted["roughness"] = 1.0 - _texture_mean_luminance(paths["glossiness"])
             return converted
         except (OSError, ValueError):
             pass  # Use the legacy reflection approximation when the authored maps cannot be loaded.
