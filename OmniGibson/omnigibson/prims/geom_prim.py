@@ -15,7 +15,7 @@ import omnigibson.utils.transform_utils as T
 from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
-from omnigibson.utils.usd_utils import PhysicsMaterial, mesh_prim_shape_to_trimesh_mesh
+from omnigibson.utils.usd_utils import PhysicsMaterial, fan_triangulate_faces, mesh_prim_shape_to_trimesh_mesh
 
 # Create module logger
 log = create_module_logger(module_name=__name__)
@@ -140,13 +140,7 @@ class GeomPrim(XFormPrim):
             face_vertex_counts = vtarray_to_torch(mesh.GetAttribute("faceVertexCounts").Get(), dtype=th.int)
             face_indices = vtarray_to_torch(mesh.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
 
-            faces = []
-            i = 0
-            for count in face_vertex_counts:
-                for j in range(count - 2):
-                    faces.append([face_indices[i], face_indices[i + j + 1], face_indices[i + j + 2]])
-                i += count
-            faces = th.tensor(faces, dtype=th.int)
+            faces = fan_triangulate_faces(face_vertex_counts, face_indices)
         else:
             tm = mesh_prim_shape_to_trimesh_mesh(mesh)
             points = th.tensor(tm.vertices, dtype=th.float32)

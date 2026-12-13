@@ -3150,6 +3150,29 @@ def _create_mesh_prim_standalone(primitive_type, prim_path, u_patches=None, v_pa
         mesh.GetFaceVertexIndicesAttr().Set(lazy.pxr.Vt.IntArray(tm.faces.flatten().tolist()))
 
 
+def fan_triangulate_faces(face_vertex_counts, face_indices):
+    """
+    Fan-triangulates polygon faces: a face starting at corner i with n corners gives the triangles
+    (i, i + k, i + k + 1) for k = 1 .. n - 2
+
+    Args:
+        face_vertex_counts (th.tensor): (n_faces,) number of corners of each face
+        face_indices (th.tensor): (sum(face_vertex_counts),) int vertex index of each corner
+
+    Returns:
+        th.tensor: (n_triangles, 3) int vertex indices, or an empty 1D int tensor if there are no triangles
+    """
+    counts = face_vertex_counts.numpy().astype(np.int64)
+    n_tris = np.maximum(counts - 2, 0)
+    total = int(n_tris.sum())
+    if total == 0:
+        return th.tensor([], dtype=th.int)
+    first = np.repeat(np.cumsum(counts) - counts, n_tris)
+    k = np.arange(total) - np.repeat(np.cumsum(n_tris) - n_tris, n_tris) + 1
+    corners = np.stack([first, first + k, first + k + 1], axis=1)
+    return face_indices[th.from_numpy(corners)].to(th.int)
+
+
 def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texcoord=True):
     """
     Generates trimesh mesh from @mesh_prim if mesh_type is "Mesh"
@@ -3169,12 +3192,7 @@ def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texc
     vertices = vtarray_to_torch(mesh_prim.GetAttribute("points").Get())
     face_indices = vtarray_to_torch(mesh_prim.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
 
-    faces = []
-    i = 0
-    for count in face_vertex_counts:
-        for j in range(count - 2):
-            faces.append([face_indices[i], face_indices[i + j + 1], face_indices[i + j + 2]])
-        i += count
+    faces = fan_triangulate_faces(face_vertex_counts, face_indices).numpy()
 
     kwargs = dict(vertices=vertices, faces=faces)
 
