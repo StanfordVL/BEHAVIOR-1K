@@ -1,4 +1,5 @@
 import collections
+import hashlib
 import os
 import re
 from collections.abc import Iterable
@@ -3295,6 +3296,31 @@ def sample_mesh_keypoints(mesh_prim, n_keypoints, n_keyfaces, seed=None):
     return keypoint_idx, keyface_idx
 
 
+# Local-frame (volume, com) by mesh geometry: every copy of an asset has the same collision meshes
+_MESH_VOLUME_AND_COM = dict()
+
+
+def _mesh_geometry_key(mesh_prim):
+    """
+    Hashable key of everything mesh_prim_to_trimesh_mesh(@mesh_prim, include_normals=False,
+    include_texcoord=False) reads, or None if @mesh_prim is not a type it handles
+    """
+    mesh_type = mesh_prim.GetTypeName()
+    if mesh_type == "Mesh":
+        digest = hashlib.blake2b(digest_size=20)
+        for name in ("faceVertexCounts", "points", "faceVertexIndices"):
+            value = mesh_prim.GetAttribute(name).Get()
+            if value is None:
+                return None
+            array = np.array(value)
+            digest.update(f"{name}:{array.dtype}:{array.shape}:".encode())
+            digest.update(array.tobytes())
+        return mesh_type, digest.digest()
+    if mesh_type in ("Sphere", "Cube", "Cone", "Cylinder"):
+        return mesh_type, tuple(mesh_prim.GetAttribute(name).Get() for name in ("radius", "size", "height"))
+    return None
+
+
 def get_mesh_volume_and_com(mesh_prim, world_frame=False):
     """
     Computes the volume and center of mass for @mesh_prim
@@ -3306,7 +3332,19 @@ def get_mesh_volume_and_com(mesh_prim, world_frame=False):
     Returns:
         Tuple[float, th.tensor]: Tuple containing the (volume, center_of_mass) in the mesh frame or the world frame
     """
+    if world_frame:
+        return _compute_mesh_volume_and_com(mesh_prim, world_frame=True)
+    key = _mesh_geometry_key(mesh_prim)
+    if key is None:
+        return _compute_mesh_volume_and_com(mesh_prim, world_frame=False)
+    if key not in _MESH_VOLUME_AND_COM:
+        _MESH_VOLUME_AND_COM[key] = _compute_mesh_volume_and_com(mesh_prim, world_frame=False)
+    volume, com = _MESH_VOLUME_AND_COM[key]
+    return volume, com.clone()
 
+
+def _compute_mesh_volume_and_com(mesh_prim, world_frame):
+    """get_mesh_volume_and_com without the cache"""
     trimesh_mesh = mesh_prim_to_trimesh_mesh(
         mesh_prim, include_normals=False, include_texcoord=False, world_frame=world_frame
     )
