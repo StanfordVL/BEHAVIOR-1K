@@ -1,5 +1,5 @@
 # Generated from physics_suite/thresholds.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 328025022d944bc8
+# source sha256: 4ee3f0b01fe07261
 # Pass/fail thresholds for the physics suite. Levels: H hard invariant, G gated, I informational (no op).
 # Every change: bump `version` and add a line to `changelog` with the reason.
 version: "1.0"
@@ -15,6 +15,7 @@ changelog:
   - "f0 (2026-12-05): the G1 gate follows Newton's default MPM grid, 2.5 cm since #2403 (was 5 cm); the case default voxel is 0.025, so the run checks the solver really uses the default. Same rule, same value (leak = 0)."
   - "s1 (2026-12-05): the strict xfail on G5N (Newton water leaving the bowl cavity through its base) is removed: on main with #2403 (5 mm+ MPM collider thickness) 0 particles left the cavity in 6 of 6 runs (ws_full_1205_0147, bowl 15% x4 incl. one alone in its process, 30% x2; was 13 and 28). Same rule, same value (leak = 0)."
   - "s3 / r8 controls (2026-12-03; version bump left to the lead): s3 I5-I8 jitter diagnostics (NextTo vs measured gap, per-state cache vs tensor value, bowl reported asleep), no gate changed; r8 G3L (1% pull, 50 N, lens collisions off: the joint does not break), target of the new weak_break control and passed by its unweakened twin"
+  - "f7 (2026-12-12): G3 (Newton) made info: with the 2.5 cm MPM grid since #2403 it judges stream particles that are already hitting the water in the bowl (same error at steps without any add / remove), so it does not test the add / remove. To gate again once the free-flight zone excludes particles near the caught water. No value changed; G3p (PhysX, strict xfail) unchanged."
 
 cases:
   f1_static_container:
@@ -553,7 +554,8 @@ cases:
          why: "the faucet delivers a stream: water leaves the outlet zone (alive below the lowest spawn point - 2r, plus drained) at a positive rate (emitter + gravity; G2 is the physics). Negative control: faucet off"}
       - {id: G2, level: G, metric: metrics.catch_fraction, op: ">=", value: 0.8,
          why: "the container under the outlet catches the stream (requirement: 'a container below can catch'; review M7): in the catch's interior region at the end / emitted >= 80%. Reference + margin: PhysX 0.92 (f7_faucet_1202_1937); Newton 0.15-0.19 passed G1 alone. Negative control: catch moved off the stream (catch_offset_m). No water emitted: not measured (fails)"}
-      - {id: G3, level: G, backend: newton, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5, if_not_measured: info,
+      - {id: G3, level: I, backend: newton, metric: metrics.event_velocity_error_over_g_dt,
+         note: "info only for now (2026-12-12): with the 2.5 cm MPM grid (#2403) the event exclusion is 5 cm, so pairs are judged again, but the judged particles are hitting the water already in the bowl (same error at steps with no event; 0 for particles more than 6 cm above the water). The zone must exclude particles near the caught water before this gates again",
          why: "adding (faucet) / removing (drain) particles does not change the velocity of the other particles (TEST_PLAN P1, p1_particle_add_remove G1/G2): at every step with an emission or drain removal, untouched stream particles below the spawn zone, above the bowl floor, already falling >= 0.5 m/s and out of reach of the event particles (Newton: 2 MPM cells = 10 cm) keep falling freely, |median dv_z + g dt| <= 0.5 g dt (velocities from positions). Not measured = info: on Newton the whole 5 cm fall from the spawn zone into the bowl is within 2 cells of freshly spawned water (sharing momentum with it is MPM physics, not a reset), so F7 usually has no judgeable pair there; P1 is the gate for Newton"}
       - {id: G3p, level: G, backend: physx, metric: metrics.event_velocity_error_over_g_dt, op: "<=", value: 0.5,
          why: "same as G3 on PhysX (separate id: strict xfail)"}

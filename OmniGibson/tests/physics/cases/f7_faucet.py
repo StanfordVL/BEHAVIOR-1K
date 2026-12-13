@@ -1,5 +1,5 @@
 # Generated from physics_suite/cases/f7_faucet.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 76115da6c4cc8076
+# source sha256: 0b34ba039fa89de8
 """F7: a sink faucet runs into a container below (TEST_PLAN.md section 6, F7).
 
 Scene: empty scene; furniture_sink/bnpjjy (fixed base, standing on the floor; the model tests/conftest.py uses), with
@@ -48,9 +48,11 @@ interior point of the settled catch in the drain volume (before scoring). The sa
 Velocity invariant (G3 / G3p; TEST_PLAN P1): at every step with an emission or a drain removal, untouched particles of
 the stream that were already falling >= 0.5 m/s below the spawn zone keep falling freely across the event
 (_lib.particles.EventVelocityCheck, error <= 0.5 g dt; particles within the interaction range of an
-added / removed one excluded: on Newton the 5 cm fall is within 2 MPM cells of the spawn, so G3 is usually not
-measured there and is info). PhysX resets every particle's velocity at every
-generate / remove (see p1_particle_add_remove): strict xfail there.
+added / removed one excluded). G3 (Newton) is info only for now: with the 2.5 cm MPM grid (#2403) the exclusion is 5 cm,
+pairs are judged again, and the judged particles are those already hitting the water in the bowl (the same error shows
+at steps with no add / remove), so it does not test the add / remove; the zone has to exclude particles near the
+caught water before it gates again. PhysX resets every particle's velocity at every
+generate / remove (see p1_particle_add_remove): strict xfail there (G3p).
 Negative controls: (@faucet_on = false) the faucet is never turned on: flux 0, G1 must FAIL. (@catch_offset_m > 0)
 the catch container is moved that far horizontally, at right angles to the outlet-drain line (towards the sink's AABB
 centre side), so the stream misses it and the bowl stays clear of the drain: catch ~0, G2 must FAIL (the
