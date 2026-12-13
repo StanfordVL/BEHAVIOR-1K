@@ -8,6 +8,10 @@ class NullRenderBackend(RenderBackend):
     def render(self):
         pass
 
+    def set_keyboard_callback(self, callback):
+        # There is no window to subscribe to when rendering is disabled.
+        pass
+
     def create_camera_resource(self, prim_path, resolution, force_new=False):
         raise NotImplementedError("NullRenderBackend does not render; this should be unreachable.")
 
