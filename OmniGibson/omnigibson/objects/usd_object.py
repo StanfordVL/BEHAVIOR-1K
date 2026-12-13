@@ -1,6 +1,5 @@
 import hashlib
 import os
-import shutil
 import tempfile
 from abc import ABCMeta
 from collections import defaultdict
@@ -75,7 +74,8 @@ m.FIRE_EMITTER_HEIGHT_RATIO = 0.4  # z-height of generated fire relative to its 
 _EMITTER_LAYER_COUNTER = 1
 
 # Results of _prepare_to_load, keyed by _prepare_to_load_cache_key(): the same asset loaded into many scenes (e.g. one per
-# vector env) is decrypted and pre-processed once, then each object gets its own copy of the prepared file
+# vector env) is decrypted and pre-processed once, and every object references the same prepared file (so USD also
+# reads it once)
 _PREPARED_USDS = dict()
 
 
@@ -232,16 +232,13 @@ class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
         key = self._prepare_to_load_cache_key(source_path)
         cached = _PREPARED_USDS.get(key)
         if cached is not None and os.path.exists(cached["usd_path"]):
-            # Same result as running the steps below again: a copy of the prepared file and the same load config updates
-            basename = os.path.basename(cached["usd_path"])
-            usd_path = os.path.join(tempfile.mkdtemp(basename, dir=og.tempdir), basename)
-            shutil.copyfile(cached["usd_path"], usd_path)
+            # Same result as running the steps below again: the same prepared file and the same load config updates
             if cached["scale"] is not None:
                 self._load_config["scale"] = cached["scale"].clone()
             self._load_config["kinematic_only"] = cached["kinematic_only"]
             if cached["articulated_prefix"]:
                 self._relative_prim_path = f"/articulated__{self.name}"
-            return usd_path
+            return cached["usd_path"]
 
         relative_prim_path = self._relative_prim_path
         if self._encrypted:
