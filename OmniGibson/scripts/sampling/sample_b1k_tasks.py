@@ -144,8 +144,6 @@ def main(random_selection=False, headless=False, short_exec=False):
         gm.ENABLE_TRANSITION_RULES = False
     if gm.HEADLESS:
         hide_all_lights()
-    else:
-        og.sim.enable_viewer_camera_teleoperation()
 
     # After we load the robot, we do self.scene.reset() (one physics step) and then self.scene.update_initial_file().
     # We need to set all velocities to zero after this. Otherwise, the visual only objects will drift.

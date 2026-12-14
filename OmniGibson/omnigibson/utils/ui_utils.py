@@ -3,27 +3,19 @@ Helper classes and functions for streamlining user interactions
 """
 
 import contextlib
-import datetime
 import logging
-import math
 import random
 import sys
-from pathlib import Path
 
-import imageio
 import matplotlib.path as mpath
 import torch as th
 from IPython import embed
 from matplotlib.text import TextPath
-from PIL import Image
-from scipy.integrate import quad
-from scipy.interpolate import CubicSpline
 from scipy.spatial.transform import Rotation as R
 from termcolor import colored
 
 import omnigibson as og
 import omnigibson.lazy as lazy
-import omnigibson.utils.transform_utils as T
 from omnigibson.macros import gm
 from omnigibson.controllers import ControllerView
 
@@ -171,6 +163,70 @@ class KeyboardEventHandler:
         cls.KEYBOARD_CALLBACKS.get(f"{controller}_{button}", lambda: None)()
 
 
+class PygletKeyboard:
+    """
+    Translate Pyglet window events into OmniGibson keyboard events.
+
+    The Warp, OpenGL, and OVRTX viewers use this adapter to pass keyboard input
+    to KeyboardRobotController for robot teleoperation.
+
+    The callback receives an event type and key name and returns True to consume the event.
+    Escape sets exit_requested so the viewer can close after dispatching events.
+    """
+
+    _KEY_NAMES = {
+        **{f"_{i}": f"KEY_{i}" for i in range(10)},
+        "BRACKETLEFT": "LEFT_BRACKET",
+        "BRACKETRIGHT": "RIGHT_BRACKET",
+    }
+
+    def __init__(self):
+        self.window = None
+        self.callback = None
+        self.exit_requested = False
+        self._pressed = {}
+
+    def bind(self, window):
+        """Move the handlers to a new window, or detach them when passed None."""
+        if window is self.window:
+            return
+        self.on_deactivate()
+        if self.window is not None:
+            self.window.remove_handlers(self)
+        self.window = window
+        self.exit_requested = False
+        if window is not None:
+            window.push_handlers(self)
+
+    def on_key_press(self, symbol, modifiers):
+        """Forward a press or repeat and track keys consumed by the callback."""
+        key = lazy.pyglet.window.key
+        if symbol == key.ESCAPE:
+            self.exit_requested = True
+            return lazy.pyglet.event.EVENT_HANDLED
+        name = key.symbol_string(symbol)
+        name = self._KEY_NAMES.get(name, name)
+        event_type = "KEY_REPEAT" if symbol in self._pressed else "KEY_PRESS"
+        if self.callback is not None and self.callback(event_type, name):
+            self._pressed.pop(symbol, None)
+            self._pressed[symbol] = name
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_key_release(self, symbol, modifiers):
+        """Forward the release of a key previously consumed by the callback."""
+        name = self._pressed.pop(symbol, None)
+        if name is not None and self.callback is not None:
+            self.callback("KEY_RELEASE", name)
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_deactivate(self):
+        """Release held keys when the window loses focus or is detached."""
+        if self.callback is not None:
+            for name in self._pressed.values():
+                self.callback("KEY_RELEASE", name)
+        self._pressed.clear()
+
+
 @contextlib.contextmanager
 def suppress_omni_log(channels):
     """
@@ -296,302 +352,18 @@ def choose_from_options(options, name, random_selection=False, selected_option=N
     return list(options)[k]
 
 
-class CameraMover:
-    """
-    A helper class for manipulating a camera via the keyboard. Utilizes carb keyboard callbacks to move
-    the camera around.
-
-    Args:
-        cam (VisionSensor): The camera vision sensor to manipulate via the keyboard
-        delta (float): Change (m) per keypress when moving the camera
-        save_dir (str): Absolute path to where recorded images should be stored. Default is <OMNIGIBSON_PATH>/imgs
-    """
-
-    def __init__(self, cam, delta=0.25, save_dir=None):
-        if save_dir is None:
-            save_dir = f"{og.root_path}/../images"
-
-        self.cam = cam
-        self.delta = delta
-        self.light_val = gm.FORCE_LIGHT_INTENSITY
-        self.save_dir = save_dir
-
-        self._appwindow = lazy.omni.appwindow.get_default_app_window()
-        self._input = lazy.carb.input.acquire_input_interface()
-        self._keyboard = self._appwindow.get_keyboard()
-        self._sub_keyboard = self._input.subscribe_to_keyboard_events(self._keyboard, self._sub_keyboard_event)
-
-    def clear(self):
-        """
-        Clears this camera mover. After this is called, the camera mover cannot be used.
-        """
-        self._input.unsubscribe_to_keyboard_events(self._keyboard, self._sub_keyboard)
-
-    def set_save_dir(self, save_dir):
-        """
-        Sets the absolute path corresponding to the image directory where recorded images from this CameraMover
-        should be saved
-
-        Args:
-            save_dir (str): Absolute path to where recorded images should be stored
-        """
-        self.save_dir = save_dir
-
-    def change_light(self, delta):
-        self.light_val += delta
-        self.set_lights(self.light_val)
-
-    def set_lights(self, intensity):
-        from omnigibson.utils.usd_utils import get_prim_at_path
-
-        world = get_prim_at_path("/World")
-        for prim in world.GetChildren():
-            for prim_child in prim.GetChildren():
-                for prim_child_child in prim_child.GetChildren():
-                    if "Light" in prim_child_child.GetPrimTypeInfo().GetTypeName():
-                        prim_child_child.GetAttribute("inputs:intensity").Set(intensity)
-
-    def print_info(self):
-        """
-        Prints keyboard command info out to the user
-        """
-        print("*" * 40)
-        print("CameraMover! Commands:")
-        print()
-        print("\t Right Click + Drag: Rotate camera")
-        print("\t W / S : Move camera forward / backward")
-        print("\t A / D : Move camera left / right")
-        print("\t T / G : Move camera up / down")
-        print("\t 9 / 0 : Increase / decrease the lights")
-        print("\t P : Print current camera pose")
-        print("\t O: Save the current camera view as an image")
-
-    def print_cam_pose(self):
-        """
-        Prints out the camera pose as (position, quaternion) in the world frame
-        """
-        print(f"cam pose: {self.cam.get_position_orientation()}")
-
-    def get_image(self):
-        """
-        Helper function for quickly grabbing the currently viewed RGB image
-
-        Returns:
-            th.tensor: (H, W, 3) sized RGB image array
-        """
-        return self.cam.get_obs()[0]["rgb"][:, :, :-1]
-
-    def record_image(self, fpath=None):
-        """
-        Saves the currently viewed image and writes it to disk
-
-        Args:
-            fpath (None or str): If specified, the absolute fpath to the image save location. Default is located in
-                self.save_dir
-        """
-        og.log.info("Recording image...")
-
-        # Use default fpath if not specified
-        if fpath is None:
-            timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            fpath = f"{self.save_dir}/og_{timestamp}.png"
-
-        # Make sure save path directory exists, and then save the image to that location
-        Path(Path(fpath).parent).mkdir(parents=True, exist_ok=True)
-        Image.fromarray(self.get_image().cpu().numpy()).save(fpath)
-        og.log.info(f"Saved current viewer camera image to {fpath}.")
-
-    def record_trajectory(self, poses, fps, steps_per_frame=1, fpath=None):
-        """
-        Moves the viewer camera through the poses specified by @poses and records the resulting trajectory to an mp4
-        video file on disk.
-
-        Args:
-            poses (list of 2-tuple): List of global (position, quaternion) values to set the viewer camera to defining
-                this trajectory
-            fps (int): Frames per second when recording this video
-            steps_per_frame (int): How many sim steps should occur between each frame being recorded. Minimum and
-                default is 1.
-            fpath (None or str): If specified, the absolute fpath to the video save location. Default is located in
-                self.save_dir
-        """
-        og.log.info("Recording trajectory...")
-
-        # Use default fpath if not specified
-        if fpath is None:
-            timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            fpath = f"{self.save_dir}/og_{timestamp}.mp4"
-
-        # Make sure save path directory exists, and then create the video writer
-        Path(Path(fpath).parent).mkdir(parents=True, exist_ok=True)
-        video_writer = imageio.get_writer(fpath, fps=fps)
-
-        # Iterate through all desired poses, and record the trajectory
-        for i, (pos, quat) in enumerate(poses):
-            self.cam.set_position_orientation(position=pos, orientation=quat)
-            og.sim.step()
-            if i % steps_per_frame == 0:
-                video_writer.append_data(self.get_image().cpu().numpy())
-
-        # Close writer
-        video_writer.close()
-        og.log.info(f"Saved camera trajectory video to {fpath}.")
-
-    def record_trajectory_from_waypoints(self, waypoints, per_step_distance, fps, steps_per_frame=1, fpath=None):
-        """
-        Moves the viewer camera through the waypoints specified by @waypoints and records the resulting trajectory to
-        an mp4 video file on disk.
-
-        Args:
-            waypoints (th.tensor): (n, 3) global position waypoint values to set the viewer camera to defining this trajectory
-            per_step_distance (float): How much distance (in m) should be approximately covered per trajectory step.
-                This will determine the path length between individual waypoints
-            fps (int): Frames per second when recording this video
-            steps_per_frame (int): How many sim steps should occur between each frame being recorded. Minimum and
-                default is 1.
-            fpath (None or str): If specified, the absolute fpath to the video save location. Default is located in
-                self.save_dir
-        """
-        # Create splines and their derivatives
-        n_waypoints = len(waypoints)
-        if n_waypoints < 3:
-            og.log.error("Cannot generate trajectory from waypoints with less than 3 waypoints!")
-            return
-
-        splines = [CubicSpline(range(n_waypoints), waypoints[:, i], bc_type="clamped") for i in range(3)]
-        dsplines = [spline.derivative() for spline in splines]
-
-        # Function help get arc derivative
-        def arc_derivative(u):
-            return math.sqrt(sum(dspline(u) ** 2 for dspline in dsplines))
-
-        # Function to help get interpolated positions
-        def get_interpolated_positions(step):
-            assert step < n_waypoints - 1
-            dist = quad(func=arc_derivative, a=step, b=step + 1)[0]
-            path_length = int(dist / per_step_distance)
-            interpolated_points = th.zeros((path_length, 3))
-            for i in range(path_length):
-                curr_step = step + (i / path_length)
-                interpolated_points[i, :] = th.tensor([float(spline(curr_step)) for spline in splines])
-            return interpolated_points
-
-        # Iterate over all waypoints and infer the resulting trajectory, recording the resulting poses
-        poses = []
-        for i in range(n_waypoints - 1):
-            positions = get_interpolated_positions(step=i)
-            for j in range(len(positions) - 1):
-                # Get direction vector from the current to the following point
-                direction = positions[j + 1] - positions[j]
-                direction = direction / th.norm(direction)
-                # Infer tilt and pan angles from this direction
-                xy_direction = direction[:2] / th.norm(direction[:2])
-                z = direction[2]
-                pan_angle = th.arctan2(-xy_direction[0], xy_direction[1])
-                tilt_angle = th.arcsin(z)
-                # Infer global quat orientation from these angles
-                quat = T.euler2quat(th.tensor([math.pi / 2 + tilt_angle.item(), 0.0, pan_angle.item()]))
-                poses.append([positions[j], quat])
-
-        # Record the generated trajectory
-        self.record_trajectory(poses=poses, fps=fps, steps_per_frame=steps_per_frame, fpath=fpath)
-
-    def set_delta(self, delta):
-        """
-        Sets the delta value (how much the camera moves with each keypress) for this CameraMover
-
-        Args:
-            delta (float): Change (m) per keypress when moving the camera
-        """
-        self.delta = delta
-
-    def set_cam(self, cam):
-        """
-        Sets the active camera sensor for this CameraMover
-
-        Args:
-            cam (VisionSensor): The camera vision sensor to manipulate via the keyboard
-        """
-        self.cam = cam
-
-    @property
-    def input_to_function(self):
-        """
-        Returns:
-            dict: Mapping from relevant keypresses to corresponding function call to use
-        """
-        return {
-            lazy.carb.input.KeyboardInput.O: lambda: self.record_image(fpath=None),
-            lazy.carb.input.KeyboardInput.P: lambda: self.print_cam_pose(),
-            lazy.carb.input.KeyboardInput.KEY_9: lambda: self.change_light(delta=-2e4),
-            lazy.carb.input.KeyboardInput.KEY_0: lambda: self.change_light(delta=2e4),
-        }
-
-    @property
-    def input_to_command(self):
-        """
-        Returns:
-            dict: Mapping from relevant keypresses to corresponding delta command to apply to the camera pose
-        """
-        return {
-            lazy.carb.input.KeyboardInput.D: th.tensor([self.delta, 0, 0], device=og.sim.device),
-            lazy.carb.input.KeyboardInput.A: th.tensor([-self.delta, 0, 0], device=og.sim.device),
-            lazy.carb.input.KeyboardInput.W: th.tensor([0, 0, -self.delta], device=og.sim.device),
-            lazy.carb.input.KeyboardInput.S: th.tensor([0, 0, self.delta], device=og.sim.device),
-            lazy.carb.input.KeyboardInput.T: th.tensor([0, self.delta, 0], device=og.sim.device),
-            lazy.carb.input.KeyboardInput.G: th.tensor([0, -self.delta, 0], device=og.sim.device),
-        }
-
-    def _sub_keyboard_event(self, event, *args, **kwargs):
-        """
-        Handle keyboard events. Note: The signature is pulled directly from omni.
-
-        Args:
-            event (int): keyboard event type
-        """
-        if (
-            event.type == lazy.carb.input.KeyboardEventType.KEY_PRESS
-            or event.type == lazy.carb.input.KeyboardEventType.KEY_REPEAT
-        ):
-            if event.type == lazy.carb.input.KeyboardEventType.KEY_PRESS and event.input in self.input_to_function:
-                self.input_to_function[event.input]()
-
-            else:
-                command = self.input_to_command.get(event.input, None)
-
-                if command is not None:
-                    # Convert to world frame to move the camera
-                    pos, orn = self.cam.get_position_orientation()
-                    transform = T.quat2mat(orn)
-                    delta_pos_global = transform @ command
-                    self.cam.set_position_orientation(position=pos + delta_pos_global)
-
-        return True
-
-
 class KeyboardRobotController:
     """
     Simple class for controlling OmniGibson robots using keyboard commands
     """
 
-    # pyglet key names (pyglet.window.key.symbol_string) that differ from carb.input.KeyboardInput names
-    _PYGLET_TO_CARB_KEY_NAMES = {
-        **{f"_{i}": f"KEY_{i}" for i in range(10)},
-        "BRACKETLEFT": "LEFT_BRACKET",
-        "BRACKETRIGHT": "RIGHT_BRACKET",
-    }
-
-    def __init__(self, robot, window=None):
+    def __init__(self, robot):
         """
         Args:
             robot (BaseRobot): robot to control
-            window (None or pyglet.window.Window): If specified, reads keyboard input from this pyglet window (e.g.
-                when running without Kit). The caller is responsible for pumping its events (window.dispatch_events())
-                every step. Otherwise, reads keyboard input from the Kit app window
         """
         # Store relevant info from robot
         self.robot = robot
-        self.window = window
         self.action_dim = robot.action_dim
         self.controller_info = dict()
         self.joint_idx_to_group_key = dict()
@@ -637,43 +409,7 @@ class KeyboardRobotController:
         self.populate_keypress_mapping()
 
         # Register the keyboard callback function
-        self.register_keyboard_handler()
-
-    def register_keyboard_handler(self):
-        """
-        Sets up the keyboard callback functionality, with either the pyglet window or omniverse
-        """
-        if self.window is not None:
-            import pyglet
-
-            def on_key_press(symbol, modifiers):
-                self.handle_key_event(event_type="KEY_PRESS", key=self._pyglet_key_name(symbol))
-                # Consume the event so pyglet's default handler doesn't close the window on ESC
-                return pyglet.event.EVENT_HANDLED
-
-            def on_key_release(symbol, modifiers):
-                self.handle_key_event(event_type="KEY_RELEASE", key=self._pyglet_key_name(symbol))
-                return pyglet.event.EVENT_HANDLED
-
-            self.window.push_handlers(on_key_press=on_key_press, on_key_release=on_key_release)
-        else:
-            appwindow = lazy.omni.appwindow.get_default_app_window()
-            input_interface = lazy.carb.input.acquire_input_interface()
-            keyboard = appwindow.get_keyboard()
-            self._keyboard_sub = input_interface.subscribe_to_keyboard_events(keyboard, self.keyboard_event_handler)
-
-    def _pyglet_key_name(self, symbol):
-        """
-        Args:
-            symbol (int): pyglet key symbol
-
-        Returns:
-            str: Equivalent carb.input.KeyboardInput name for @symbol
-        """
-        import pyglet
-
-        name = pyglet.window.key.symbol_string(symbol)
-        return self._PYGLET_TO_CARB_KEY_NAMES.get(name, name)
+        og.sim.render_backend.set_keyboard_callback(self.keyboard_event_handler)
 
     def register_custom_keymapping(self, key, description, callback_fn):
         """
@@ -684,7 +420,7 @@ class KeyboardRobotController:
             key (str or carb.input.KeyboardInput): Key (or carb.input.KeyboardInput name, e.g. "R") to map to callback
                 function
             description (str): Description for the callback function
-            callback_fn (function): Callback function, should have signature:
+            callback_fn (function): Callback run when the key is pressed, with signature:
 
                 callback_fn() -> None
         """
@@ -801,12 +537,15 @@ class KeyboardRobotController:
             else:
                 raise ValueError("Unknown controller name received: {}".format(info["name"]))
 
-    def keyboard_event_handler(self, event, *args, **kwargs):
-        # Omniverse keyboard callback: forward to the backend-agnostic handler using carb's enum names
-        self.handle_key_event(event_type=str(event.type).split(".")[-1], key=str(event.input).split(".")[-1])
-
-        # Callback always needs to return True
-        return True
+    def keyboard_event_handler(self, event_type, key):
+        if (
+            key in self.keypress_mapping
+            or key in self.custom_keymapping
+            or key in {"KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5", "KEY_6", "M", "ESCAPE"}
+        ):
+            self.handle_key_event(event_type, key)
+            return True
+        return False
 
     def handle_key_event(self, event_type, key):
         """
@@ -855,7 +594,6 @@ class KeyboardRobotController:
                 self.robot.visualize_sensors()
 
             elif key in self.custom_keymapping:
-                # Run custom press
                 self.custom_keymapping[key]["callback"]()
 
             elif key == "ESCAPE":

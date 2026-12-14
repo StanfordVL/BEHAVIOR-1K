@@ -2,6 +2,9 @@ from omnigibson.render_backends.base import RenderBackend
 
 
 class NullRenderBackend(RenderBackend):
+    # The standalone recording tools read visual shapes from the physics model.
+    requires_physics_visual_shapes = True
+
     def render(self):
         pass
 

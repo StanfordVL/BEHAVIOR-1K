@@ -173,7 +173,6 @@ jobs:
           - {test_file: test_examples, example: "robots.import_custom_robot", args: "--config tests/data/r1_pro_source_config.yaml"}
           - {test_file: test_examples, example: "robots.robot_control_example"}
           - {test_file: test_examples, example: "scenes.scene_selector"}
-          - {test_file: test_examples, example: "scenes.scene_tour_demo"}
           - {test_file: test_examples, example: "scenes.traversability_map_example"}
           - {test_file: test_examples, example: "simulator.sim_save_load_example"}
         # --- END AUTO-GENERATED EXAMPLE INCLUDES ---

@@ -13,6 +13,13 @@ incrementally.
 import contextlib
 from abc import ABC, abstractmethod
 
+from omnigibson.utils.usd_utils import (
+    _create_mesh_prim_standalone,
+    compute_path_world_aabb,
+    copy_mesh_prim_to_path,
+    copy_prim_tree_to_path,
+)
+
 
 class RenderBackend(ABC):
     """
@@ -25,6 +32,9 @@ class RenderBackend(ABC):
     # Whether a physics backend must push its body poses through update_rendered_poses() for this backend to draw
     # bodies where they are, because it doesn't read the physics backend's state itself
     needs_pose_updates = False
+    # Controls whether Newton imports USD render meshes into its physics
+    # model as visual-only shapes.
+    requires_physics_visual_shapes = False
 
     def __init__(self, sim=None):
         self.sim = sim
@@ -41,7 +51,31 @@ class RenderBackend(ABC):
         Hook called every time `Simulator.play()` transitions from stopped to playing.
         """
 
+    def close(self):
+        """Release standalone windows and rendering resources on clear or shutdown."""
+
+    @property
+    def viewer_window(self):
+        """Return the backend's open Pyglet window for keyboard input, if available."""
+        return None
+
+    def set_keyboard_callback(self, callback):
+        """
+        Install a callback taking (event_type, key_name) and returning True for handled keys.
+        """
+        raise NotImplementedError("This render backend does not provide keyboard input.")
+
+    def set_viewer_cameras(self, named_cameras):
+        """
+        Choose dock feeds using (label, VisionSensor) pairs. Pass "all" for automatic selection
+        or [] to hide the dock.
+        """
+        raise NotImplementedError("This render backend does not support camera dock selection.")
+
     # ---- Simulator setup hooks ----
+
+    def setup_viewer_camera(self, viewer_width, viewer_height):
+        self.sim._set_viewer_camera(viewer_width=viewer_width, viewer_height=viewer_height)
 
     def apply_renderer_settings(self):
         """
@@ -77,8 +111,6 @@ class RenderBackend(ABC):
 
     def copy_prim(self, source_prim_path, dest_prim_path):
         """Copies the prim at @source_prim_path, and its whole subtree, to @dest_prim_path."""
-        from omnigibson.utils.usd_utils import copy_prim_tree_to_path
-
         copy_prim_tree_to_path(source_prim_path, dest_prim_path)
 
     def copy_mesh_prim(self, source_prim_path, dest_prim_path):
@@ -86,8 +118,6 @@ class RenderBackend(ABC):
         Copies the single, childless Mesh prim at @source_prim_path to @dest_prim_path. Narrower than
         copy_prim(); the caller guarantees there is no subtree to carry along.
         """
-        from omnigibson.utils.usd_utils import copy_mesh_prim_to_path
-
         copy_mesh_prim_to_path(source_prim_path, dest_prim_path)
 
     def deactivate_prim(self, prim):
@@ -134,8 +164,6 @@ class RenderBackend(ABC):
         Authors a @primitive_type mesh (one of `PRIMITIVE_MESH_TYPES`) at @prim_path, optionally
         tessellated to @u_patches x @v_patches.
         """
-        from omnigibson.utils.usd_utils import _create_mesh_prim_standalone
-
         _create_mesh_prim_standalone(primitive_type, prim_path, u_patches=u_patches, v_patches=v_patches, stage=stage)
 
     def compute_world_aabb(self, prim_path):
@@ -144,8 +172,6 @@ class RenderBackend(ABC):
             2-tuple: (aabb_min, aabb_max) world-frame axis-aligned bounds of @prim_path, each a
                 3-tuple of floats.
         """
-        from omnigibson.utils.usd_utils import compute_path_world_aabb
-
         return compute_path_world_aabb(prim_path)
 
     def recompute_extents(self, prim):
@@ -186,6 +212,10 @@ class RenderBackend(ABC):
         raise NotImplementedError
 
     # ---- Camera capture pipeline ----
+
+    def camera_observation(self, camera_resource, raw_modalities):
+        """Scope work shared by the annotators of one camera observation."""
+        return contextlib.nullcontext()
 
     @abstractmethod
     def create_camera_resource(self, prim_path, resolution, force_new=False):

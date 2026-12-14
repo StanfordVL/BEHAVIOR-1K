@@ -1,7 +1,9 @@
 import math
 from collections import deque
 
+import numpy as np
 import torch as th
+from packaging.version import Version
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
@@ -179,6 +181,27 @@ def _gather_body_states_kernel():
 
     _GATHER_BODY_STATES_KERNEL = gather_body_states
     return gather_body_states
+
+
+def _skip_shapeless_body_excludes(newton):
+    """
+    Speeds up building SolverMuJoCo on newton < 1.9.
+
+    Older newton adds useless contact excludes for bodies with no colliding shapes, ~300k in a house scene, which take
+    over an hour to build. Newton 1.9 skips them, so remove this once we upgrade.
+    """
+    solver_cls = newton.solvers.SolverMuJoCo
+    find = solver_cls._find_body_collision_filter_pairs
+    if Version(newton.__version__) >= Version("1.9.0rc1") or getattr(find, "_og_patched", False):
+        return
+
+    def find_skipping_shapeless(model, selected_bodies, colliding_shapes):
+        with_shapes = set(model.shape_body.numpy()[np.asarray(colliding_shapes, dtype=np.int64)].tolist())
+        selected_bodies = np.asarray(selected_bodies)
+        return find(model, selected_bodies[[int(body) in with_shapes for body in selected_bodies]], colliding_shapes)
+
+    find_skipping_shapeless._og_patched = True
+    solver_cls._find_body_collision_filter_pairs = staticmethod(find_skipping_shapeless)
 
 
 def _interpolate_body_poses(body_q_a, body_q_b, t):
@@ -1292,8 +1315,9 @@ class NewtonBackend(PhysicsBackend):
         self._path_joint_map = {}
         self._path_cloth_particle_map = {}  # cloth entity prim_path -> (particle_start, particle_end)
         self._cloth_stiffness_scale = {}  # cloth prim_path -> k its stiffness defaults were scaled by
-        # Cloth particles placed by set_cloth_particle_positions(), held there through the next step
+        # Cloth particles placed by set_cloth_particle_positions(), held there through the next og.sim.step()
         self._held_cloth_particles = None
+        self._held_cloth_steps_left = 0
         # Cloth prim paths whose particle velocities were set since the last step
         self._cloth_velocities_set = set()
         # body index -> its FIXED world joint
@@ -1313,6 +1337,7 @@ class NewtonBackend(PhysicsBackend):
         # Fluid particle bounds the fixed MPM grid was last allocated around
         self._fluid_grid_bounds = None
         self._fluid_surface_cache = {}  # see get_fluid_surface_meshes()
+        self._fluid_surface_revision = 0
         self._articulation_handles = {}
         self._rigid_body_handles = {}
         self._gravity = 9.81
@@ -1326,6 +1351,12 @@ class NewtonBackend(PhysicsBackend):
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
         self._mass_properties_dirty = False
+        # Joint gains / limits / friction and body masses / COMs written since the last step, for the solver to pick up
+        # (one notify for all)
+        self._dof_properties_dirty = False
+        self._inertial_properties_dirty = False
+        # Joints whose friction was authored on the stage while playing, checked against the model before the next step
+        self._joints_friction_authored = set()
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
         self._known_macro_particle_paths = frozenset()
@@ -1609,9 +1640,22 @@ class NewtonBackend(PhysicsBackend):
             self._macro_particles_dirty = False
             self._fluid_particles_dirty = False
             self._joints_dirty = True
+        if self._joints_friction_authored:
+            self._joints_dirty |= not self._authored_joint_friction_in_model()
+            self._joints_friction_authored = set()
         if self._joints_dirty:
             self._joints_dirty = False
             self._rebuild()
+        if self._dof_properties_dirty or self._inertial_properties_dirty:
+            import newton
+
+            flags = (newton.ModelFlags.JOINT_DOF_PROPERTIES if self._dof_properties_dirty else 0) | (
+                newton.ModelFlags.BODY_INERTIAL_PROPERTIES if self._inertial_properties_dirty else 0
+            )
+            self._dof_properties_dirty = self._inertial_properties_dirty = False
+            if self._solver is not None:
+                self._solver.notify_model_changed(flags)
+                self._step_graphs = {}
 
         if self._pre_step_cb is not None:
             self._pre_step_cb()
@@ -1625,6 +1669,7 @@ class NewtonBackend(PhysicsBackend):
                 if self._collision_pipeline is not None:
                     self._collision_pipeline.collide(self._state_0, self._contacts)
                 self._solver.step(self._state_0, self._state_0, self._control, self._contacts, self.get_physics_dt())
+                self._project_fluid_outside_colliders(self.get_physics_dt())
             elif self._path_cloth_particle_map:
                 substep_dt = self.get_physics_dt() / self._PARTICLE_SUBSTEPS
                 # Hold applied forces through every substep, so they deliver a full step's impulse
@@ -1633,6 +1678,7 @@ class NewtonBackend(PhysicsBackend):
                     # Plus the fluid's push over the previous step
                     applied_body_f += self._fluid_body_wrench
                 body_q_begin = _wp_to_torch(self._state_0.body_q).clone() if self._fluid_coupled is not None else None
+                held_flags = self._freeze_held_cloth_particles()
                 for i in range(self._PARTICLE_SUBSTEPS):
                     if self._kinematic_moves:
                         self._apply_kinematic_moves((i + 1) / self._PARTICLE_SUBSTEPS)
@@ -1653,8 +1699,13 @@ class NewtonBackend(PhysicsBackend):
                     self._state_0, self._state_1 = self._state_1, self._state_0
                 self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
-                    self._hold_cloth_particles(release=True)
-                    self._held_cloth_particles = None
+                    _wp_to_torch(self._vbd_solver().model.particle_flags)[self._held_cloth_particles[0]] = held_flags
+                    self._held_cloth_steps_left -= 1
+                    if self._held_cloth_steps_left > 0:
+                        self._hold_cloth_particles()
+                    else:
+                        self._hold_cloth_particles(release=True)
+                        self._held_cloth_particles = None
                 self._cloth_velocities_set = set()
                 self._stepped_since_rebuild = True
                 if self._fluid_solver is not None:
@@ -1683,6 +1734,7 @@ class NewtonBackend(PhysicsBackend):
                             _wp_to_torch(self._fluid_rigid_end[1]).copy_(step_body_qd)
                             body_q.copy_(_interpolate_body_poses(body_q_begin, body_q_end, k / n_sub))
                             self._step_fluid(self.get_physics_dt() / n_sub)
+                            self._project_cloth_path_fluid(self.get_physics_dt() / n_sub)
                             sub_wrench = self._coupled_fluid_body_wrenches()
                             wrench = sub_wrench if wrench is None else wrench + sub_wrench
                         body_q.copy_(body_q_end)
@@ -1693,6 +1745,7 @@ class NewtonBackend(PhysicsBackend):
                         self._fluid_solver.step(
                             self._state_0, self._state_0, self._control, None, self.get_physics_dt()
                         )
+                        self._project_cloth_path_fluid(self.get_physics_dt())
                     particle_qd[cloth_ids] = cloth_qd
             else:
                 # Replay this substep from a CUDA graph when one is available.
@@ -1707,6 +1760,8 @@ class NewtonBackend(PhysicsBackend):
                 else:
                     self._solver.step(self._state_0, self._state_1, self._control, self._contacts, step_dt)
                 self._state_0, self._state_1 = self._state_1, self._state_0
+            if self._mpm_in_place or self._fluid_solver is not None:
+                self._fluid_surface_revision += 1
             self._state_0.clear_forces()
 
             self._bvh_dirty = True
@@ -1917,6 +1972,8 @@ class NewtonBackend(PhysicsBackend):
         self._kinematic_moves[body_idx] = (joint_idx, start, target)
         # Readers see the target right away, as on PhysX
         body_q[body_idx] = target
+        self._bvh_dirty = True
+        self._contacts_dirty = True
         # Teleport bodies placed before the first step after a rebuild
         if not self._substeps_particles() or not self._stepped_since_rebuild:
             self._apply_kinematic_moves(1.0)
@@ -2003,6 +2060,7 @@ class NewtonBackend(PhysicsBackend):
         # Every joint target here is indexed by DOF (qd). newton>=1.7 defaults to coordinate-shaped targets, which shifts
         # every target after a free joint (7 coords, 6 DOFs) by one slot.
         newton.use_coord_layout_targets = False
+        _skip_shapeless_body_excludes(newton)
 
         self._joints_dirty = False
         self._step_graphs = {}
@@ -2017,6 +2075,11 @@ class NewtonBackend(PhysicsBackend):
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
+            # Joint friction authored for the first time while playing (objects initializing) resyncs, but its setter
+            # writes the model too: rebuild only if the model doesn't have it by the next step
+            if path.IsPropertyPath() and path.name == "physxJoint:jointFriction" and not self.is_stopped():
+                self._joints_friction_authored.add(str(path.GetPrimPath()))
+                continue
             prim = stage.GetPrimAtPath(path.GetPrimPath())
             # Removed visual particles (e.g. wiped-off dust) have no physics, and rebuilding for them reset the cloth
             if (not prim or not prim.IsValid()) and self._is_visual_particle_path(path.GetPrimPath()):
@@ -2024,6 +2087,21 @@ class NewtonBackend(PhysicsBackend):
             if not prim or not prim.IsValid() or prim.IsA(lazy.pxr.UsdPhysics.Joint):
                 self._joints_dirty = True
                 return
+
+    def _authored_joint_friction_in_model(self):
+        """Whether every joint in _joints_friction_authored has its stage friction in the model already."""
+        model = self._model
+        friction = _wp_to_torch(model.joint_friction)
+        qd_start = model.joint_qd_start.numpy()
+        for path in self._joints_friction_authored:
+            j = self._path_joint_map.get(path)
+            value = self.sim.stage.GetPrimAtPath(path).GetAttribute("physxJoint:jointFriction").Get()
+            if j is None or value is None:
+                return False
+            stop = qd_start[j + 1] if j + 1 < model.joint_count else model.joint_dof_count
+            if not th.allclose(friction[qd_start[j] : stop], th.tensor(float(value), device=friction.device)):
+                return False
+        return True
 
     def _is_visual_particle_path(self, path):
         """Whether @path (an Sdf.Path) names a particle of an active visual particle system."""
@@ -2228,9 +2306,8 @@ class NewtonBackend(PhysicsBackend):
                     if bounding[approximation]:
                         builder.approximate_meshes(method, shape_indices=bounding[approximation])
 
-            if gm.RENDER_BACKEND != "kit":
-                # add_usd()'s own visual import is off; bake textured render-only shapes for Newton's viewers.
-                # Kit renders the stage's own visual meshes instead.
+            if self.sim.render_backend.requires_physics_visual_shapes:
+                # Main's Kit backend and Warp read scene visuals directly from USD.
                 add_usd_visual_shapes(newton, builder, self.sim.stage, obj.prim_path, info["path_body_map"])
 
             path_body_map.update(info["path_body_map"])
@@ -2824,6 +2901,9 @@ class NewtonBackend(PhysicsBackend):
     # Minimum MPM collider thickness (m): the "pic" collider basis rests particles a few mm inside colliders, which
     # sank them through thinner ones
     _FLUID_COLLIDER_THICKNESS = 0.011
+    # How deep (m) fluid particles may sink into a collider before each step pushes them back out (newton's water
+    # example uses a quarter voxel): shallower, the push squeezes the resting water down
+    _FLUID_PROJECTION_THRESHOLD = 0.25 * _FLUID_VOXEL_SIZE
     # How far (m) short of a collider surface vertices pulled back through it stop: collision shapes are a bit bigger
     # than what's drawn
     _FLUID_SURFACE_CLIP_INSET = 0.01
@@ -2892,6 +2972,7 @@ class NewtonBackend(PhysicsBackend):
                 )
                 # The constructor's grid spans the cloth particles too, so reallocate it on the next step
                 solver._scratchpad = None
+            solver._mpm_model.collider.material_projection_threshold.fill_(self._FLUID_PROJECTION_THRESHOLD)
             return solver
         finally:
             margin.copy_(original)
@@ -3410,6 +3491,8 @@ class NewtonBackend(PhysicsBackend):
                 idx = th.cat([held_idx[keep], idx])
                 positions, velocities = th.cat([held_pos[keep], positions]), th.cat([held_vel[keep], velocities])
             self._held_cloth_particles = (idx, positions, velocities)
+            # Through every physics step of the next og.sim.step(): freed for the rest, they sag and get yanked back
+            self._held_cloth_steps_left = round(self.sim.get_sim_step_dt() / self.get_physics_dt())
             self._hold_cloth_particles()
             return
         prim = self.sim.stage.GetPrimAtPath(prim_path)
@@ -3422,6 +3505,27 @@ class NewtonBackend(PhysicsBackend):
             p_local_full[idxs] = p_local
             p_local = p_local_full
         prim.GetAttribute("points").Set(lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
+
+    def _vbd_solver(self):
+        """The SolverVBD stepping the cloth: self._solver, or its entry in a coupled solver."""
+        import newton
+
+        return self._solver if isinstance(self._solver, newton.solvers.SolverVBD) else self._solver.solver("vbd")
+
+    def _freeze_held_cloth_particles(self):
+        """
+        Clears ACTIVE on the held cloth particles in the model VBD reads (a coupled solver's view has its own flags), so
+        VBD keeps them in place instead of the cloth dragging them between substeps. Returns their previous flags.
+        """
+        if self._held_cloth_particles is None:
+            return None
+        import newton
+
+        flags = _wp_to_torch(self._vbd_solver().model.particle_flags)
+        idx = self._held_cloth_particles[0]
+        held_flags = flags[idx].clone()
+        flags[idx] = held_flags & ~int(newton.ParticleFlags.ACTIVE)
+        return held_flags
 
     def _hold_cloth_particles(self, release=False):
         """
@@ -3514,11 +3618,75 @@ class NewtonBackend(PhysicsBackend):
 
     def _remove_fluid_system(self, instancer_path):
         n_particles = len(self._get_fluid_positions(instancer_path))
+        self._fluid_surface_revision += 1
         self._fluid_instancers.pop(instancer_path)
         self._fluid_systems.pop(instancer_path)
         self._path_fluid_particle_map.pop(instancer_path, None)
         if n_particles > 0:
             self._fluid_particles_dirty = True
+
+    def _project_fluid_outside_colliders(self, dt):
+        """
+        Pushes fluid particles that sank more than _FLUID_PROJECTION_THRESHOLD into a collider back out, as newton's
+        MPM examples do every step: the MPM step only stops particles moving into colliders, so ones seeping through
+        a pot's base kept going.
+        """
+        from types import SimpleNamespace
+
+        from newton.solvers import SolverImplicitMPM
+
+        if isinstance(self._solver, SolverImplicitMPM):
+            self._solver.project_outside(self._state_0, self._state_0, dt)
+            return
+        import newton
+        import warp as wp
+
+        # Kinematic bodies still sit where the step began (nothing integrates them) while MPM carried the water on with
+        # them: project against where their velocity took them, or water a moving wall carries is pushed out through it
+        body_q = wp.clone(self._state_0.body_q)
+        kinematic = (_wp_to_torch(self._model.body_flags) & int(newton.BodyFlags.KINEMATIC)) != 0
+        if kinematic.any():
+            pose, vel = _wp_to_torch(body_q)[kinematic], _wp_to_torch(self._state_0.body_qd)[kinematic]
+            com = _wp_to_torch(self._model.body_com)[kinematic]
+            quat = T.quat_multiply(T.axisangle2quat(vel[:, 3:] * dt).T, pose[:, 3:7].T).T
+            pos = pose[:, :3] + _quat_rotate_batch(pose[:, 3:7], com) + vel[:, :3] * dt - _quat_rotate_batch(quat, com)
+            _wp_to_torch(body_q)[kinematic] = th.cat([pos, quat], dim=1)
+        # SolverCoupledProxy: its "mpm" entry holds every particle and body in order, but in its own arrays, whose
+        # body velocities are the proxies' (projecting against those squeezed deep water until it blew up)
+        state = SimpleNamespace(
+            particle_q=self._state_0.particle_q,
+            particle_qd=self._state_0.particle_qd,
+            particle_count=self._state_0.particle_count,
+            mpm=self._solver.entry_state("mpm", "output").mpm,
+            body_q=body_q,
+            body_qd=self._state_0.body_qd,
+        )
+        self._solver.solver("mpm").project_outside(state, state, dt)
+
+    def _project_cloth_path_fluid(self, dt):
+        """
+        Pushes fluid that sank into a collider back out, like _project_fluid_outside_colliders(), when there's cloth in
+        the scene. Uses the body poses at the end of the cloth step (_fluid_rigid_end) and leaves the cloth particles
+        where they are.
+        """
+        from types import SimpleNamespace
+
+        state = self._state_0
+        if self._fluid_coupled is not None:
+            body_q, body_qd = self._fluid_rigid_end
+            state = SimpleNamespace(
+                particle_q=self._state_0.particle_q,
+                particle_qd=self._state_0.particle_qd,
+                particle_count=self._state_0.particle_count,
+                mpm=self._fluid_coupled.entry_state("mpm", "output").mpm,
+                body_q=body_q,
+                body_qd=body_qd,
+            )
+        cloth_ids = self._fluid_cloth_collider[1]
+        particle_q, particle_qd = _wp_to_torch(self._state_0.particle_q), _wp_to_torch(self._state_0.particle_qd)
+        cloth_q, cloth_qd = particle_q[cloth_ids].clone(), particle_qd[cloth_ids].clone()
+        self._fluid_solver.project_outside(state, state, dt)
+        particle_q[cloth_ids], particle_qd[cloth_ids] = cloth_q, cloth_qd
 
     def _get_live_fluid_solver(self):
         """The live SolverImplicitMPM and the models and states holding its particles, or None if unavailable."""
@@ -3600,6 +3768,7 @@ class NewtonBackend(PhysicsBackend):
             self._fluid_grid_bounds = None
         # The surfaces' particle masks follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
+        self._fluid_surface_revision += 1
 
     def _add_fluid_particles(self, instancer_path, positions, velocities=None):
         positions = th.as_tensor(positions, dtype=th.float32, device=self.sim.device).reshape(-1, 3)
@@ -3694,6 +3863,7 @@ class NewtonBackend(PhysicsBackend):
                 system["pos"][idxs] = positions.to(system["pos"].device)
             else:
                 system["pos"] = positions
+        self._fluid_surface_revision += 1
 
     def _get_fluid_velocities(self, instancer_path):
         if instancer_path in self._path_fluid_particle_map:
@@ -3748,9 +3918,12 @@ class NewtonBackend(PhysicsBackend):
         mesh_smooth_iterations=1,
     )
 
-    def get_fluid_surface_meshes(self):
+    def get_fluid_surface_meshes(self, system=None):
         """
         Surface meshes reconstructed from the live MPM particles, for rendering fluid as a liquid instead of beads.
+
+        Args:
+            system (str | None): Only reconstruct this system if specified.
 
         Returns:
             dict: instancer_path -> (vertices, indices, normals) warp arrays, or None if the system has no surface
@@ -3769,11 +3942,13 @@ class NewtonBackend(PhysicsBackend):
             mpm = self._solver.solver("mpm") if isinstance(self._solver, SolverCoupledProxy) else self._solver
         if self._fluid_surface_cache.get("solver") is not mpm:
             # Each rebuild makes a new solver (and particle layout), so the extraction contexts are per solver
-            self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "flags": {}}
+            self._fluid_surface_cache = {"solver": mpm, "surfaces": {}, "fallback": {}, "flags": {}}
         cache = self._fluid_surface_cache
         systems = {name: span for name, span in self._path_fluid_particle_map.items() if span[1] > span[0]}
         meshes = {}
         for instancer_path, (start, end) in systems.items():
+            if system is not None and self.get_fluid_system(instancer_path).name != system:
+                continue
             if instancer_path not in cache["surfaces"]:
                 cache["surfaces"][instancer_path] = mpm.create_particle_surface(
                     voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **self._FLUID_SURFACE_KWARGS
@@ -3787,14 +3962,25 @@ class NewtonBackend(PhysicsBackend):
                     flags[end:] = 0
                     flags = wp.array(flags, dtype=wp.int32, device=self._model.device)
                 cache["flags"][instancer_path] = flags
-            mesh = mpm.extract_particle_surface(
-                self._state_0,
-                cache["surfaces"][instancer_path],
+            options = dict(
                 extrapolate_into_colliders=True,
                 collider_extrapolation_depth=self._FLUID_SURFACE_COLLIDER_DEPTH,
                 particle_flags=cache["flags"][instancer_path],
             )
-            vertices, indices, normals = mesh.to_arrays()
+            vertices, indices, normals = mpm.extract_particle_surface(
+                self._state_0, cache["surfaces"][instancer_path], **options
+            ).to_arrays()
+            if vertices is None:
+                # A thin liquid sheet can disappear when smoothing the scalar field.
+                # Recover its surface without changing particle positions or mesh smoothing.
+                if instancer_path not in cache["fallback"]:
+                    fallback = dict(self._FLUID_SURFACE_KWARGS, field_smooth_iterations=0)
+                    cache["fallback"][instancer_path] = mpm.create_particle_surface(
+                        voxel_size=self._FLUID_SURFACE_VOXEL_SIZE, **fallback
+                    )
+                vertices, indices, normals = mpm.extract_particle_surface(
+                    self._state_0, cache["fallback"][instancer_path], **options
+                ).to_arrays()
             if vertices is not None:
                 indices = self._clip_fluid_surface(vertices, indices, normals, start, end)
             meshes[instancer_path] = None if vertices is None else (vertices, indices, normals)
@@ -3879,11 +4065,8 @@ class NewtonBackend(PhysicsBackend):
         self._notify_inertial_properties_changed()
 
     def _notify_inertial_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.BODY_INERTIAL_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step, as joint properties are: loading a robot sets each link's COM in turn
+        self._inertial_properties_dirty = True
 
     def _apply_robot_effort_limits(self, idx):
         """
@@ -3911,11 +4094,9 @@ class NewtonBackend(PhysicsBackend):
         _assign(model.joint_effort_limit, idx, th.where(is_robot, limit, current))
 
     def _notify_dof_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.JOINT_DOF_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step: each notify reruns MuJoCo's set_const (~1 s), and loading writes joint gains,
+        # limits and friction one joint at a time
+        self._dof_properties_dirty = True
 
     def create_articulation_view(self, prim_path):
         handle = NewtonArticulationHandle(self, prim_path)

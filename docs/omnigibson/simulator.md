@@ -31,7 +31,7 @@ If necessary, low-level physics behavior can also be set as well, via the physic
 It may be useful to have callbacks trigger when certain simulation events occur. We provide utility functions to add / remove callbacks when `sim.play()`, `sim.stop()`, `sim._post_import_object()`, and `sim._pre_remove_object()` is called.
 
 #### Viewport Camera
-The simulator owns a global [`VisionSensor`](./sensors.md) camera which can be controlled by the user and accessed via `sim.viewer_camera`. To enable keyboard teleoperation of the camera, call `sim.enable_viewer_camera_teleoperation()`.
+Access the simulator's viewer camera through `sim.viewer_camera`. It is a [`VisionSensor`](./sensors.md), so you can set its position and orientation programmatically.
 
 #### Saving / Loading State
 To record the current global simulation state (which includes the state of all tracked objects within the simulator), call `state = sim.dump_state(serialized)`, where `serialized` can be `True` or `False`, defining whether the outputted state should be in nested dictionary (more interpretable) format or a more compressed, 1D numpy array format. Both representations are equivalent, with the former being more useful for prototyping and the latter being useful when recording large amounts of data (e.g.: when collecting demonstrations). To load a sim state, call `sim.load_state(state, serialized)`.

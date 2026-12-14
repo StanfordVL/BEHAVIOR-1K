@@ -43,9 +43,6 @@ def main(random_selection=False, headless=False, short_exec=False):
         position=[1.6, 6.15, 1.5], orientation=[-0.2322, 0.5895, 0.7199, -0.2835]
     )
 
-    # Allow user to move camera more easily
-    og.sim.enable_viewer_camera_teleoperation()
-
     # Run a simple loop and reset periodically
     max_iterations = 10 if not short_exec else 1
     for j in range(max_iterations):

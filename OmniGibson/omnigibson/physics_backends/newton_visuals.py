@@ -302,7 +302,24 @@ def _with_vray_reflection(props, prim):
     if props is None or not isinstance(props.get("texture"), str) or props.get("metallic") is not None:
         return props
     paths = _bound_vray_texture_paths(prim)
-    if not paths or "reflection" not in paths:
+    if not paths:
+        return props
+    if "metalness" in paths:
+        from PIL import Image, ImageStat
+
+        # A reflection map is not a metalness map: even dielectrics reflect.
+        # Preserve the authored base texture and reduce the PBR maps to scalars for ViewerRTX.
+        try:
+            with Image.open(paths["metalness"]) as image:
+                metallic = ImageStat.Stat(image.convert("L")).mean[0] / 255.0
+            converted = dict(props, metallic=metallic)
+            if converted.get("roughness") is None and "glossiness" in paths:
+                with Image.open(paths["glossiness"]) as image:
+                    converted["roughness"] = 1.0 - ImageStat.Stat(image.convert("L")).mean[0] / 255.0
+            return converted
+        except (OSError, ValueError):
+            pass  # Use the legacy reflection approximation when the authored maps cannot be loaded.
+    if "reflection" not in paths:
         return props
     baked = _bake_vray_maps(props["texture"], paths["reflection"], paths.get("glossiness"))
     if baked is None:

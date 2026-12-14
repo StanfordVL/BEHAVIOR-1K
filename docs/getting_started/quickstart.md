@@ -206,9 +206,6 @@ obs, rew, terminated, truncated, info = env.step(env.action_space.sample())
     # Create the environment
     env = og.Environment(cfg)
     
-    # Allow camera teleoperation
-    og.sim.enable_viewer_camera_teleoperation()
-    
     # Step!
     for _ in range(10000):
         obs, rew, terminated, truncated, info = env.step(env.action_space.sample())
@@ -228,14 +225,7 @@ Interact with objects by:
 
 * `Shift + Left-CLICK + Drag`: Apply force on selected object
 
-Or, for more fine-grained control, run:
-```{.python .annotate}
-og.sim.enable_viewer_camera_teleoperation() # (1)!
-```
-
-1. This allows you to move the camera precisely with your keyboard, record camera poses, and dynamically modify lights!
-
-Or, for programmatic control, directly set the viewer camera's global pose:
+To set the viewer camera's global pose programmatically, use:
 
 ```{.python .annotate}
 og.sim.viewer_camera.set_position_orientation(<POSITION>, <ORIENTATION>)

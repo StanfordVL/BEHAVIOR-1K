@@ -167,31 +167,6 @@ python -m omnigibson.examples.scenes.scene_selector
     --8<-- "examples/scenes/scene_selector.py"
     ```
 
-### **Scene Tour Demo**
-
-<div class="grid cards" markdown>
-
-- !!! abstract "This demo is useful for..."
-
-    * Understanding how to load a scene into **`OmniGibson`**
-    * Understanding how to generate a trajectory from a set of waypoints
-
-    This demo lets you choose a scene from the BEHAVIOR dataset. It allows you to move the camera using the keyboard, select waypoints, and then programmatically generates a video trajectory from the selected waypoints
-
-- ![scene tour demo](../assets/examples/scene_tour_demo.png){ loading=lazy }
-
-</div>
-
-```{.python .annotate}
-python -m omnigibson.examples.scenes.scene_tour_demo
-```
-
-??? code "scene_tour_demo.py"
-
-    ``` py linenums="1"
-    --8<-- "examples/scenes/scene_tour_demo.py"
-    ```
-
 ### **Traversability Map Demo**
 
 <div class="grid cards" markdown>

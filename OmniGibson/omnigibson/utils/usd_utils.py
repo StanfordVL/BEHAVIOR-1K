@@ -742,12 +742,12 @@ class RigidBodyViewAPI:
                         else:
                             pos, quat_xyzw = link.get_position_orientation()
                             pose = th.cat([pos, quat_xyzw]).unsqueeze(0)
-                        poses_list.append(pose)
+                        poses_list.append(pose.to(poses_list[0].device))
 
                     if abs_path in cls._PATH_TO_IDX:
                         link_by_idx[cls._PATH_TO_IDX[abs_path]] = link
 
-        initial_poses = th.cat(poses_list, dim=0).contiguous()  # (N, 7) torch CPU, used only to seed
+        initial_poses = th.cat(poses_list, dim=0).contiguous()  # Used only to seed the pinned poses below.
         N = initial_poses.shape[0]
         cls.POSES = wp.empty(shape=(N, 7), dtype=wp.float32, device="cpu", pinned=True)
         cls.POSES_GPU = wp.zeros(shape=(N, 7), dtype=wp.float32, device="cuda")

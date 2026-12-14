@@ -333,26 +333,28 @@ class VisionSensor(BaseSensor):
         else:
             reordered_modalities = self._modalities
 
-        for modality in reordered_modalities:
-            if modality == "pointcloud":
-                raw_obs = og.sim.render_backend.get_modality_data(self._annotators[modality], device=og.sim.device)
-                # Pointcloud is a special case where we need to concatenate the point xyz coordinates with the rgb values
-                # Note: rgb values are in the range of [0, 255], xyz is in world frame
-                concatenated = np.concatenate([raw_obs["pointRgb"][:, :3], raw_obs["data"]], axis=1)
-                # Pad to match gym space dimensions (self.image_height * self.image_width)
-                target_rows = self.image_height * self.image_width
-                if concatenated.shape[0] < target_rows:
-                    pad_width = ((0, target_rows - concatenated.shape[0]), (0, 0))
-                    obs[modality] = np.pad(concatenated, pad_width, mode="constant", constant_values=0)
+        raw_modalities = (self.raw_sensor_types[modality] for modality in reordered_modalities)
+        with og.sim.render_backend.camera_observation(self._render_product, raw_modalities):
+            for modality in reordered_modalities:
+                if modality == "pointcloud":
+                    raw_obs = og.sim.render_backend.get_modality_data(self._annotators[modality], device=og.sim.device)
+                    # Pointcloud is a special case where we need to concatenate the point xyz coordinates with the rgb values
+                    # Note: rgb values are in the range of [0, 255], xyz is in world frame
+                    concatenated = np.concatenate([raw_obs["pointRgb"][:, :3], raw_obs["data"]], axis=1)
+                    # Pad to match gym space dimensions (self.image_height * self.image_width)
+                    target_rows = self.image_height * self.image_width
+                    if concatenated.shape[0] < target_rows:
+                        pad_width = ((0, target_rows - concatenated.shape[0]), (0, 0))
+                        obs[modality] = np.pad(concatenated, pad_width, mode="constant", constant_values=0)
+                    else:
+                        obs[modality] = concatenated
+
+                    obs[modality] = self._preprocess_obs_for_device(obs[modality], modality)
                 else:
-                    obs[modality] = concatenated
+                    raw_obs, obs[modality] = self._fetch_and_preprocess_modality(modality)
 
-                obs[modality] = self._preprocess_obs_for_device(obs[modality], modality)
-            else:
-                raw_obs, obs[modality] = self._fetch_and_preprocess_modality(modality)
-
-            if self._is_semantic_modality(modality):
-                self._remap_modality(modality, obs, info, raw_obs)
+                if self._is_semantic_modality(modality):
+                    self._remap_modality(modality, obs, info, raw_obs)
         return obs, info
 
     def _fetch_and_preprocess_modality(self, modality):
