@@ -4,12 +4,12 @@ Example script demo'ing robot control.
 Options for random actions, as well as selection of robot action space
 """
 
-import numpy as np
+import argparse
+
 import torch as th
 
 import omnigibson as og
 from omnigibson.macros import gm
-from omnigibson.render_backends import RENDER_BACKENDS
 from omnigibson.robots import REGISTERED_ROBOTS
 from omnigibson.utils.ui_utils import KeyboardRobotController, choose_from_options
 
@@ -25,23 +25,6 @@ SCENES = dict(
 
 # Don't use GPU dynamics for performance boost
 gm.USE_GPU_DYNAMICS = False
-
-
-def _rgb_frames(obs, name="Camera"):
-    """Yield named CPU camera images from nested observations as they are requested."""
-    if isinstance(obs, dict):
-        if "rgb" in obs:
-            rgb = obs["rgb"]
-            # Robot sensor names use robot:link:sensor_type:index. Show the link name in the dock.
-            parts = name.split(":")
-            label = parts[1].replace("_", " ").title() if len(parts) == 4 else name
-            yield label, rgb.cpu().numpy() if isinstance(rgb, th.Tensor) else np.asarray(rgb)
-            return
-        for key, value in obs.items():
-            yield from _rgb_frames(value, name=key)
-    if isinstance(obs, (list, tuple)):
-        for value in obs:
-            yield from _rgb_frames(value, name=name)
 
 
 def choose_controllers(robot, random_selection=False):
@@ -90,8 +73,6 @@ def main(
     """
     og.log.info(f"Demo {__file__}\n    " + "*" * 80 + "\n    Description:\n" + main.__doc__ + "*" * 80)
 
-    backend_type = RENDER_BACKENDS[gm.RENDER_BACKEND]
-    captures_rgb = backend_type.supports_camera_capture
     headless = headless or gm.HEADLESS
 
     # Choose scene to load
@@ -116,7 +97,7 @@ def main(
     # Add the robot we want to load
     robot0_cfg = dict()
     robot0_cfg["model"] = robot_name
-    robot0_cfg["obs_modalities"] = ["rgb"] if captures_rgb else []
+    robot0_cfg["obs_modalities"] = ["rgb"]
     robot0_cfg["action_type"] = "continuous"
     robot0_cfg["action_normalize"] = True
 
@@ -158,26 +139,19 @@ def main(
     env.reset()
     robot.reset()
 
-    backend = og.sim.render_backend
-    window = None if headless else backend.viewer_window
-    has_window = not headless and (backend.supports_viewport or window is not None)
-    if not has_window or random_selection:
+    action_generator = None
+    if not headless:
+        action_generator = KeyboardRobotController(robot=robot)
+        # Reset immediately for interactive use.
+        # The current step can still advance the episode counter to 1 but it's safe to ignore.
+        action_generator.register_custom_keymapping(key="R", description="Reset the robot", callback_fn=env.reset)
+
+    if action_generator is None or random_selection:
         control_mode = "random"
     elif quickstart:
         control_mode = "teleop"
     else:
         control_mode = choose_from_options(options=CONTROL_MODES, name="control mode")
-
-    action_generator = None
-    if has_window:
-        action_generator = KeyboardRobotController(robot=robot, window=window)
-
-        # Register custom binding to reset the environment
-        action_generator.register_custom_keymapping(
-            key="R",
-            description="Reset the robot",
-            callback_fn=lambda: env.reset(),
-        )
 
     # Print out relevant keyboard info if using keyboard teleop
     if control_mode == "teleop":
@@ -185,7 +159,7 @@ def main(
 
     # Other helpful user info
     print("Running demo.")
-    if has_window:
+    if action_generator is not None:
         print("Press ESC to quit")
 
     # Loop control until user quits
@@ -202,9 +176,7 @@ def main(
         else:
             action = action_generator.get_teleop_action()
 
-        obs, *_ = env.step(action=action)
-        if has_window:
-            backend.set_viewer_camera_frames(named_frames=_rgb_frames(obs))
+        env.step(action=action)
         step += 1
 
     # Always shut down the environment cleanly at the end
@@ -212,8 +184,6 @@ def main(
 
 
 if __name__ == "__main__":
-    import argparse
-
     parser = argparse.ArgumentParser(description="Teleoperate a robot in a BEHAVIOR scene.")
 
     parser.add_argument(

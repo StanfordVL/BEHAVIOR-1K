@@ -172,7 +172,6 @@ class ProbeGrid:
 class Settings:
     clear_surface_guides: wp.bool
     water_receiver_guides: wp.bool
-    split_primary_water: wp.bool
     max_opaque_bounces: wp.int32
     spp: wp.int32
     early_roulette: wp.int32
@@ -1496,6 +1495,7 @@ def _make_render_kernel(
     trace_ray=trace,
     opaque_limit=4,
     marker_reflections=False,
+    split_primary_water=False,
 ):
     @wp.kernel(enable_backward=False, cuda_max_registers=RENDER_MAX_REGISTERS, module="unique")
     def render_kernel(
@@ -1559,7 +1559,8 @@ def _make_render_kernel(
         filter_normal = wp.vec3(0.0)
         split_water = bool(False)
         primary_water_normal = wp.vec3(0.0)
-        for sample in range(spp + wp.int32(cfg.split_primary_water)):
+        split_water_paths = wp.static(split_primary_water)
+        for sample in range(spp + wp.int32(split_water_paths)):
             if sample >= spp and not split_water:
                 break
             path_weight = float(1.0)
@@ -1812,7 +1813,7 @@ def _make_render_kernel(
                             transmitted = True
                     else:
                         reflect_ray = c2 <= 0.0 or r1 < fr
-                        if cfg.split_primary_water and depth == 0 and first_hit_water and c2 > 0.0 and fr > 0.0:
+                        if split_water_paths and depth == 0 and first_hit_water and c2 > 0.0 and fr > 0.0:
                             # Evaluate both branches for the camera-visible water interface only.
                             split_water = True
                             reflect_ray = sample >= spp
@@ -2156,16 +2157,6 @@ def _make_render_kernel(
 
     wp.set_module_options({"fast_math": True}, module=render_kernel.module)
     return render_kernel
-
-
-render_kernel = _make_render_kernel(False)
-_render_single_sample_pt = _make_render_kernel(True)
-_render_with_reflection_budget = _make_render_kernel(False, kit_reflection_budget=True)
-_render_single_sample_with_reflection_budget = _make_render_kernel(True, kit_reflection_budget=True)
-_render_single_sample_with_glossy_resampling = _make_render_kernel(True, glossy_direct_resampling=True)
-_render_single_sample_with_budget_and_resampling = _make_render_kernel(
-    True, kit_reflection_budget=True, glossy_direct_resampling=True
-)
 
 
 # ----------------------------------------------------------------------------------------------------------
@@ -3053,7 +3044,8 @@ class WarpRenderer:
         cfg.spp, cfg.max_depth = p["spp"], p["max_depth"]
         cfg.clear_surface_guides = bool(p.get("clear_surface_guides", False)) and cfg.spp == 1
         cfg.water_receiver_guides = bool(p.get("water_receiver_guides", False)) and cfg.clear_surface_guides
-        cfg.split_primary_water = (
+        # Compile out the second camera path when primary water splitting is disabled.
+        split_primary_water = (
             bool(p.get("split_primary_water", False))
             and self.w_mesh is not None
             and cfg.clear_surface_guides
@@ -3145,27 +3137,15 @@ class WarpRenderer:
                 trace_ray = trace_dynamic_mesh if self.w_mesh is None else trace_dynamic_and_water
             elif self.s_mesh is not None and self.d_mesh is None and self.w_mesh is None:
                 trace_ray = trace_static_mesh
-        if trace_ray is not None or marker_reflections or (use_single_sample_pt and cfg.max_opaque_bounces != 4):
-            kernel = _make_render_kernel(
-                True,
-                kit_reflection_budget=bool(use_reflection_budget),
-                glossy_direct_resampling=bool(use_glossy_resampling),
-                trace_ray=trace_ray or trace,
-                opaque_limit=cfg.max_opaque_bounces,
-                marker_reflections=marker_reflections,
-            )
-        elif use_single_sample_pt and use_glossy_resampling:
-            kernel = (
-                _render_single_sample_with_budget_and_resampling
-                if use_reflection_budget
-                else _render_single_sample_with_glossy_resampling
-            )
-        elif use_reflection_budget:
-            kernel = (
-                _render_single_sample_with_reflection_budget if use_single_sample_pt else _render_with_reflection_budget
-            )
-        else:
-            kernel = _render_single_sample_pt if use_single_sample_pt else render_kernel
+        kernel = _make_render_kernel(
+            use_single_sample_pt,
+            kit_reflection_budget=bool(use_reflection_budget),
+            glossy_direct_resampling=bool(use_single_sample_pt and use_glossy_resampling),
+            trace_ray=trace_ray or trace,
+            opaque_limit=cfg.max_opaque_bounces if use_single_sample_pt else 4,
+            marker_reflections=marker_reflections,
+            split_primary_water=split_primary_water,
+        )
         wp.launch(
             kernel,
             dim=(n, tile_rows, tile_columns * RENDER_TILE_PIXELS),

@@ -11,9 +11,27 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch as th
+import warp as wp
 
+import omnigibson.lazy as lazy
 from omnigibson.macros import create_module_macros, gm
+from omnigibson.object_states.toggle import ToggledOn
 from omnigibson.render_backends.null_backend import NullRenderBackend
+from omnigibson.render_backends.warp_renderer import camera_geometry, ray_tracer
+from omnigibson.render_backends.warp_renderer.camera_geometry import (
+    MODALITIES,
+    SEGMENTATION,
+    SEMANTIC,
+    CameraLabels,
+)
+from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser, warp_with_oidn
+from omnigibson.render_backends.warp_renderer.temporal_accumulation import ReflectionHistory, SettledHistory
+from omnigibson.render_backends.warp_renderer.viewer.modality_preview import modality_preview
+from omnigibson.render_backends.warp_renderer.viewer.selection import ViewerSelection
+from omnigibson.sensors.vision_sensor import VisionSensor
+from omnigibson.utils.transform_utils import mat2quat, quat2mat
+from omnigibson.utils.ui_utils import PygletKeyboard
+from omnigibson.utils.usd_utils import get_world_pose
 
 m = create_module_macros(module_path=__file__)
 
@@ -48,6 +66,10 @@ class WarpRenderBackend(NullRenderBackend):
         self._selection_bounds = None
         self._last_frame_time = None
         self._viewer_resource = SimpleNamespace(history=None)
+        self._keyboard = PygletKeyboard()
+        self._auto_viewer_cameras = True
+        self._viewer_cameras = {}
+        self._viewer_camera_frames = {}
         self._closed = False
         self._view_distance = 3.0
         self.reflection_history = m.REFLECTION_HISTORY
@@ -72,23 +94,19 @@ class WarpRenderBackend(NullRenderBackend):
 
     def focus_viewer_camera(self, target):
         """Aim the navigation camera at a world-space target and use it as the orbit pivot."""
-        from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
-        from omnigibson.utils.transform_utils import mat2quat
-
         sensor = self.sim.viewer_camera
         position, _ = sensor.get_position_orientation()
         target = th.as_tensor(target, dtype=position.dtype, device=position.device)
         self._view_distance = float(th.linalg.vector_norm(position - target))
-        rotation = look_at_rotation(position.cpu().numpy(), target.cpu().numpy())
+        rotation = ray_tracer.look_at_rotation(position.cpu().numpy(), target.cpu().numpy())
         sensor.set_position_orientation(
             position=position,
             orientation=mat2quat(th.as_tensor(rotation, dtype=position.dtype, device=position.device)),
         )
 
     def _ensure_renderer(self):
-        from omnigibson.object_states.toggle import ToggledOn
+        # USD extraction imports pxr, which must wait until Kit has selected its USD runtime.
         from omnigibson.render_backends.warp_renderer.usd_scene_extraction import extract_scene
-        from omnigibson.render_backends.warp_renderer.ray_tracer import WarpRenderer
 
         physics = self.sim.physics_backend
         model = physics._model
@@ -112,7 +130,7 @@ class WarpRenderBackend(NullRenderBackend):
             # Rendering stays on CUDA even if an example runs its physics on the CPU.
             device = model.device
             device = device if device.is_cuda else "cuda:0"
-            self._renderer = WarpRenderer(
+            self._renderer = ray_tracer.WarpRenderer(
                 scene,
                 device=device,
                 ambient=m.AMBIENT_FALLBACK,
@@ -191,9 +209,6 @@ class WarpRenderBackend(NullRenderBackend):
             self._history_epoch += 1
 
     def _camera_parameters(self, path, width, height):
-        from omnigibson.utils.usd_utils import get_world_pose
-        from omnigibson.utils.transform_utils import quat2mat
-
         position, orientation = get_world_pose(path)
         rotation = quat2mat(orientation).cpu().numpy()
         position = position.cpu().numpy()
@@ -225,8 +240,6 @@ class WarpRenderBackend(NullRenderBackend):
         return ready
 
     def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
-        from omnigibson.render_backends.warp_renderer.oidn_denoising import Denoiser, warp_with_oidn
-
         if not self._prepare_camera_geometry(resource, water_mesh):
             return None
         if self._denoiser is None:
@@ -249,8 +262,6 @@ class WarpRenderBackend(NullRenderBackend):
             options["split_primary_water"] = True
             options["filter_water_fireflies"] = True
         if resource is not None and self.reflection_history:
-            from omnigibson.render_backends.warp_renderer.temporal_accumulation import ReflectionHistory
-
             shape = (1, height, width)
             if (
                 resource.history is None
@@ -269,8 +280,6 @@ class WarpRenderBackend(NullRenderBackend):
         seed = 0
         if resource is not None:
             if self.settled_accumulation and not has_water:
-                from omnigibson.render_backends.warp_renderer.temporal_accumulation import SettledHistory
-
                 shape = (1, height, width)
                 settled = getattr(resource, "settled_history", None)
                 if settled is None or settled.shape != shape or settled.epoch != self._history_epoch:
@@ -308,19 +317,29 @@ class WarpRenderBackend(NullRenderBackend):
         """Return the open Pyglet window for keyboard input."""
         return None if self._viewer is None else self._viewer.window
 
-    def set_viewer_camera_frames(self, frames=(), *, named_frames=None):
-        if self._viewer is None:
-            return
-        if named_frames is None:
-            self._viewer.camera_frames = tuple(frames)
-            self._viewer.camera_names = ()
-        else:
-            feeds = tuple(named_frames)
-            self._viewer.camera_names, self._viewer.camera_frames = zip(*feeds, strict=True) if feeds else ((), ())
+    def set_keyboard_callback(self, callback):
+        self._keyboard.callback = callback
+
+    def set_viewer_cameras(self, named_cameras):
+        auto = named_cameras == "all"
+        cameras = {} if auto else {camera.prim_path: label for label, camera in named_cameras}
+        self._auto_viewer_cameras = auto
+        self._viewer_cameras.clear()
+        self._viewer_cameras.update(cameras)
+        self._viewer_camera_frames.clear()
+
+    def _register_viewer_camera(self, path):
+        if self._auto_viewer_cameras and path not in self._viewer_cameras:
+            camera = VisionSensor.SENSORS.get(path)
+            if camera is not None and camera is not self.sim.viewer_camera:
+                # Robot sensor names use robot:link:sensor_type:index.
+                parts = camera.name.split(":")
+                label = (parts[1] if len(parts) == 4 else camera.name).replace("_", " ").title()
+                if len(self.sim.scenes) > 1 and camera.scene is not None:
+                    label = f"Scene {camera.scene.idx} · {label}"
+                self._viewer_cameras[path] = label
 
     def _update_viewer_selection(self, camera, frame):
-        from omnigibson.render_backends.warp_renderer.viewer.selection import ViewerSelection
-
         height, width = frame.shape[:2]
         viewer = self._viewer
         if self._selection is None:
@@ -337,8 +356,6 @@ class WarpRenderBackend(NullRenderBackend):
             self._selection.outline(camera, frame, self._selected_path)
 
     def _selected_prim_transform(self, *, refresh_bounds=False):
-        from omnigibson import lazy
-
         path = self._selected_path
         if refresh_bounds or self._selection_bounds is None or self._selection_bounds[0] != path:
             geom = lazy.pxr.UsdGeom
@@ -359,8 +376,6 @@ class WarpRenderBackend(NullRenderBackend):
         return self.sim.physics_backend.get_world_transform_with_scale(anchor_path), local
 
     def _frame_selected_prim(self, viewer):
-        from omnigibson import lazy
-
         matrix, local = self._selected_prim_transform(refresh_bounds=True)
         world = lazy.pxr.Gf.BBox3d(local, matrix).ComputeAlignedRange()
         viewer._remember_starting_view()
@@ -382,24 +397,17 @@ class WarpRenderBackend(NullRenderBackend):
         # Initialization also ticks rendering before a scene/model is ready.
         if not any(scene.initialized for scene in self.sim.scenes):
             return
-        from omnigibson.render_backends.warp_renderer.ray_tracer import look_at_rotation
+        # Import Pyglet widgets only for interactive rendering.
         from omnigibson.render_backends.warp_renderer.viewer.stage_browser import StageBrowser
         from omnigibson.render_backends.warp_renderer.viewer.window import _WarpViewer
-        from omnigibson.utils.transform_utils import mat2quat
 
         sensor = self.sim.viewer_camera
         width, height = sensor.image_width, sensor.image_height
         camera = self._camera_parameters(sensor.prim_path, width, height)
         camera["look_at"] = camera["pos"] + (camera["look_at"] - camera["pos"]) * self._view_distance
         if self._viewer is None:
-            self._viewer = _WarpViewer(camera, width, height)
-            from pyglet.window import key
-
-            def on_key_press(symbol, modifiers):
-                if symbol == key.ESCAPE:
-                    self._viewer.window.has_exit = True
-
-            self._viewer.window.push_handlers(on_key_press=on_key_press)
+            self._viewer = _WarpViewer(camera, width, height, self._viewer_cameras)
+            self._keyboard.bind(self._viewer.window)
         else:
             # Respect camera changes made through the public VisionSensor API.
             self._viewer.camera.update(camera)
@@ -417,7 +425,7 @@ class WarpRenderBackend(NullRenderBackend):
         before_pos = np.array(camera["pos"])
         before_target = np.array(camera["look_at"])
         window.dispatch_events()
-        if window.has_exit:
+        if window.has_exit or self._keyboard.exit_requested:
             self.close()
         if self._closed:
             raise SystemExit(0)
@@ -441,13 +449,20 @@ class WarpRenderBackend(NullRenderBackend):
             np.array_equal(before_pos, camera["pos"]) and np.array_equal(before_target, camera["look_at"])
         ):
             up = camera["up"] if reset_view or frame_selection else (0, 0, 1)
-            rotation = look_at_rotation(camera["pos"], camera["look_at"], up)
+            rotation = ray_tracer.look_at_rotation(camera["pos"], camera["look_at"], up)
             sensor.set_position_orientation(
                 position=th.as_tensor(camera["pos"], dtype=th.float32, device=self.sim.device),
                 orientation=mat2quat(th.as_tensor(rotation, dtype=th.float32, device=self.sim.device)),
             )
             camera["up"] = rotation[:, 1]
-        frame = self._capture(camera, width, height)
+        if viewer.modality == "rgb":
+            frame = self._capture(camera, width, height)
+        else:
+            resource = self.create_camera_resource(sensor.prim_path, (width, height))
+            data = self._get_camera_geometry(resource, viewer.modality, device=None, camera=camera)
+            frame = modality_preview(viewer.modality, data, camera)
+            # RGB accumulation should start fresh when returning from a geometry preview.
+            self._viewer_resource.history = self._viewer_resource.settled_history = None
         if self._renderer is not None and (viewer.pick_position is not None or self._selected_path is not None):
             self._update_viewer_selection(camera, frame)
         selection = None
@@ -458,25 +473,34 @@ class WarpRenderBackend(NullRenderBackend):
         now = time.monotonic()
         fps = 0 if self._last_frame_time is None else 1 / max(now - self._last_frame_time, 1e-6)
         self._last_frame_time = now
-        viewer.draw(frame, fps, self.sim.physics_backend._model, selection)
+        # Keep a frame slot only for cameras currently visible in the dock.
+        self._viewer_camera_frames = {
+            path: self._viewer_camera_frames.get(path) for path in viewer.visible_camera_paths()
+        }
+        viewer.draw(
+            frame,
+            fps,
+            self.sim.physics_backend._model,
+            selection,
+            scene_count=len(self.sim.scenes),
+            camera_frames=self._viewer_camera_frames,
+        )
 
     def create_camera_resource(self, prim_path, resolution, force_new=False):
         return SimpleNamespace(prim_path=prim_path, resolution=resolution, history=None, observation=None)
 
     def destroy_camera_resource(self, camera_resource):
         camera_resource.history = None
+        self._viewer_camera_frames.pop(camera_resource.prim_path, None)
+        if self._auto_viewer_cameras:
+            self._viewer_cameras.pop(camera_resource.prim_path, None)
 
     def create_annotator(self, raw_modality_name):
-        if raw_modality_name != "rgb":
-            from omnigibson.render_backends.warp_renderer.camera_geometry import MODALITIES
-
-            if raw_modality_name not in MODALITIES:
-                raise NotImplementedError(f"Warp camera capture does not support {raw_modality_name!r}.")
+        if raw_modality_name != "rgb" and raw_modality_name not in MODALITIES:
+            raise NotImplementedError(f"Warp camera capture does not support {raw_modality_name!r}.")
         return SimpleNamespace(camera_resource=None, modality=raw_modality_name)
 
     def add_semantic_labels(self, prim, label, instance_name="class"):
-        from omnigibson import lazy
-
         api = lazy.pxr.UsdSemantics.LabelsAPI.Apply(prim, instance_name)
         attribute = api.CreateLabelsAttr()
         labels = attribute.Get() or ()
@@ -485,8 +509,6 @@ class WarpRenderBackend(NullRenderBackend):
 
     @contextmanager
     def camera_observation(self, camera_resource, raw_modalities):
-        from omnigibson.render_backends.warp_renderer.camera_geometry import MODALITIES
-
         modalities = MODALITIES.intersection(raw_modalities)
         if not modalities:
             yield
@@ -502,27 +524,23 @@ class WarpRenderBackend(NullRenderBackend):
         annotator.camera_resource = camera_resource
 
     def detach_modality(self, annotator, camera_resource):
+        if annotator.modality == "rgb":
+            self._viewer_camera_frames.pop(camera_resource.prim_path, None)
+            if self._auto_viewer_cameras:
+                self._viewer_cameras.pop(camera_resource.prim_path, None)
         annotator.camera_resource = None
 
-    def _get_camera_geometry(self, resource, modality, device):
-        from omnigibson import lazy
-        from omnigibson.render_backends.warp_renderer.camera_geometry import (
-            SEGMENTATION,
-            SEMANTIC,
-            CameraLabels,
-            capture_geometry,
-        )
-        from omnigibson.sensors.vision_sensor import VisionSensor
-
+    def _get_camera_geometry(self, resource, modality, device, *, camera=None):
         if resource.observation is None:
             with self.camera_observation(resource, (modality,)):
-                return self._get_camera_geometry(resource, modality, device)
+                return self._get_camera_geometry(resource, modality, device, camera=camera)
 
         observation = resource.observation
         if observation.geometry is None:
             stage = self.sim.stage
             prim = stage.GetPrimAtPath(resource.prim_path)
-            camera = self._camera_parameters(resource.prim_path, *resource.resolution)
+            if camera is None:
+                camera = self._camera_parameters(resource.prim_path, *resource.resolution)
             ready = self._prepare_camera_geometry(resource)
             labels = None
             if ready and observation.modalities.intersection(SEGMENTATION):
@@ -533,7 +551,7 @@ class WarpRenderBackend(NullRenderBackend):
                 labels = self._camera_labels[1]
                 labels.update_water(self._water_spans)
             observation.labels = labels
-            observation.geometry = capture_geometry(
+            observation.geometry = camera_geometry.capture_geometry(
                 self._renderer if ready else None,
                 camera,
                 resource.resolution,
@@ -562,20 +580,25 @@ class WarpRenderBackend(NullRenderBackend):
         if not self.reflection_history:
             resource.history = None
         pixels = self._render_pixels(camera, width, height, rgba=True, resource=resource)
+        path = resource.prim_path
         if pixels is None:
+            if path in self._viewer_camera_frames:
+                self._viewer_camera_frames[path] = None
             rgba = np.zeros((height, width, 4), dtype=np.uint8)
             rgba[..., 3] = 255
             if device is None or str(device) == "cpu":
                 return rgba
-            import warp as wp
-
             return wp.array(rgba, dtype=wp.uint8, device=device)
-        return self._read_camera_buffer(pixels[0], device)
+        frame = pixels[0]
+        data = self._read_camera_buffer(frame, device)
+        if not gm.HEADLESS and self._viewer is not None:
+            self._register_viewer_camera(path)
+            if path in self._viewer_camera_frames:
+                self._viewer_camera_frames[path] = data if isinstance(data, np.ndarray) else frame.numpy()
+        return data
 
     @staticmethod
     def _read_camera_buffer(pixels, device):
-        import warp as wp
-
         if device is None or str(device) == "cpu":
             return pixels.numpy()
         # PyTorch may consume the observation on a different CUDA stream.
@@ -588,11 +611,15 @@ class WarpRenderBackend(NullRenderBackend):
 
     def close(self):
         self._closed = True
+        self._keyboard.bind(None)
+        self._keyboard.callback = None
         if self._viewer is not None:
             if self._viewer.stage_browser is not None:
                 self._viewer.stage_browser.close()
             self._viewer.window.close()
         self._viewer_resource.history = self._viewer_resource.settled_history = None
+        self._viewer_cameras.clear()
+        self._viewer_camera_frames.clear()
         if self._denoiser is not None:
             self._denoiser.close()
         self._viewer = self._denoiser = self._renderer = self._model = self._body_q = None
