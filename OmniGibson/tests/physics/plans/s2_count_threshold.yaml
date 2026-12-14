@@ -3,7 +3,7 @@
 # control (Covered threshold override), under-plate config kept as documentation (expect: info), PhysX reference,
 # thick-slab reference.
 # FINAL plan, Generated from physics_suite/plans/s2_count_threshold.yaml by tools/sync_to_repo.py; edit the source.
-# source sha256: 1ed936d0f95e787c
+# source sha256: a9679c66859d5775
 name: s2_count_threshold
 requirement: 'Contains / Covered with 0, 1, 5, 50 particles: is the 1-particle threshold sensible?'
 timeout_s: 1200
@@ -12,6 +12,7 @@ runs:
   - {case: s2_count_threshold, checkouts: [main], backends: [newton, physx], grid: {count: [0]}, params: {duration: 5, voxel: 0.05, surface: plate}}
   - {case: s2_count_threshold, checkouts: [main], backends: [newton], grid: {count: [1, 5, 50]}, params: {duration: 5, voxel: 0.05, surface: slab}}
   - {case: s2_count_threshold, checkouts: [main], backends: [physx], grid: {count: [1, 5, 50]}, params: {duration: 5, surface: plate}}
-  - {case: s2_count_threshold, checkouts: [main], backends: [newton, physx], grid: {negative_control: [covered_threshold], count: [5]}, params: {duration: 5, voxel: 0.05, surface: slab}, expect: fail, fail_rules: [G1], why: 'negative control (injected fault): Covered''s particle threshold set above the particle count, so Covered stays False while water rests on the slab'}
+  - {case: s2_count_threshold, checkouts: [main], backends: [physx], grid: {negative_control: [covered_threshold], count: [5]}, params: {duration: 5, voxel: 0.05, surface: slab}, expect: fail, fail_rules: [G1], why: 'negative control (injected fault): Covered''s particle threshold set above the particle count, so Covered stays False while water rests on the slab'}
+  - {case: s2_count_threshold, checkouts: [main], backends: [newton], grid: {negative_control: [covered_threshold], count: [5]}, params: {duration: 5, voxel: 0.05, surface: plate}, expect: fail, fail_rules: [G1N5], why: 'negative control (injected fault), Newton: as on PhysX, on the plate (Newton water rests above the truth band on the slab, where the truth is already False and a broken Covered matches it: G1Ns xfail)'}
   - {case: s2_count_threshold, checkouts: [main], backends: [newton, physx], grid: {negative_control: [under_plate], count: [5, 50]}, params: {duration: 5, voxel: 0.05, surface: plate}, expect: info, why: 'documents an OmniGibson design point, not a control: water lying under the plate and touching it from below counts as Covered (ContactParticles is an overlap query with no side test); G1 is expected to fail here'}
   - {case: s2_count_threshold, checkouts: [main], backends: [newton], params: {count: 50, duration: 5, voxel: 0.05, surface: plate, render: kit, kit_fluid_mode: surface, rgb_tint: false}, expect: info, why: 'rendered RGB video (render=kit, water drawn as a surface by framework/kit_fluid_patch.py): not a gate'}
