@@ -1086,6 +1086,21 @@ def relative_pose_transform(pos1, quat1, pos0, quat0):
     return mat2pose(pose_inv(mat0) @ mat1)
 
 
+def relative_pose_transform_batched(pos1, quat1, pos0, quat0):
+    """
+    relative_pose_transform for B poses at once: (B, 3), (B, 4), (B, 3), (B, 4) -> (B, 3), (B, 4).
+
+    The same math as relative_pose_transform (pose2mat -> pose_inv -> matmul -> mat2pose), as one call instead of B.
+    Per row, results agree with relative_pose_transform to float32 rounding, not bit for bit (the compiled batched
+    kernels round differently). The quaternion keeps mat2quat's sign convention, except that a relative rotation within
+    rounding of mat2quat's branch boundaries (~120 or 180 deg) may come out as the other sign of the same rotation,
+    as it does in relative_pose_transform for inputs that differ by rounding.
+    """
+    mat0 = pose2mat((pos0, quat0)).reshape(-1, 4, 4)
+    mat1 = pose2mat((pos1, quat1)).reshape(-1, 4, 4)
+    return mat2pose_batched(pose_inv(mat0).reshape(-1, 4, 4) @ mat1)
+
+
 @torch_compile
 def _skew_symmetric_translation(pos_A_in_B):
     """

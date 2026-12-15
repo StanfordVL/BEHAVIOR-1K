@@ -949,6 +949,7 @@ def _launch_simulator(*args, **kwargs):
             RigidBodyViewAPI.read_from_physx()
             ArticulatedObjectViewAPI.read_from_physx()
             wp.synchronize()
+            RigidContactAPI.process_snapshots()
 
             self._capture_warp_graph(dt)
 
@@ -1292,7 +1293,6 @@ def _launch_simulator(*args, **kwargs):
                 # discarding any warmup capture regardless.
                 if not self._physics_backend.in_warmup():
                     RigidContactAPI.read_from_physx()
-                    wp.synchronize_stream(wp.get_stream())
 
                 # Record that we are done with the step context. Joint-break callbacks below
                 # are post-step user code: they may call update_handles() / read Fabric, which
