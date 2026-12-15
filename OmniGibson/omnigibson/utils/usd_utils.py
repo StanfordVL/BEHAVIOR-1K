@@ -3314,8 +3314,10 @@ def sample_mesh_keypoints(mesh_prim, n_keypoints, n_keyfaces, seed=None):
     return keypoint_idx, keyface_idx
 
 
-# Local-frame (volume, com) by mesh geometry: every copy of an asset has the same collision meshes
+# Local-frame (volume, com) by mesh geometry: every copy of an asset has the same collision meshes. Bounded (cleared
+# when full) and cleared by og.clear()
 _MESH_VOLUME_AND_COM = dict()
+_MESH_VOLUME_AND_COM_MAX = 10000
 
 
 def _mesh_geometry_key(mesh_prim):
@@ -3356,6 +3358,8 @@ def get_mesh_volume_and_com(mesh_prim, world_frame=False):
     if key is None:
         return _compute_mesh_volume_and_com(mesh_prim, world_frame=False)
     if key not in _MESH_VOLUME_AND_COM:
+        if len(_MESH_VOLUME_AND_COM) >= _MESH_VOLUME_AND_COM_MAX:
+            _MESH_VOLUME_AND_COM.clear()
         _MESH_VOLUME_AND_COM[key] = _compute_mesh_volume_and_com(mesh_prim, world_frame=False)
     volume, com = _MESH_VOLUME_AND_COM[key]
     return volume, com.clone()
