@@ -4771,6 +4771,50 @@ class NewtonBackend(PhysicsBackend):
         snap["shape1"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape1))
         snap["force"][slot].copy_(_wp_to_torch(contacts.force)[:, :3])
 
+    def write_contact_snapshots(self, slots, api):
+        """Fill RigidContactAPI's pending buffers without a host count read on full CUDA frames.
+
+        A rebuild can drain only part of a frame. Keep the torch path for those slots, CPU simulation,
+        and disabled graphs. The snapshot allocation follows the model generation. The step-count array
+        is replaced together with all view lookups and pending buffers in initialize_view().
+        """
+        snap = self._contact_snaps
+        if (
+            snap is None
+            or not snap["count"].is_cuda
+            or snap["shape0"].shape[1] == 0
+            or not gm.USE_NEWTON_STEP_GRAPH
+            or slots != list(range(snap["n_slots"]))
+            or snap.get("capture_failed")
+        ):
+            return False
+        import warp as wp
+
+        from omnigibson.physics_backends import newton_contact
+
+        if snap.get("views") is not api._N_STEPS_GPU:
+            for scene, view in api._RIGID_BODY_VIEW.items():
+                view._refresh_if_stale()
+                if (
+                    view.count != api._PENDING_TRANSFORMS_WP[scene].shape[1]
+                    or api._CONTACT_VIEW[scene]._row_lookup.numel() != self._model.body_count + 1
+                ):
+                    return False
+            device = self._model.device
+            try:
+                snap["backward"] = {i: wp.empty_like(a) for i, a in api._PENDING_IMPULSES_WP.items()}
+                wp.load_module(module=newton_contact, device=device, block_dim=32)
+                with wp.ScopedCapture(device=device) as capture:
+                    newton_contact.launch(snap, self._model.shape_body, api)
+            except Exception as e:
+                snap["capture_failed"] = True
+                log.warning(f"Newton contact snapshot graph capture failed ({e}); using torch.")
+                return False
+            snap["graph"] = capture.graph
+            snap["views"] = api._N_STEPS_GPU
+        wp.capture_launch(snap["graph"])
+        return True
+
     def read_snapshot_counts(self):
         """Fetches the snapshots' contact counts to the host (the one GPU sync of snapshot processing)."""
         snap = self._contact_snaps

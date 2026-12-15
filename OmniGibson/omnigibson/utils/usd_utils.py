@@ -1538,14 +1538,16 @@ class RigidContactAPIImpl:
         """
         Fills the pending buffers of the physics steps read as backend snapshots (see read_from_physx) with their
         contact force matrices, net contact forces and body transforms: the same values the per-step reads give, with
-        one GPU sync for all steps. Must run before the pending buffers are read (update()) and before the physics
-        backend's model changes.
+        no host count read on the CUDA graph path. Must run before update() reads the buffers and before the
+        physics backend's model changes.
         """
         slots = self._SNAPSHOT_STEPS
         if not slots:
             return
         self._SNAPSHOT_STEPS = []
         backend = og.sim.physics_backend
+        if hasattr(backend, "write_contact_snapshots") and backend.write_contact_snapshots(slots, self):
+            return
         backend.read_snapshot_counts()
         scene_ids = list(self._CONTACT_VIEW.keys())
         views = [self._CONTACT_VIEW[i] for i in scene_ids]
