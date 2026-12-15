@@ -4593,6 +4593,9 @@ class NewtonBackend(PhysicsBackend):
                 solver._populate_contact_observables(self._contact_report_contacts, self._contact_report_contacts.force)
             else:
                 solver.update_contacts(self._contact_report_contacts, self._state_0)
+        self._mark_contacts_fresh()
+
+    def _mark_contacts_fresh(self):
         self._contacts_dirty = False
         self._contact_data_cache = None
         # The views queried over the last step make the next step's batch
@@ -4739,7 +4742,6 @@ class NewtonBackend(PhysicsBackend):
 
     def snapshot_contacts(self, slot, n_slots):
         """Copies this physics step's contact report and body poses into snapshot slot @slot (of @n_slots)."""
-        self._ensure_contacts_fresh()
         body_q = _wp_to_torch(self._state_0.body_q)
         contacts = self._contact_report_contacts
         cap = contacts.rigid_contact_max if contacts is not None else 0
@@ -4761,7 +4763,13 @@ class NewtonBackend(PhysicsBackend):
                 "shape1": th.empty((n_slots, cap), dtype=th.int32, device=device),
                 "force": th.empty((n_slots, cap, 3), dtype=th.float32, device=device),
                 "counts_host": None,
+                "token": object(),
             }
+        if cap and self._contacts_dirty and self._step_graphs and gm.USE_NEWTON_STEP_GRAPH:
+            if self._capture_contact_slot(snap, contacts, slot):
+                self._mark_contacts_fresh()
+                return
+        self._ensure_contacts_fresh()
         snap["body_q"][slot].copy_(body_q)
         if contacts is None:
             snap["count"][slot] = 0
@@ -4770,6 +4778,29 @@ class NewtonBackend(PhysicsBackend):
         snap["shape0"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape0))
         snap["shape1"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape1))
         snap["force"][slot].copy_(_wp_to_torch(contacts.force)[:, :3])
+
+    def _capture_contact_slot(self, snap, contacts, slot):
+        """Replay contact export and snapshot writes together, with the same invalidation as the step graph."""
+        import warp as wp
+
+        from omnigibson.physics_backends import newton_contact
+
+        key = (snap["token"], slot, id(self._state_0))
+        if key not in self._step_graphs:
+            solver = self._get_mujoco_solver()
+            if not hasattr(solver, "_populate_contact_observables") or solver.use_mujoco_cpu:
+                return False
+            try:
+                graph = newton_contact.capture_slot(solver, contacts, self._state_0.body_q, snap, slot)
+            except Exception as e:
+                log.warning(f"Newton contact export capture failed ({e}). Using eager export.")
+                graph = None
+            self._step_graphs[key] = graph
+        graph = self._step_graphs[key]
+        if graph is None:
+            return False
+        wp.capture_launch(graph)
+        return True
 
     def write_contact_snapshots(self, slots, api):
         """Fill RigidContactAPI's pending buffers without a host count read on full CUDA frames.

@@ -110,3 +110,53 @@ def launch(snap, shape_body, api):
             block_dim=32,
             device=device,
         )
+
+
+@wp.kernel(enable_backward=False)
+def _snapshot(
+    count: wp.array[int],
+    src0: wp.array[int],
+    src1: wp.array[int],
+    forces: wp.array[wp.spatial_vector],
+    dst_count: wp.array[int],
+    dst0: wp.array[int],
+    dst1: wp.array[int],
+    dst_force: wp.array2d[float],
+):
+    i = wp.tid()
+    if i == 0:
+        dst_count[0] = count[0]
+    if i < count[0]:
+        dst0[i] = src0[i]
+        dst1[i] = src1[i]
+        f = forces[i]
+        for k in range(3):
+            dst_force[i, k] = f[k]
+
+
+def capture_slot(solver, contacts, body_q, snap, slot):
+    """Record one contact export and its active prefix. The body state alternates between two buffers."""
+    device = body_q.device
+    wp.load_module(module=_snapshot.module, device=device, block_dim=32)
+    with wp.ScopedCapture(device=device) as capture:
+        solver._populate_contact_observables(contacts, contacts.force)
+        wp.copy(wp.from_torch(snap["body_q"][slot], dtype=body_q.dtype), body_q)
+        wp.launch(
+            _snapshot,
+            dim=contacts.rigid_contact_max,
+            inputs=[
+                contacts.rigid_contact_count,
+                contacts.rigid_contact_shape0,
+                contacts.rigid_contact_shape1,
+                contacts.force,
+            ],
+            outputs=[
+                wp.from_torch(snap["count"][slot : slot + 1]),
+                wp.from_torch(snap["shape0"][slot]),
+                wp.from_torch(snap["shape1"][slot]),
+                wp.from_torch(snap["force"][slot]),
+            ],
+            device=device,
+            block_dim=32,
+        )
+    return capture.graph
