@@ -3,8 +3,10 @@ import logging
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
+import threading
 
 from omnigibson.controllers import REGISTERED_CONTROLLERS
 from omnigibson.envs import Environment
@@ -72,9 +74,32 @@ tempdir = tempfile.mkdtemp()
 
 
 def beep():
-    """Ring the terminal bell when standard error is attached to a terminal."""
-    if sys.stderr is not None and sys.stderr.isatty():
-        print("\a", end="", file=sys.stderr, flush=True)
+    """Play the ready chime on an interactive terminal, or ring its bell as a fallback."""
+    terminal = sys.stderr
+    if terminal is None or not terminal.isatty():
+        return
+
+    player = shutil.which("paplay") or shutil.which("pw-play") or shutil.which("aplay") or shutil.which("afplay")
+    if player is None:
+        print("\a", end="", file=terminal, flush=True)
+        return
+
+    def play():
+        try:
+            result = subprocess.run(
+                [player, os.path.join(root_path, "beep.wav")],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if result.returncode == 0:
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        print("\a", end="", file=terminal, flush=True)
+
+    threading.Thread(target=play, daemon=True).start()
 
 
 def clear(
