@@ -534,7 +534,10 @@ def mat2quat(rmat: torch.Tensor) -> torch.Tensor:
         torch.Tensor: (4,) or (..., 4) (x,y,z,w) float quaternion angles
     """
     _assert_rotation_matrix_unscaled(rmat)
+    return _mat2quat(rmat)
 
+
+def _mat2quat(rmat: torch.Tensor) -> torch.Tensor:
     # Check if input is a single matrix or a batch
     is_single = rmat.dim() == 2
     if is_single:
@@ -624,6 +627,12 @@ def decompose_mat(hmat):
         quat: (B, 4) quaternions
         translate: (B, 3) translations
     """
+    scale, shear, quat, translate, _ = _decompose_mat(hmat, False)
+    return scale, shear, quat, translate
+
+
+def _decompose_mat(hmat: torch.Tensor, defer_checks: bool):
+    """Return the validation result on the device when capturing a pose graph."""
     batch_size = hmat.shape[0]
     M = torch.as_tensor(hmat, dtype=torch.float32).transpose(-2, -1)  # (B, 4, 4) transposed
 
@@ -639,10 +648,15 @@ def decompose_mat(hmat):
     P[:, :, 3] = torch.tensor([0.0, 0.0, 0.0, 1.0], device=hmat.device, dtype=hmat.dtype).expand(batch_size, 4)
 
     det_P = det3x3(P[:, :3, :3])  # (B,) -- see det3x3()'s own docstring for why not torch.linalg.det
-    torch._assert(torch.all(torch.abs(det_P) >= 1e-6), "Some matrices are singular and cannot be decomposed")
-
-    if not torch.allclose(M[:, :3, 3], torch.tensor(0.0, device=hmat.device, dtype=hmat.dtype)):
-        raise ValueError("Some matrices have perspective components")
+    if defer_checks:
+        invertible = torch.all(torch.abs(det_P) >= 1e-6)
+        affine = torch.isclose(M[:, :3, 3], torch.tensor(0.0, device=hmat.device, dtype=hmat.dtype)).all()
+        valid = invertible & affine
+    else:
+        valid = None
+        torch._assert(torch.all(torch.abs(det_P) >= 1e-6), "Some matrices are singular and cannot be decomposed")
+        if not torch.allclose(M[:, :3, 3], torch.tensor(0.0, device=hmat.device, dtype=hmat.dtype)):
+            raise ValueError("Some matrices have perspective components")
 
     scale = torch.zeros((batch_size, 3), device=hmat.device, dtype=hmat.dtype)
     shear = torch.zeros((batch_size, 3), device=hmat.device, dtype=hmat.dtype)
@@ -682,9 +696,11 @@ def decompose_mat(hmat):
     row = torch.where(neg_mask.unsqueeze(-1).unsqueeze(-1), -row, row)  # (B, 3, 3)
 
     # Convert to quaternions - assuming mat2quat can handle batched input
-    quat = mat2quat(row.transpose(-2, -1))  # (B, 4)
-
-    return scale, shear, quat, translate
+    rmat = row.transpose(-2, -1)
+    if valid is not None:
+        unscaled = torch.isclose(det3x3(rmat), torch.tensor(1.0, device=rmat.device), atol=1e-3).all()
+        return scale, shear, _mat2quat(rmat), translate, valid & unscaled
+    return scale, shear, mat2quat(rmat), translate, None
 
 
 @torch_compile

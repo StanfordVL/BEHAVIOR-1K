@@ -1400,6 +1400,7 @@ class NewtonBackend(PhysicsBackend):
         self._mpm_in_place = False
         # Body index tensors of get_world_poses_batched(), by body indices and device
         self._pose_rows_cache = {}
+        self._proprio_graphs = {}
         # Fluid solver stepped after the cloth substeps when a scene has both
         self._fluid_solver = None
         # SolverCoupledProxy stepping it against the rigid bodies
@@ -4392,6 +4393,41 @@ class NewtonBackend(PhysicsBackend):
         handle = NewtonArticulationHandle(self, prim_path)
         self._articulation_handles[prim_path] = handle
         return handle
+
+    def relative_proprio_poses(self, poses):
+        """Retain per-arm rounding when replaying the two end-effector transforms."""
+        if poses[0].shape[0] != 2:
+            return None
+        device = poses[0].device
+        if device.type != "cuda" or any(
+            x.device != device or x.dtype != th.float32 or x.requires_grad or not x.is_contiguous() for x in poses
+        ):
+            return None
+        from omnigibson.physics_backends import newton_proprio
+
+        with th.cuda.device(device):
+            if th.cuda.is_current_stream_capturing():
+                return None
+            if not gm.USE_NEWTON_STEP_GRAPH or th.is_autocast_enabled("cuda"):
+                return newton_proprio.scalar(poses)
+            key = (
+                device,
+                th.cuda.current_stream().cuda_stream,
+                th.get_float32_matmul_precision(),
+                th.are_deterministic_algorithms_enabled(),
+                th.is_inference_mode_enabled(),
+            )
+            if key not in self._proprio_graphs:
+                if len(self._proprio_graphs) >= 4:
+                    return newton_proprio.scalar(poses)
+                try:
+                    graph = newton_proprio.PoseGraph(poses)
+                except RuntimeError as e:
+                    log.warning(f"Newton end effector capture failed ({e}). Using scalar transforms.")
+                    graph = None
+                self._proprio_graphs[key] = graph
+            graph = self._proprio_graphs[key]
+            return graph.replay(poses) if graph is not None else newton_proprio.scalar(poses)
 
     def get_world_poses_batched(self, prims):
         """Every prim's body pose from one gather of body_q (the values NewtonRigidBodyHandle.get_world_poses gives)."""

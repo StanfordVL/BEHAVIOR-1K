@@ -3213,7 +3213,13 @@ class Robot(USDObject, GymObservable):
                 th.stack([base[i][1] for i, _ in rows]),
             )
         device = poses[0].device
-        pos, quat = T.relative_pose_transform_batched(*(x.to(device) for x in poses))
+        inputs = tuple(x.to(device) for x in poses)
+        transform = getattr(og.sim.physics_backend, "relative_proprio_poses", None)
+        result = transform(inputs) if transform is not None else None
+        if transform is not None and result is None:
+            # Preserve the original per-arm calls when graph replay is unavailable.
+            return None
+        pos, quat = result if result is not None else T.relative_pose_transform_batched(*inputs)
         out = [None] * len(robots)
         for k, (i, arm) in enumerate(rows):
             if out[i] is None:
