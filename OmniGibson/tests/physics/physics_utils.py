@@ -194,7 +194,8 @@ def run_env(backend):
     datasets = OG_DIR.parent / "datasets"
     if not os.environ.get("OMNIGIBSON_DATA_PATH") and datasets.is_dir():
         env["OMNIGIBSON_DATA_PATH"] = str(datasets)
-    env["PYTHONPATH"] = f"{OG_DIR}{os.pathsep}{PHYSICS_DIR}"
+    # OmniGibson and the suite first (the checkout under test wins), then whatever the caller had
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(OG_DIR), str(PHYSICS_DIR), os.environ.get("PYTHONPATH")) if p)
     env.setdefault("OMP_NUM_THREADS", str(max(1, (os.cpu_count() or 1) * 9 // 10)))  # as physics_suite/run_suite.sh
     return env
 

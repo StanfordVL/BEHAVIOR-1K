@@ -1,5 +1,5 @@
 # Generated from physics_suite/framework/variants.py by tools/sync_to_repo.py; edit the source.
-# source sha256: 7d2b9b1a979ea79e
+# source sha256: 3e7d419d187c28af
 """Robustness variants (TEST_PLAN V-series) that must be applied before / at launch.
 
 A variant is a dict of keys from the run's params:
@@ -42,9 +42,20 @@ def apply_post_import(params, applied):
         if not hasattr(NewtonBackend, "_FLUID_VOXEL_SIZE"):
             applied["voxel"] = "ignored (NewtonBackend has no _FLUID_VOXEL_SIZE in this checkout)"
             return
-        applied["voxel_default"] = NewtonBackend._FLUID_VOXEL_SIZE
-        NewtonBackend._FLUID_VOXEL_SIZE = float(params["voxel"])
-        applied["voxel"] = float(params["voxel"])
+        default = float(NewtonBackend._FLUID_VOXEL_SIZE)
+        voxel = float(params["voxel"])
+        applied["voxel_default"] = default
+        NewtonBackend._FLUID_VOXEL_SIZE = voxel
+        applied["voxel"] = voxel
+        # NewtonBackend derives these from the voxel size when the class is defined: scale them with it (keeping
+        # whatever ratio this checkout uses), or they stay at the default voxel's values. _FLUID_PROJECTION_THRESHOLD
+        # is kept: scaled with a coarser voxel it exceeds _FLUID_COLLIDER_THICKNESS (12.5 mm > 11 mm at 5 cm) and
+        # particles get projected through thin container bases
+        for name in ("particle_contact_slack", "_FLUID_SURFACE_VOXEL_SIZE"):
+            if hasattr(NewtonBackend, name):
+                value = getattr(NewtonBackend, name) * voxel / default
+                setattr(NewtonBackend, name, value)
+                applied[name] = value
 
 
 def current_voxel():
