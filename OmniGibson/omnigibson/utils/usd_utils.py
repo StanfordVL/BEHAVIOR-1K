@@ -627,7 +627,7 @@ class RigidBodyViewAPI:
     # POSES (CPU pinned): where read_from_physx() copies PhysX output;
     # POSES_GPU: GPU mirror;
     # POSE_MATRICES: the derived (N,) wp.mat44 transform table.
-    # All three are populated inside the captured wp.graph each step via update().
+    # read_from_physx refreshes both pose buffers. The captured update() converts them to matrices.
     POSES = None  # wp.array, device="cpu", pinned=True, shape=(N_links_total, 7), float32
     POSES_GPU = None  # wp.array, device="cuda", shape=(N_links_total, 7), float32
     POSE_MATRICES = None  # wp.array, device="cuda", shape=(N_links_total,), wp.mat44
@@ -827,12 +827,8 @@ class RigidBodyViewAPI:
     @classmethod
     def read_from_physx(cls):
         """
-        Read the latest PhysX transforms into the pinned-CPU staging buffer (cls.POSES).
-        Stays on the host: PhysX returns a CPU torch tensor, and graph capture freezes the
-        call (see scripts/test_physx_in_warp_graph.py). The H2D copy + pose2mat kernel run
-        inside the captured wp.graph via update().
-
-        physx_untracked links are never touched here; they are updated only by invalidate_kinematic().
+        Stage transforms for update(). Return the torch device when the CUDA copies are asynchronous.
+        Untracked links are updated on the host by invalidate_kinematic().
         """
         if not cls._RIGID_BODY_VIEW:
             return
@@ -845,9 +841,19 @@ class RigidBodyViewAPI:
             )
             return
 
-        # Copy PhysX output into the fixed pinned wp.array via a torch view
-        N_physx_tracked = transforms.shape[0]
-        wp.to_torch(cls.POSES)[:N_physx_tracked] = transforms
+        tracked = transforms.shape[0]
+        host = wp.to_torch(cls.POSES)
+        if transforms.is_cuda and gm.PHYSICS_BACKEND == "newton" and gm.USE_NEWTON_STEP_GRAPH:
+            # Newton already returns device poses. Keep a pinned mirror for view rebuilds, but only
+            # copy the untracked tail back to the GPU. Both buffers live through the final state sync.
+            device = wp.to_torch(cls.POSES_GPU)
+            device[:tracked].copy_(transforms)
+            host[:tracked].copy_(transforms, non_blocking=True)
+            if tracked < host.shape[0]:
+                device[tracked:].copy_(host[tracked:], non_blocking=True)
+            return transforms.device
+
+        host[:tracked] = transforms
         wp.copy(cls.POSES_GPU, cls.POSES)
 
     @classmethod
@@ -1003,9 +1009,7 @@ class RigidBodyViewAPI:
     @classmethod
     def update(cls):
         """
-        Enqueue the per-step H2D + pose-to-mat work onto the current Warp stream. Called
-        inside wp.ScopedCapture so the captured graph replays the H2D + kernel together with
-        the tensorized-state global_updates each step.
+        Convert the staged device poses to matrices in the tensorized-state graph.
         """
         if cls.POSES is None or cls.POSES_GPU is None or cls.POSE_MATRICES is None:
             return
