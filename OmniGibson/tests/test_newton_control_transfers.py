@@ -115,3 +115,77 @@ def test_action_slices(monkeypatch):
     assert [i for i, _ in parts] == [0, 1, 2]
     assert [len(x) for _, x in parts] == [3, 2, 1]
     assert np.array_equal(np.concatenate([x for _, x in parts]), action.cpu().numpy())
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_control_upload_exact_changes_and_streams(monkeypatch, device):
+    """Replaying a packet must never restore stale values in untouched joints."""
+    from omnigibson.utils.usd_utils import _ControlUpload, _TargetWrites
+
+    if device == "cuda" and not th.cuda.is_available():
+        pytest.skip("requires CUDA")
+    transfer = _ControlUpload()
+    uploads = []
+    stream = [0]
+    if device == "cpu":
+        # Only substitute the transfer and stream identity. Use real tensor views and merge on both devices.
+        monkeypatch.setattr(th.cuda, "current_stream", lambda _: stream[0])
+        copy = lambda packet, _: th.from_numpy(packet.copy())
+    else:
+        copy = transfer._upload
+
+    def record(packet, target):
+        uploads.append(len(packet))
+        return copy(packet, target)
+
+    monkeypatch.setattr(transfer, "_upload", record)
+    saved = []
+
+    def flush(step, col, word, shape=(2, 3)):
+        start = th.arange(6, dtype=th.float32, device=device).reshape(shape) + step
+        expected = start.cpu().numpy().copy()
+        writes = _TargetWrites(start, transfer)
+        start.zero_()
+        value = np.asarray(word, dtype=np.uint32).view(np.float32)
+        writes[0, col] = expected[0, col] = value
+        tensor = writes.merged()
+        assert writes.merged() is tensor
+        saved.append((tensor, expected))
+
+    flush(1, 0, 0)
+    flush(2, 0, 0)
+    assert len(uploads) == 1
+    flush(3, 1, 0)
+    flush(4, 1, 0x80000000)
+    flush(5, 1, 0x7FC00001)
+    flush(6, 1, 0x7FC00001)
+    flush(7, 1, 0x7FC00002)
+    flush(8, 1, 0x7FC00002, (3, 2))
+    assert len(uploads) == 6
+    if device == "cpu":
+        stream[0] = 1
+        flush(9, 1, 0x7FC00002, (3, 2))
+    else:
+        side = th.cuda.Stream()
+        with th.cuda.stream(side):
+            flush(9, 1, 0x7FC00002, (3, 2))
+        side.synchronize()
+    assert uploads == [30] * 7
+    for data, ref in saved:
+        assert data.cpu().numpy().tobytes() == ref.tobytes()
+
+
+@pytest.mark.skipif(not th.cuda.is_available(), reason="requires CUDA")
+def test_control_upload_repeated_flush():
+    from omnigibson.utils.usd_utils import _ControlUpload, _TargetWrites
+
+    transfer = _ControlUpload()
+    writes = _TargetWrites(th.zeros((4, 5), device="cuda"), transfer)
+    ref = np.zeros((4, 5), dtype=np.float32)
+    saved = []
+    for i in range(64):
+        writes[i % 4, [0, 3]] = ref[i % 4, [0, 3]] = [i, -i]
+        writes[i % 4, 3] = ref[i % 4, 3] = i * 3
+        saved.append((writes.merged(), ref.copy()))
+    for tensor, expected in saved:
+        assert tensor.cpu().numpy().tobytes() == expected.tobytes()

@@ -2301,6 +2301,33 @@ def _defers_host_copies(tensor):
     return tensor.is_cuda and cb.arr_type is np.ndarray
 
 
+class _ControlUpload:
+    """One immutable device copy of the last float32 commands and mask on this view and channel."""
+
+    def __init__(self):
+        self._signature = None
+
+    @staticmethod
+    def _upload(packet, device):
+        # PyTorch's pinned allocator tracks the async transfer before recycling this storage.
+        pinned = th.empty(len(packet), dtype=th.uint8, pin_memory=True)
+        pinned.numpy()[:] = packet
+        return pinned.to(device, non_blocking=True)
+
+    def merge(self, packet, current):
+        # The CPU comparison includes every bit (including signed zero and NaN payloads).
+        # Restrict reuse to the same stream. No cross-stream wait or device read is needed.
+        signature = (current.shape, current.device, th.cuda.current_stream(current.device), packet.tobytes())
+        if signature != self._signature:
+            data = self._upload(packet, current.device)
+            size = current.numel() * current.element_size()
+            self._values = data[:size].view(th.float32).view(current.shape)
+            self._written = data[size:].view(th.bool).view(current.shape)
+            self._signature = signature
+        # Always use this substep's fresh snapshot for untouched joints.
+        return th.where(self._written, self._values, current)
+
+
 class _TargetWrites:
     """
     One step's writes into a control target array (e.g. dof_velocity_targets), kept apart from the array's current
@@ -2308,11 +2335,18 @@ class _TargetWrites:
     the current values on the GPU: the same array as writing into a host copy of the current values.
     """
 
-    def __init__(self, current):
+    def __init__(self, current, upload=None):
         self.current = current.clone()
         self.values = None
+        self._upload = upload if current.dtype == th.float32 and not current.requires_grad else None
 
     def _new_buffers(self):
+        if self._upload is not None:
+            n = self.current.numel()
+            self._packet = np.zeros(5 * n, dtype=np.uint8)
+            self.values = self._packet[: 4 * n].view(np.float32).reshape(self.current.shape)
+            self.written = self._packet[4 * n :].view(np.bool_).reshape(self.current.shape)
+            return
         # Allocate only on a new write. Most caches are cleared immediately after flush_control.
         # The pinned allocator waits for outstanding asynchronous transfers before reusing a buffer.
         self._values = th.zeros(self.current.shape, dtype=self.current.dtype, pin_memory=True)
@@ -2327,6 +2361,10 @@ class _TargetWrites:
 
     def merged(self):
         if self.values is None:
+            return self.current
+        if self._upload is not None:
+            self.current = self._upload.merge(self._packet, self.current)
+            self.values = self.written = self._packet = None
             return self.current
         device = self.current.device
         written = self._written.to(device, non_blocking=True)
@@ -2365,6 +2403,7 @@ class BatchControlViewAPIImpl:
         # Per written attribute: (sorted written rows, their compute-backend index array), reused while the rows stay the
         # same (see _written_rows)
         self._written_rows_cache = dict()
+        self._control_uploads = {}
         # Index arrays of written view rows, keyed by the rows (see _row_index)
         self._row_index_cache = dict()
 
@@ -2454,7 +2493,9 @@ class BatchControlViewAPIImpl:
             return
         tensor = getter()
         if _defers_host_copies(tensor) and og.sim.physics_backend.merges_control_targets_on_device:
-            self._read_cache[key] = _TargetWrites(tensor)
+            if key not in self._control_uploads:
+                self._control_uploads[key] = _ControlUpload()
+            self._read_cache[key] = _TargetWrites(tensor, self._control_uploads[key])
         else:
             self._read_cache[key] = cb.from_torch(tensor)
 
@@ -2500,6 +2541,7 @@ class BatchControlViewAPIImpl:
         # Create the actual articulation view. Note that even though we search for base_link here,
         # the returned things will not necessarily be the base_link prim paths, but the appropriate
         # articulation root path for every object (base_link for non-fixed, parent for fixed objects)
+        self._control_uploads.clear()
         self._view = og.sim.physics_backend.physics_sim_view.create_articulation_view(self._pattern)
         view_prim_paths = self._view.prim_paths
         assert set(view_prim_paths) == expected_prim_paths, (
