@@ -1176,10 +1176,6 @@ class RigidContactAPIImpl:
         self._CURRENT_CONTACT_MATRIX_GPU = dict()  # GPU primary — updated directly in update()
         self._CURRENT_CONTACT_MATRIX_GPU_WP = dict()
 
-        # A matrix of indices for the contact matrix. This can be indexed the same way as the contact matrix
-        # to obtain row and column indices to map back to prim paths. Shape: (R, C, 2)
-        self._INDEX_MATRIX = dict()
-
         # Cached body transforms used for change detection. Shape: (N, 7) [pos(3), quat(4)]
         self._BODY_TRANSFORMS = dict()
         # wp.array view over _BODY_TRANSFORMS for the contact-matrix and body-transform kernels.
@@ -1349,8 +1345,6 @@ class RigidContactAPIImpl:
                 self._CONTACT_MATRIX_COLS_HAS_RIGID_BODY[scene_idx] = (
                     self._CONTACT_MATRIX_COLS_TO_RIGID_BODY_ROWS[scene_idx] >= 0
                 )
-                ii, jj = th.meshgrid(th.arange(len(row_paths)), th.arange(len(col_paths)), indexing="ij")
-                self._INDEX_MATRIX[scene_idx] = th.stack([ii, jj], dim=-1)
                 self._BODY_TRANSFORMS[scene_idx] = self._RIGID_BODY_VIEW[scene_idx].get_transforms().cuda()
 
                 # int32 mirrors of the row/col→rigid-body maps for the warp kernels (wp.tid()
@@ -1719,25 +1713,19 @@ class RigidContactAPIImpl:
         contact_matrix = self._CURRENT_CONTACT_MATRIX[scene_idx] if current_only else self._CONTACT_MATRIX[scene_idx]
         assert contact_matrix.ndim == 2, f"Contact matrix should be 2D, found shape {contact_matrix.shape}"
 
-        # Get the row indices corresponding to the sensor prim paths
-        row_idxs = self.get_contact_row_indices(scene_idx, query_set)
-
-        # Slice the contact matrix and the index matrix with the same indexing so that
-        # nonzero positions in the submatrix can be mapped back to original row/col indices.
-        idx_matrix = self._INDEX_MATRIX[scene_idx]
-        if with_set is not None:
-            col_idxs = self.get_contact_col_indices(scene_idx, with_set)
-            in_contact = contact_matrix[row_idxs[:, None], col_idxs[None, :]]
-            idx_matrix = idx_matrix[row_idxs[:, None], col_idxs[None, :]]
+        # The masks are pinned CPU mirrors. Map just the nonzero pairs back to paths, without
+        # gathering an entire (rows, columns, 2) index grid through the torch worker pool.
+        matrix = contact_matrix.numpy()
+        rows = self.get_contact_row_indices(scene_idx, query_set).cpu().numpy()
+        rows = np.arange(matrix.shape[0])[rows].reshape(-1)
+        if with_set is None:
+            i, j = np.nonzero(matrix[rows])
+            original_indices = zip(rows[i], j)
         else:
-            in_contact = contact_matrix[row_idxs, :]
-            idx_matrix = idx_matrix[row_idxs, :]
-
-        # Early return if not in contact.
-        if not th.any(in_contact).item():
-            return set()
-
-        original_indices = idx_matrix[in_contact].cpu().tolist()
+            cols = self.get_contact_col_indices(scene_idx, with_set).cpu().numpy()
+            cols = np.arange(matrix.shape[1])[cols].reshape(-1)
+            i, j = np.nonzero(matrix[rows[:, None], cols[None, :]])
+            original_indices = zip(rows[i], cols[j])
 
         return {
             (self._ROW_IDX_TO_PATH[scene_idx][row], self._COL_IDX_TO_PATH[scene_idx][col])
@@ -1994,7 +1982,6 @@ class RigidContactAPIImpl:
         self._CURRENT_CONTACT_MATRIX_GPU = dict()
         self._CURRENT_CONTACT_MATRIX_GPU_WP = dict()
         self._CURRENT_CONTACT_MATRIX_HOST_WP = dict()
-        self._INDEX_MATRIX = dict()
         self._BODY_TRANSFORMS = dict()
         self._BODY_TRANSFORMS_WP = dict()
         self._PENDING_STEPS = 0
