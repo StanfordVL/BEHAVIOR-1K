@@ -204,6 +204,11 @@ class MultiFingerGripperController(GripperController):
         # Directly store command as the goal (compute-backend array)
         return dict(target=command)
 
+    @property
+    def control_depends_on_state(self):
+        # Velocity / effort controls are zeroed near the joint limits; position controls come from the goal alone
+        return self._motor_type != "position"
+
     def compute_control(self, goals):
         """
         Converts the (already preprocessed) batched goals into deployable (non-clipped!) gripper
@@ -219,7 +224,7 @@ class MultiFingerGripperController(GripperController):
         """
         target_batch = goals["target"]  # (N, command_dim)
 
-        rows = self.view_row_indices
+        rows = self._view_rows()
         all_joint_pos = ControllableObjectViewAPI.get_all_joint_positions(self.routing_path)[rows, :][
             :, self.dof_idx
         ]  # (N, ctrl_dim)
@@ -259,8 +264,9 @@ class MultiFingerGripperController(GripperController):
         # Update grasping state for all members
         self._update_grasping_state(all_joint_pos, u)
 
-        # Zero out unregistered members
-        u[unregistered_mask] = 0.0
+        # Zero out unregistered members (if there are any: the host copy of the flags says so without a device read)
+        if any(self._unregistered_host):
+            u[unregistered_mask] = 0.0
 
         return u  # array with shape (N, control_dim)
 
@@ -272,7 +278,7 @@ class MultiFingerGripperController(GripperController):
             joint_pos (Array): joint positions for this group's members' controlled DOFs, shape (N, ctrl_dim)
             control (Array): the control signal being applied, shape (N, ctrl_dim)
         """
-        rows = self.view_row_indices
+        rows = self._view_rows()
         all_joint_vel = ControllableObjectViewAPI.get_all_joint_velocities(self.routing_path, estimate=True)[rows, :][
             :, self.dof_idx
         ]  # (N, ctrl_dim)
@@ -323,16 +329,40 @@ class MultiFingerGripperController(GripperController):
                 # Then the gripper is grasping something, which stops the gripper from reaching its desired state
                 is_grasping_true = valid_grasp_pos & valid_grasp_vel  # (N,)
 
-                # Build per-member result: UNKNOWN overrides where non_uniform or no_move
-                is_grasping_result = [
-                    IsGraspingState.UNKNOWN
-                    if (non_uniform_mask[i] or no_move_mask[i])
-                    else (IsGraspingState.TRUE if is_grasping_true[i] else IsGraspingState.FALSE)
-                    for i in range(self.n_members)
-                ]
+                # The per-member result (UNKNOWN where non_uniform or no_move) is built from these masks when it is
+                # first read (see _is_grasping): building it here would read them back from the device every step
+                self._is_grasping_pending = (non_uniform_mask, no_move_mask, is_grasping_true, self.n_members)
+                return
 
         # Store calculated state
         self._is_grasping = is_grasping_result
+
+    @property
+    def _is_grasping(self):
+        """
+        Returns:
+            list of IsGraspingState: per-member grasping state, built from the last _update_grasping_state masks if
+                they have not been read yet
+        """
+        if self._is_grasping_pending is not None:
+            non_uniform_mask, no_move_mask, is_grasping_true, n_members = self._is_grasping_pending
+            self._is_grasping_pending = None
+            non_uniform_mask, no_move_mask, is_grasping_true = (
+                cb.to_torch(x).tolist() for x in (non_uniform_mask, no_move_mask, is_grasping_true)
+            )
+            # Build per-member result: UNKNOWN overrides where non_uniform or no_move
+            self._is_grasping_list = [
+                IsGraspingState.UNKNOWN
+                if (non_uniform_mask[i] or no_move_mask[i])
+                else (IsGraspingState.TRUE if is_grasping_true[i] else IsGraspingState.FALSE)
+                for i in range(n_members)
+            ]
+        return self._is_grasping_list
+
+    @_is_grasping.setter
+    def _is_grasping(self, value):
+        self._is_grasping_pending = None
+        self._is_grasping_list = value
 
     def compute_no_op_goal(self, controller_idx):
         """
