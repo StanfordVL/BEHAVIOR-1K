@@ -16,13 +16,13 @@ Usage (before the solver is created; OmniGibson does this when gm.NEWTON_DETERMI
     solver = SolverMuJoCo(model, ..., deterministic=wp.DeterministicMode.RUN_TO_RUN)
     pipe = CollisionPipeline(model, ..., deterministic=True)
 
-Pins: warp 1.20.0, newton 1.9.0rc1, mujoco_warp 4.1.0, and a sha256 of every upstream function replaced or relied on;
+Pins: warp 1.20.0, newton 1.9.0, mujoco_warp 4.1.0, and a sha256 of every upstream function replaced or relied on;
 any mismatch -> apply() raises and patches nothing.
 """
 
 from __future__ import annotations
 
-PINNED = {"warp": "1.20.0", "newton": "1.9.0rc1", "mujoco_warp": "4.1.0"}
+PINNED = {"warp": "1.20.0", "newton": "1.9.0", "mujoco_warp": "4.1.0"}
 
 # solver.<name>: functions replaced, or whose behavior a replacement mirrors / relies on
 _SHAS = {
@@ -62,9 +62,9 @@ _SHAS = {
     "sort._constraint_less": "4ee8a705cc20fff2aac1f7fad761135e80bd3e7993c8f28dc0c6f2f712c4f9a3",
     "sort._block_less": "3177c924cd44c65c5a3304a15693c3895c96df33925397fc6ea5e01d64b6cb43",
     "sort.contact_permutation": "e2717a1076d2b43e05651512148700f4773d0d916892000f7a4c540848855779",
-    "kernels.convert_newton_contacts_to_mjwarp_kernel": "3ed45bc51816cc84ef98261e2f022c313a242732829cda14ac1add00c763be9c",
+    "kernels.convert_newton_contacts_to_mjwarp_kernel": "0fe9730cff3388420e896bb327d0be33b859a2b3c7c218d79839b6e790af8995",
     "kernels._sync_nacon_count": "7345de941d62af4de451cb33e7d269ef074fd30ccfb3b7cccd7a46669ca92f0a",
-    "solver_mujoco.SolverMuJoCo._convert_contacts_to_mjwarp": "c0ffc2bddec62da133774381b027792190ec796640b2b3fe1184f08be10ef6c4",
+    "solver_mujoco.SolverMuJoCo._convert_contacts_to_mjwarp": "f6832f6571f55512d1e1f62d653ee12881b7c857c7c0554efec1f2d5da21d67e",
     "solver._update_gradient_incremental": "2be4bd868233fadec9132d159835bf262609c78dfb9f407097a48493249057be",
 }
 
