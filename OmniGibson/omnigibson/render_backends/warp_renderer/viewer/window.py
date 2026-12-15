@@ -67,6 +67,7 @@ class _WarpViewer:
         self._dock_fraction = 1 / 3
         self._feed_fraction = 0.5
         self._feed_scroll = 0
+        self._feed_scroll_remainder = 0.0
         self._sidebar_width = SIDEBAR_WIDTH
         self._stats_height = 0
         self._divider_drag = None
@@ -355,7 +356,13 @@ class _WarpViewer:
         dock, sidebar = self._panel_widths()
         if dock and self.ui_width - dock <= x < self.ui_width:
             limit = len(self.camera_names) - self._visible_feed_count()
-            self._feed_scroll = max(0, min(self._feed_scroll - int(scroll_y), limit))
+            delta = self._feed_scroll_remainder + scroll_y
+            rows = int(delta)
+            self._feed_scroll = max(0, min(self._feed_scroll - rows, limit))
+            self._feed_scroll_remainder = delta - rows
+            # Discard outward scroll at the ends so reversing direction responds immediately.
+            if (delta > 0 and self._feed_scroll == 0) or (delta < 0 and self._feed_scroll == limit):
+                self._feed_scroll_remainder = 0.0
             return
         if self.stage_browser is not None and 0 <= x < sidebar:
             self.stage_browser.scroll(y, scroll_y, sidebar, self.ui_height)
