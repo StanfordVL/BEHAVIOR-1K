@@ -87,7 +87,7 @@ def beep():
     def play():
         try:
             result = subprocess.run(
-                [player, os.path.join(root_path, "assets", "beep.wav")],
+                [player, os.path.join(root_path, "beep.wav")],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
