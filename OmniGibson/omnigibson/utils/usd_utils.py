@@ -2310,24 +2310,28 @@ class _TargetWrites:
 
     def __init__(self, current):
         self.current = current.clone()
-        self._new_buffers()
+        self.values = None
 
     def _new_buffers(self):
-        # Pinned, so that merged() copies them to the GPU without waiting for it; fresh ones after each merged(), as
-        # the copies may still be pending (the pinned memory allocator reuses a buffer only once its copies are done)
+        # Allocate only on a new write. Most caches are cleared immediately after flush_control.
+        # The pinned allocator waits for outstanding asynchronous transfers before reusing a buffer.
         self._values = th.zeros(self.current.shape, dtype=self.current.dtype, pin_memory=True)
         self._written = th.zeros(self.current.shape, dtype=th.bool, pin_memory=True)
         self.values, self.written = self._values.numpy(), self._written.numpy()
 
     def __setitem__(self, index, value):
+        if self.values is None:
+            self._new_buffers()
         self.values[index] = value
         self.written[index] = True
 
     def merged(self):
+        if self.values is None:
+            return self.current
         device = self.current.device
         written = self._written.to(device, non_blocking=True)
         self.current = th.where(written, self._values.to(device, non_blocking=True), self.current)
-        self._new_buffers()
+        self.values = self.written = self._values = self._written = None
         return self.current
 
 

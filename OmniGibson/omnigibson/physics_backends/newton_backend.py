@@ -917,6 +917,10 @@ class _NewtonBatchArticulationView:
             for row in rows:
                 target[getattr(self._handles[row], attr)] = data[row]
             return
+        if data.shape == mat.shape and rows == list(range(mat.shape[0])):
+            # All robots are driven, in view order. No row gathers needed for either indices or targets.
+            target[mat] = data
+            return
         target[mat[self._rows_tensor(rows, mat.device)]] = data[self._rows_tensor(rows, data.device)]
 
     def _rows_tensor(self, rows, device):

@@ -834,6 +834,11 @@ class Robot(USDObject, GymObservable):
             self.action_dim, len(action)
         )
 
+        # The numpy controllers would otherwise synchronize once per slice in ControllerView.update_goal.
+        # Keep _last_action on the original device. Only the private input to this loop moves to the host.
+        if gm.USE_NUMPY_CONTROLLER_BACKEND and isinstance(action, th.Tensor) and action.is_cuda:
+            action = action.cpu()
+
         # First, loop over all controllers, and update the desired command
         idx = 0
         for group_key, controller_idx in self._controllers.values():
