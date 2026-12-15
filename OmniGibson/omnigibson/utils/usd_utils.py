@@ -3162,6 +3162,22 @@ class ControllableObjectViewAPI:
         )
 
     @classmethod
+    def pending_joint_history(cls, prim_path):
+        """Private DOF snapshots for deferred velocity estimation, or None if an eager read is needed.
+
+        The numpy controller backend defers CUDA positions in private clones. A consumer can keep these
+        tensors even after the cache rolls over. Copy a previous host value if already materialized.
+        """
+        view = cls._VIEWS_BY_PATTERN[get_robot_kinematic_tree_pattern(prim_path)]
+        current = view._read_cache._pending.get("dof_positions")
+        if current is None or view._last_state is None or "dof_velocities_estimate" in view._read_cache:
+            return None
+        previous = view._last_state._pending.get("dof_positions")
+        if previous is None:
+            previous = view._last_state["dof_positions"].copy()
+        return current, previous, og.sim.get_physics_dt()
+
+    @classmethod
     def get_all_joint_positions(cls, prim_path):
         """Returns (N, n_dof) joint positions for all robots of the same type as @prim_path."""
         return cls._VIEWS_BY_PATTERN[get_robot_kinematic_tree_pattern(prim_path)].get_all_joint_positions()
