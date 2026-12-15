@@ -135,7 +135,6 @@ def main():
     if args.eval:
         ceiling = env.scene.object_registry("name", "ceilings")
         ceiling.visible = False
-        og.sim.enable_viewer_camera_teleoperation()
 
     # Set the set
     set_random_seed(seed)

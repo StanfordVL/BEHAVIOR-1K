@@ -4,13 +4,13 @@ import json
 import logging
 import os
 import torch as th
-from typing import Any
+from typing import Any, Callable
 
 import omnigibson as og
 from omnigibson.controllers import ControllerView, ControlType
 from omnigibson.envs.env_base import Environment
 from omnigibson.envs.env_wrapper import EnvironmentWrapper, create_wrapper
-from omnigibson.learning.utils.obs_utils import create_video_writer, write_video
+from omnigibson.eval.utils.obs_utils import create_video_writer, write_video
 from omnigibson.macros import gm, macros
 from omnigibson.systems.macro_particle_system import MacroPhysicalParticleSystem
 from omnigibson.utils.data_utils import merge_scene_files
@@ -20,6 +20,102 @@ from omnigibson.utils.ui_utils import create_module_logger
 # Create module logger
 log = create_module_logger(module_name=__name__)
 log.setLevel(logging.INFO)
+
+
+def _is_system_particle_template_info(obj_info: dict, system_names: set[str]) -> bool:
+    args = obj_info.get("args", {})
+    category = args.get("category")
+    return (
+        category in system_names
+        and args.get("name") == f"{category}_template"
+        and args.get("relative_prim_path") == f"/{category}/template"
+    )
+
+
+def _is_system_particle_template_name(obj_name: str, system_names: set[str]) -> bool:
+    return any(obj_name == f"{system_name}_template" for system_name in system_names)
+
+
+def _align_scene_object_states_with_recorded_schema(scene, recorded_scene_file: dict) -> None:
+    """Tells each object which non-kinematic states the demo saved for it, and in what order.
+
+    Reading a frame back walks the saved numbers in that order, so it has to follow the recording
+    rather than whatever states the current code gives the object.
+    """
+    state = recorded_scene_file.get("state", {})
+    object_registry_state = (
+        state.get("registry", {}).get("object_registry", {})
+        if "registry" in state
+        else state.get("object_registry", {})
+    )
+
+    for obj_name, recorded_obj_state in object_registry_state.items():
+        obj = scene.object_registry("name", obj_name, None)
+        if obj is None or obj.states is None:
+            continue
+
+        recorded_names = tuple(recorded_obj_state.get("non_kin", {}))
+        obj._recorded_non_kin_state_names = set(recorded_names)
+        obj._recorded_non_kin_state_order = recorded_names
+
+
+def _add_recorded_non_kin_states_to_scene_file(scene_file: dict, recorded_scene_files: list[dict]) -> None:
+    """Passes each object the list of non-kinematic states the recording saved for it, as a
+    constructor arg.
+
+    Which states an object gets is decided by its synset abilities, which may have changed since the
+    demo was recorded; without this list an object can be built without a state that every saved
+    frame still contains.  Edits @scene_file in place.  If several demos share one environment, each
+    object gets the combined list from all of them, ordered by where each name first appears.
+    """
+    init_info = scene_file["objects_info"]["init_info"]
+    names_by_object = {}
+    for recorded_scene_file in recorded_scene_files:
+        state = recorded_scene_file.get("state", {})
+        object_registry_state = (
+            state.get("registry", {}).get("object_registry", {})
+            if "registry" in state
+            else state.get("object_registry", {})
+        )
+        for obj_name, recorded_obj_state in object_registry_state.items():
+            ordered_names = names_by_object.setdefault(obj_name, [])
+            for state_name in recorded_obj_state.get("non_kin", {}):
+                if state_name not in ordered_names:
+                    ordered_names.append(state_name)
+
+    for obj_name, state_names in names_by_object.items():
+        if obj_name not in init_info:
+            raise ValueError(
+                f"Recorded state schema names object {obj_name!r}, but that object has no init_info "
+                "in the replay scene file."
+            )
+        init_info[obj_name].setdefault("args", {})["recorded_non_kin_state_names"] = state_names
+
+
+def _recorded_non_kin_state_name_union(recorded_scene_file: dict) -> set[str] | None:
+    """Returns every non-kinematic state name that appears anywhere in one demo, pooled across all
+    its objects.
+
+    Each frame is one flat array of numbers, read back one object and one state at a time, so an
+    object that expects a state the recording never saved eats the numbers meant for whatever comes
+    next, and everything after it is off by that much.  Objects created mid-episode (e.g. the halves
+    left by slicing) are not in the recorded scene file, so their own list is unknown; this pooled
+    list is the safe stand-in, because a name missing from it was never saved for anything.
+    Returns None if the recording has no per-object state at all.
+    """
+    state = recorded_scene_file.get("state", {})
+    object_registry_state = (
+        state.get("registry", {}).get("object_registry", {})
+        if "registry" in state
+        else state.get("object_registry", {})
+    )
+    if not object_registry_state:
+        return None
+
+    names: set[str] = set()
+    for recorded_obj_state in object_registry_state.values():
+        names.update(recorded_obj_state.get("non_kin", {}))
+    return names
 
 
 class DataWrapper(EnvironmentWrapper):
@@ -50,12 +146,13 @@ class DataWrapper(EnvironmentWrapper):
             dataset metadata before calling ``super().__init__``.
         """
         # Make sure the wrapped environment inherits correct omnigibson format
-        assert isinstance(
-            env, (Environment, EnvironmentWrapper)
-        ), "Expected wrapped @env to be a subclass of OmniGibson's Environment class or EnvironmentWrapper!"
+        assert isinstance(env, (Environment, EnvironmentWrapper)), (
+            "Expected wrapped @env to be a subclass of OmniGibson's Environment class or EnvironmentWrapper!"
+        )
 
-        # Only one scene is supported for now
-        assert len(og.sim.scenes) == 1, "Only one scene is currently supported for DataWrapper env!"
+        # DataWrapper is single-env only: create_dataset, step, and trajectory-processing
+        # all assume one env's worth of state/obs/rewards at a time.
+        assert env.num_envs == 1, f"DataWrapper is single-env only; got num_envs={env.num_envs}."
 
         self.traj_count = 0
         self.step_count = 0
@@ -113,8 +210,16 @@ class DataWrapper(EnvironmentWrapper):
         if isinstance(action, dict):
             action = th.cat([act for act in action.values()])
 
-        next_obs, reward, terminated, truncated, info = self.env.step(action, n_render_iterations=n_render_iterations)
+        obs_list, rewards, terminateds, truncateds, infos = self.env.step(
+            action, n_render_iterations=n_render_iterations
+        )
         self.step_count += 1
+
+        next_obs = obs_list[0]
+        reward = rewards[0].item()
+        terminated = terminateds[0].item()
+        truncated = truncateds[0].item()
+        info = infos[0]
 
         self._record_step_trajectory(action, next_obs, reward, terminated, truncated, info)
 
@@ -179,7 +284,8 @@ class DataWrapper(EnvironmentWrapper):
         if len(self.current_traj_history) > 0:
             self.flush_current_traj()
 
-        self.current_obs, info = self.env.reset()
+        obs_list, info = self.env.reset()
+        self.current_obs = obs_list[0]
         # Store initial obs as the first entry in the trajectory
         self.current_traj_history.append({"obs": self._process_obs(self.current_obs, info)})
 
@@ -204,8 +310,9 @@ class DataWrapper(EnvironmentWrapper):
             bool: Whether the current episode should be saved or discarded
         """
         # Only save successful demos and if actually recording,
-        # or there's only one observation in the trajectory (i.e. the initial obs after reset)
-        return (self.env.task.success or not self.only_successes) and not (
+        # or there's only one observation in the trajectory (i.e. the initial obs after reset).
+        # Single-env data wrapper: index task.success (now a (num_envs,) bool tensor) at scene 0.
+        return (bool(self.env.task.success[0]) or not self.only_successes) and not (
             len(self.current_traj_history) == 1 and set(self.current_traj_history[0].keys()) == {"obs"}
         )
 
@@ -358,7 +465,8 @@ class DataPlaybackWrapper(DataWrapper):
         config["env"]["flatten_obs_space"] = True
 
         # Set the scene file either to the one stored in the hdf5 or the hot swap scene file
-        config["scene"]["scene_file"] = json.loads(f["data"].attrs["scene_file"])
+        recorded_scene_file = json.loads(f["data"].attrs["scene_file"])
+        config["scene"]["scene_file"] = recorded_scene_file
         if full_scene_file:
             with open(full_scene_file, "r") as json_file:
                 full_scene_json = json.load(json_file)
@@ -369,7 +477,12 @@ class DataPlaybackWrapper(DataWrapper):
             config["scene"]["load_room_types"] = None
             config["scene"]["load_room_instances"] = load_room_instances
         else:
-            config["scene"]["scene_file"] = json.loads(f["data"].attrs["scene_file"])
+            config["scene"]["scene_file"] = recorded_scene_file
+
+        _add_recorded_non_kin_states_to_scene_file(
+            scene_file=config["scene"]["scene_file"],
+            recorded_scene_files=[recorded_scene_file],
+        )
 
         # Use dummy task if not loading task
         if not include_task:
@@ -474,6 +587,10 @@ class DataPlaybackWrapper(DataWrapper):
             include_contacts (bool): Whether or not to include (enable) contacts in the sim. If False, will set all objects to be visual_only
             kwargs (dict): Arguments to pass to super class
         """
+        # Playback is single-env only: env.scene reads and indexing on obs_list[0] / infos[0]
+        # later assume one env. Fail fast before env.scene.save() (below) runs in multi-env.
+        assert env.num_envs == 1, f"DataPlaybackWrapper is single-env only; got num_envs={env.num_envs}."
+
         # Make sure transition rules are DISABLED for playback since we manually propagate transitions
         assert not gm.ENABLE_TRANSITION_RULES, "Transition rules must be disabled for DataPlaybackWrapper env!"
 
@@ -489,10 +606,11 @@ class DataPlaybackWrapper(DataWrapper):
         self._fps = int(
             input_config.get("env", dict()).get("rendering_frequency", env.env_config["rendering_frequency"])
         )
-        self.scene_file = json.loads(self.input_hdf5["data"].attrs["scene_file"])
-        assert not (
-            load_room_instances and not full_scene_file
-        ), "Full scene file must be specified in order to load room instances"
+        self.recorded_scene_file = json.loads(self.input_hdf5["data"].attrs["scene_file"])
+        self.scene_file = self.recorded_scene_file
+        assert not (load_room_instances and not full_scene_file), (
+            "Full scene file must be specified in order to load room instances"
+        )
         if full_scene_file:
             with open(full_scene_file, "r") as json_file:
                 full_scene_json = json.load(json_file)
@@ -501,11 +619,14 @@ class DataPlaybackWrapper(DataWrapper):
                 # we loaded more room than the stored scene file, but still not the full scene
                 # we need to save the current scene file here to avoid errors
                 self.scene_file = env.scene.save(as_dict=True)
+        _align_scene_object_states_with_recorded_schema(scene=env.scene, recorded_scene_file=self.recorded_scene_file)
 
         # check flush parameters
         if flush_every_n_steps > 0:
             assert flush_every_n_traj == 1, "flush_every_n_traj must be 1 if flush_every_n_steps is set"
-            assert not only_successes, "only_successes must be False if flush_every_n_steps is set, since we need to store partial trajectories regardless of success"
+            assert not only_successes, (
+                "only_successes must be False if flush_every_n_steps is set, since we need to store partial trajectories regardless of success"
+            )
         self.flush_every_n_steps = flush_every_n_steps
 
         # Store additional variables
@@ -589,6 +710,7 @@ class DataPlaybackWrapper(DataWrapper):
         episode_id: int,
         record_data: bool = True,
         video_keys: dict = None,
+        post_state_update_callback: Callable[[], None] | None = None,
     ) -> None:
         """
         Playback episode @episode_id, and optionally record observation data if @record is True
@@ -600,6 +722,9 @@ class DataPlaybackWrapper(DataWrapper):
             video_keys (dict): Optional dictionary of video keys to record during playback. If provided, will recreate
                 video writers at the start of playback (useful if they were flushed after a previous episode)
                 It should be a dict mapping from obs keys to the desired output video file name.
+            post_state_update_callback (None or Callable): Optional callback called after playback restores recorded
+                state, and after each playback step updates simulator state. This can be used to resync visual state
+                that is derived from recorded object state but is not directly serialized.
         """
 
         # Recreate video writers if video_keys are provided
@@ -633,18 +758,23 @@ class DataPlaybackWrapper(DataWrapper):
         self.scene.restore(self.scene_file, update_initial_file=True)
 
         # Reset object attributes from the stored metadata
-        with og.sim.stopped():
+        og.sim.stop()
+        for attr, vals in init_metadata.items():
+            assert len(vals) == self.scene.n_objects
+        for i, obj in enumerate(self.scene.objects):
             for attr, vals in init_metadata.items():
-                assert len(vals) == self.scene.n_objects
-            for i, obj in enumerate(self.scene.objects):
-                for attr, vals in init_metadata.items():
-                    val = vals[i]
-                    setattr(obj, attr, val.item() if val.ndim == 0 else val)
+                val = vals[i]
+                setattr(obj, attr, val.item() if val.ndim == 0 else val)
+        og.sim.play()
         self.reset()
+        _align_scene_object_states_with_recorded_schema(
+            scene=self.scene,
+            recorded_scene_file=self.recorded_scene_file,
+        )
 
         # If not controlling robots, disable for all robots
         if not self.include_robot_control:
-            for robot in self.robots:
+            for robot in self.scene.robots:
                 robot.control_enabled = False
                 # Set all controllers to effort mode with zero gain, this keeps the robot still
                 for controller in robot.controllers.values():
@@ -658,8 +788,12 @@ class DataPlaybackWrapper(DataWrapper):
 
         # Restore to initial state
         og.sim.load_state(state[0, : int(state_size[0])], serialized=True)
+        if post_state_update_callback is not None:
+            post_state_update_callback()
         # take one sim step to propagate
         og.sim.step()
+        if post_state_update_callback is not None:
+            post_state_update_callback()
 
         # If record, record initial observations
         if record_data or self.video_writers:
@@ -667,10 +801,11 @@ class DataPlaybackWrapper(DataWrapper):
             first_time_load_n_iteration = 10
             for _ in range(first_time_load_n_iteration):
                 og.sim.render()
-            self.current_obs, init_info = self.env.get_obs()
-            assert len(self.current_traj_history) == 1 and set(self.current_traj_history[-1].keys()) == {
-                "obs"
-            }, "Expected reset() to have inserted an initial obs-only entry into the trajectory history!"
+            obs_list, init_info = self.env.get_obs()
+            self.current_obs = obs_list[0]
+            assert len(self.current_traj_history) == 1 and set(self.current_traj_history[-1].keys()) == {"obs"}, (
+                "Expected reset() to have inserted an initial obs-only entry into the trajectory history!"
+            )
             self.current_traj_history[-1]["obs"] = self._process_obs(self.current_obs, init_info)
             # Write the initial frame if video_writers are configured
             if self.video_writers:
@@ -682,6 +817,8 @@ class DataPlaybackWrapper(DataWrapper):
             # Restore the sim state, and take a very small step with the action to make sure physics are
             # properly propagated after the sim state update
             og.sim.load_state(s[: int(ss)], serialized=True)
+            if post_state_update_callback is not None:
+                post_state_update_callback()
             if not self.include_contacts:
                 # When all objects/systems are visual-only, keep them still on every step
                 for obj in self.scene.objects:
@@ -690,25 +827,44 @@ class DataPlaybackWrapper(DataWrapper):
                     # TODO: Implement keep_still for other systems
                     if isinstance(system, MacroPhysicalParticleSystem):
                         system.set_particles_velocities(
-                            lin_vels=th.zeros((system.n_particles, 3)), ang_vels=th.zeros((system.n_particles, 3))
+                            lin_vels=th.zeros((system.n_particles, 3), device=og.sim.device),
+                            ang_vels=th.zeros((system.n_particles, 3), device=og.sim.device),
                         )
-
             # Take a small step with the action to propagate physics after loading the state
-            self.current_obs, _, _, _, info = self.env.step(action=a, n_render_iterations=self.n_render_iterations)
+            obs_list, _, _, _, infos = self.env.step(action=a, n_render_iterations=self.n_render_iterations)
+            self.current_obs = obs_list[0]
+            info = infos[0]
+            if post_state_update_callback is not None:
+                post_state_update_callback()
+                og.sim.render()
+                obs_list, _ = self.env.get_obs()
+                self.current_obs = obs_list[0]
 
             # Execute any transitions that should occur at this current step
             if str(i) in transitions:
                 cur_transitions = transitions[str(i)]
                 scene = og.sim.scenes[0]
+                added_systems = set(cur_transitions["systems"]["add"])
+                removed_systems = set(cur_transitions["systems"]["remove"])
                 for add_sys_name in cur_transitions["systems"]["add"]:
                     scene.get_system(add_sys_name, force_init=True)
                 for remove_sys_name in cur_transitions["systems"]["remove"]:
                     scene.clear_system(remove_sys_name)
                 for remove_obj_name in cur_transitions["objects"]["remove"]:
+                    if _is_system_particle_template_name(remove_obj_name, removed_systems):
+                        continue
                     obj = scene.object_registry("name", remove_obj_name)
                     scene.remove_object(obj)
+                recorded_non_kin_names = _recorded_non_kin_state_name_union(self.recorded_scene_file)
                 for j, add_obj_info in enumerate(cur_transitions["objects"]["add"]):
+                    if _is_system_particle_template_info(add_obj_info, added_systems):
+                        continue
                     obj = create_object_from_init_info(add_obj_info)
+                    # Objects created by a transition are not in the recorded scene file, so they
+                    # have no saved state list of their own. Give them the pooled list instead, so
+                    # reading back later frames stays on the right numbers.
+                    if recorded_non_kin_names is not None:
+                        obj._recorded_non_kin_state_names = set(recorded_non_kin_names)
                     scene.add_object(obj)
                     obj.set_position(th.ones(3) * 100.0 + th.ones(3) * 5 * j)
                 # Step physics to initialize any new objects

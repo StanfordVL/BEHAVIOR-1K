@@ -6,7 +6,6 @@ import torch as th
 import omnigibson as og
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import Dict, create_module_macros, macros
-from omnigibson.object_states.aabb import AABB
 from omnigibson.utils import sampling_utils
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
 from omnigibson.utils.ui_utils import debug_breakpoint, create_module_logger
@@ -123,15 +122,22 @@ def get_reachability_sampling_context(objB, predicate, use_trav_map=True, warn_o
     trav_map = objB.scene.trav_map
     trav_map_floor_map = trav_map.floor_map[0]
     arm_length_pixel = int(math.ceil(m.ARM_LENGTH_XY / trav_map.map_resolution))
-    reachability_map = th.tensor(
-        cv2.dilate(trav_map_floor_map.cpu().numpy(), np.ones((arm_length_pixel, arm_length_pixel)))
-    )
-    has_prismatic_joint = any(j.joint_type == JointType.JOINT_PRISMATIC for j in objB.joints.values())
 
-    eroded_trav_map = None
-    if predicate == "onTop" and objB.category in GROUND_CATEGORIES:
-        robot = objB.scene.robots[0] if len(objB.scene.robots) > 0 else None
-        eroded_trav_map = trav_map._erode_trav_map(trav_map_floor_map, robot=robot)
+    robot = objB.scene.robots[0] if len(objB.scene.robots) > 0 else None
+    eroded_trav_map = trav_map._erode_trav_map(trav_map_floor_map, robot=robot)
+
+    # The eroded map pulls robot standing positions back by erosion_radius from obstacles.
+    # Dilating by arm_length alone would give net reach of (arm_length - erosion_radius) from
+    # obstacles, which is too small. Adding erosion_radius back restores the correct effective reach.
+    if robot is not None:
+        erosion_radius = th.norm(robot.reset_joint_pos_aabb_extent[:2]).item() / 2.0 + 0.2
+    else:
+        erosion_radius = trav_map.default_erosion_radius
+    erosion_radius_pixel = int(math.ceil(erosion_radius / trav_map.map_resolution))
+    reach_pixel = arm_length_pixel + erosion_radius_pixel
+
+    reachability_map = th.tensor(cv2.dilate(eroded_trav_map.cpu().numpy(), np.ones((reach_pixel, reach_pixel))))
+    has_prismatic_joint = any(j.joint_type == JointType.JOINT_PRISMATIC for j in objB.joints.values())
 
     return {
         "trav_map": trav_map,
@@ -195,6 +201,7 @@ def sample_kinematics(
     skip_falling=False,
     use_last_ditch_effort=False,
     use_trav_map=True,
+    reachability_context=None,
 ):
     """
     Samples the given @predicate kinematic state for @objA with respect to @objB
@@ -211,22 +218,25 @@ def sample_kinematics(
         use_last_ditch_effort (bool): Whether to use last-ditch effort to sample the kinematics if the first
             sampling attempt fails. This will place @objA at the center of @objB's AABB, offset in z direction such
         use_trav_map (bool): Whether to use the traversability map of the scene to check if the sampled position is traversable.
+        reachability_context (dict or None): Pre-computed context from get_reachability_sampling_context. If provided,
+            skips recomputing it (avoids repeated cv2.erode calls when sample_kinematics is called in a loop).
 
     Returns:
         bool: True if successfully sampled, else False
     """
-    reachability_context = get_reachability_sampling_context(
-        objB=objB,
-        predicate=predicate,
-        use_trav_map=use_trav_map,
-        warn_on_scene_mismatch=True,
-    )
+    if reachability_context is None:
+        reachability_context = get_reachability_sampling_context(
+            objB=objB,
+            predicate=predicate,
+            use_trav_map=use_trav_map,
+            warn_on_scene_mismatch=True,
+        )
     use_trav_map = reachability_context is not None
     if max_trials is None:
         max_trials = m.DEFAULT_LOW_LEVEL_SAMPLING_ATTEMPTS
-    assert (
-        z_offset > 0.5 * 9.81 * (og.sim.get_physics_dt() ** 2) + 0.02
-    ), f"z_offset {z_offset} is too small for the current physics_dt {og.sim.get_physics_dt()}"
+    assert z_offset > 0.5 * 9.81 * (og.sim.get_physics_dt() ** 2) + 0.02, (
+        f"z_offset {z_offset} is too small for the current physics_dt {og.sim.get_physics_dt()}"
+    )
 
     # Wake objects accordingly and make sure both are kept still
     objA.wake()
@@ -275,9 +285,9 @@ def sample_kinematics(
                 xy_aligned=True
             )
         else:
-            aabb_lower, aabb_upper = objA.states[AABB].get_value()
+            aabb_lower, aabb_upper = objA.aabb
             parallel_bbox_center = (aabb_lower + aabb_upper) / 2.0
-            parallel_bbox_orn = th.tensor([0.0, 0.0, 0.0, 1.0])
+            parallel_bbox_orn = th.tensor([0.0, 0.0, 0.0, 1.0], device=parallel_bbox_center.device)
             parallel_bbox_extents = aabb_upper - aabb_lower
 
         sampling_results = sample_cuboid_for_predicate(predicate, objB, parallel_bbox_extents)
@@ -340,8 +350,8 @@ def sample_kinematics(
             og.sim.step_physics()
             # Place objA at center of objB's AABB, offset in z direction such that their AABBs are "stacked", and let fall
             # until it settles
-            aabb_lower_a, aabb_upper_a = objA.states[AABB].get_value()
-            aabb_lower_b, aabb_upper_b = objB.states[AABB].get_value()
+            aabb_lower_a, aabb_upper_a = objA.aabb
+            aabb_lower_b, aabb_upper_b = objB.aabb
             bbox_to_obj = objA.get_position_orientation()[0] - (aabb_lower_a + aabb_upper_a) / 2.0
             desired_bbox_pos = (aabb_lower_b + aabb_upper_b) / 2.0
             desired_bbox_pos[2] = aabb_upper_b[2] + (aabb_upper_a[2] - aabb_lower_a[2]) / 2.0
@@ -390,9 +400,9 @@ def sample_cloth_on_rigid(obj, other, max_trials=40, z_offset=0.05, randomize_xy
     Returns:
         bool: True if successfully sampled, else False
     """
-    assert (
-        z_offset > 0.5 * 9.81 * (og.sim.get_physics_dt() ** 2) + 0.02
-    ), f"z_offset {z_offset} is too small for the current physics_dt {og.sim.get_physics_dt()}"
+    assert z_offset > 0.5 * 9.81 * (og.sim.get_physics_dt() ** 2) + 0.02, (
+        f"z_offset {z_offset} is too small for the current physics_dt {og.sim.get_physics_dt()}"
+    )
 
     if not (obj.prim_type == PrimType.CLOTH and other.prim_type == PrimType.RIGID):
         raise ValueError("sample_cloth_on_rigid requires obj1 is cloth and obj2 is rigid.")
@@ -405,8 +415,8 @@ def sample_cloth_on_rigid(obj, other, max_trials=40, z_offset=0.05, randomize_xy
     else:
         obj.root_link.reset()
 
-    obj_aabb_low, obj_aabb_high = obj.states[AABB].get_value()
-    other_aabb_low, other_aabb_high = other.states[AABB].get_value()
+    obj_aabb_low, obj_aabb_high = obj.aabb
+    other_aabb_low, other_aabb_high = other.aabb
 
     # z value is always the same: the top-z of the other object + half the height of the object to be placed + offset
     z_value = other_aabb_high[2] + (obj_aabb_high[2] - obj_aabb_low[2]) / 2.0 + z_offset

@@ -3,10 +3,11 @@ import logging
 import os
 import shutil
 import signal
+import sys
 import tempfile
 
 from omnigibson.controllers import REGISTERED_CONTROLLERS
-from omnigibson.envs import Environment, VectorEnvironment
+from omnigibson.envs import Environment
 from omnigibson.macros import gm
 from omnigibson.objects import REGISTERED_OBJECTS
 from omnigibson.robots import REGISTERED_ROBOTS
@@ -41,15 +42,18 @@ class LogFormatter(logging.Formatter):
 
 
 formatter = LogFormatter("[%(relativeCreated_hms)s] [%(levelname)s] [%(name)s] %(message)s")
-logging.basicConfig()
-logging.root.handlers[0].setFormatter(formatter)
+_og_handler = logging.StreamHandler()
+_og_handler.setFormatter(formatter)
+_og_logger = logging.getLogger("omnigibson")
+_og_logger.addHandler(_og_handler)
+_og_logger.propagate = False  # prevent Isaac Sim's Carbonite handler from double-printing
 log = logging.getLogger(__name__)
 
 builtins.ISAAC_LAUNCHED_FROM_JUPYTER = (
     os.getenv("ISAAC_JUPYTER_KERNEL") is not None
 )  # We set this in the kernel.json file
 
-__version__ = "3.8.0"
+__version__ = "3.9.3"
 
 root_path = os.path.dirname(os.path.realpath(__file__))
 
@@ -65,6 +69,12 @@ sim = None  # (this is a singleton so it's okay that it's global)
 # Create and expose a temporary directory for any use cases. It will get destroyed upon omni
 # shutdown by the shutdown function.
 tempdir = tempfile.mkdtemp()
+
+
+def beep():
+    """Ring the terminal bell when standard error is attached to a terminal."""
+    if sys.stderr is not None and sys.stderr.isatty():
+        print("\a", end="", file=sys.stderr, flush=True)
 
 
 def clear(
@@ -100,8 +110,6 @@ def clear(
     """
     global sim
 
-    import omnigibson.lazy as lazy
-
     # First save important simulator settings
     init_kwargs = dict(
         gravity=sim.gravity if gravity is None else gravity,
@@ -113,32 +121,32 @@ def clear(
         device=sim.device if device is None else device,
     )
 
-    # Stop the viewport menubar USD watcher before teardown. This revokes the TfNotice
-    # listener so that prim deletions during _partial_clear() don't queue deferred
-    # callbacks that later fire on an invalid stage and corrupt CUDA/PhysX state.
-    usd_watcher = lazy.omni.kit.viewport.menubar.core.utils.usd_watch
-    usd_watcher.stop()
+    # Held across the teardown below, since it outlives the Simulator here
+    physics_backend = sim.physics_backend
+
+    physics_backend.before_clear()
 
     # First let the simulator clear everything it owns.
     sim._partial_clear()
 
-    usd_watcher.start()
-
-    # Then close the stage and remove pointers to the simulator object.
-    assert lazy.isaacsim.core.utils.stage.close_stage()
+    physics_backend.after_clear()
     sim = None
-    lazy.isaacsim.core.api.SimulationContext.clear_instance()
+
+    # Must come after og.sim is dropped -- this tears down engine-global state
+    physics_backend.finalize()
 
     # Then relaunch the simulator.
     launch(**init_kwargs)
 
     # Check that the device remains the same
-    assert (
-        sim.device == init_kwargs["device"]
-    ), f"Device changed from {init_kwargs['device']} to {sim.device} after clear."
+    assert sim.device == init_kwargs["device"], (
+        f"Device changed from {init_kwargs['device']} to {sim.device} after clear."
+    )
 
 
 def cleanup(*args, **kwargs):
+    if sim is not None:
+        sim.render_backend.close()
     # TODO: Currently tempfile removal will fail due to CopyPrim command (for example, GranularSystem in dicing_apple example.)
     try:
         shutil.rmtree(tempdir)
@@ -178,6 +186,7 @@ signal.signal(signal.SIGINT, shutdown_handler)
 __all__ = [
     "ALL_SENSOR_MODALITIES",
     "app",
+    "beep",
     "cleanup",
     "clear",
     "Environment",
@@ -193,5 +202,4 @@ __all__ = [
     "shutdown",
     "sim",
     "tempdir",
-    "VectorEnvironment",
 ]

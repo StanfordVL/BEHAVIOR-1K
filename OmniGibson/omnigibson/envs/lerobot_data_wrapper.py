@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 import torch as th
+from lerobot.configs import DepthEncoderConfig, RGBEncoderConfig
 from lerobot.datasets import LeRobotDataset
 from lerobot.datasets.io_utils import write_info
 from lerobot.utils.constants import HF_LEROBOT_HOME
@@ -9,10 +10,10 @@ from lerobot.utils.constants import HF_LEROBOT_HOME
 import omnigibson.utils.transform_utils as T
 from omnigibson.envs.env_base import Environment
 from omnigibson.envs.data_wrapper import DataWrapper, DataPlaybackWrapper
-from omnigibson.learning.utils.obs_utils import encode_depth_frame, decode_depth_frame
+from omnigibson.eval.utils.obs_utils import DEPTH_SHIFT, MAX_DEPTH, MIN_DEPTH
 from omnigibson.sensors.vision_sensor import VisionSensor
-from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.asset_utils import get_omnigibson_git_hash
+from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.tasks.behavior_task import BehaviorTask
 
 
@@ -51,6 +52,12 @@ class LeRobotDataWrapper(DataWrapper):
             task_name (None or str): If specified, task that will be recorded in LeRobot dataset. If not specified,
                 will try to automatically infer if the wrapped environment is a BehaviorTask
         """
+        # LeRobot dataset assumes a single scene with a single robot for deterministic obs mapping.
+        # Fail fast before any env.scene / env.scene.robots[0] reads (e.g., _init_lerobot_kwargs below).
+        assert env.num_envs == 1, f"LeRobotDataWrapper is single-env only; got num_envs={env.num_envs}."
+        assert len(env.scene.robots) == 1, (
+            f"LeRobotDataWrapper requires exactly one robot per scene; got {len(env.scene.robots)}."
+        )
         self._init_lerobot_kwargs(
             repo_id=output_path,
             root_dir=root_dir,
@@ -79,11 +86,27 @@ class LeRobotDataWrapper(DataWrapper):
         self.lerobot_dataset_kwargs = {
             "repo_id": repo_id,
             "root": f"{root_dir}/{repo_id}",
-            "robot_type": env.robots[0].__class__.__name__.lower() if robot_type is None else robot_type,
+            "robot_type": env.scene.robots[0].__class__.__name__.lower() if robot_type is None else robot_type,
             "use_videos": True,
             "streaming_encoding": True,
-            "depth_map_encoding_fn": encode_depth_frame,
-            "depth_map_decoding_fn": decode_depth_frame,
+            "rgb_encoder": RGBEncoderConfig(
+                vcodec="hevc",
+                pix_fmt="yuv420p",
+                g=8,
+                crf=30,
+                extra_options={"x265-params": "log-level=0:bframes=0"},
+            ),
+            "depth_encoder": DepthEncoderConfig(
+                vcodec="hevc",
+                pix_fmt="gray12le",
+                g=8,
+                crf=0,
+                depth_min=MIN_DEPTH,
+                depth_max=MAX_DEPTH,
+                shift=DEPTH_SHIFT,
+                use_log=True,
+                extra_options={"x265-params": "log-level=0:bframes=0"},
+            ),
         }
         self.dataset = None
         self.obs_mapping = None
@@ -115,7 +138,11 @@ class LeRobotDataWrapper(DataWrapper):
         return step_data
 
     @classmethod
-    def get_lerobot_obs_mapping(cls, env: Environment, fps: int) -> tuple[dict[str, str], dict[str, dict]]:
+    def get_lerobot_obs_mapping(
+        cls,
+        env: Environment,
+        depth_unit: str = "m",
+    ) -> tuple[dict[str, str], dict[str, dict]]:
         obs_mapping, obs_features = dict(), dict()
         for key, gym_shape in env.observation_space.items():
             modality = key.split("::")[-1]
@@ -132,39 +159,14 @@ class LeRobotDataWrapper(DataWrapper):
                 info["dtype"] = "video"
                 info["shape"] = gym_shape.shape[:-1] + (3,)
                 info["names"] = ["height", "width", "channel"]
-                info["info"] = {
-                    "video.fps": fps,
-                    "video.height": gym_shape.shape[0],
-                    "video.width": gym_shape.shape[1],
-                    "video.channels": 3,
-                    "video.codec": "hevc",
-                    "video.pix_fmt": "yuv420p",
-                    "video.g": 8,
-                    "video.crf": 30,
-                    "video.options": {
-                        "x265-params": "log-level=0:bframes=0",
-                    },
-                    "video.is_depth_map": False,
-                    "has_audio": False,
-                }
+                info["info"] = {"is_depth_map": False}
             elif "depth" in modality:
                 info["dtype"] = "video"
                 info["shape"] = gym_shape.shape + (1,)
                 info["names"] = ["height", "width", "channel"]
                 info["info"] = {
-                    "video.fps": fps,
-                    "video.height": gym_shape.shape[0],
-                    "video.width": gym_shape.shape[1],
-                    "video.channels": 1,
-                    "video.codec": "hevc",
-                    "video.pix_fmt": "yuv420p12le",
-                    "video.g": 8,
-                    "video.crf": 0,
-                    "video.options": {
-                        "x265-params": "log-level=0:bframes=0",
-                    },
-                    "video.is_depth_map": True,
-                    "has_audio": False,
+                    "is_depth_map": True,
+                    "depth_unit": depth_unit,
                 }
 
                 # We also add relative camera transforms (wrt robot egocentric frame) in case we
@@ -192,10 +194,17 @@ class LeRobotDataWrapper(DataWrapper):
 
         return obs_mapping, obs_features
 
+    def _validate_video_fps(self) -> None:
+        for video_key in self.dataset.meta.video_keys:
+            video_fps = (self.dataset.meta.features[video_key].get("info") or {}).get("video.fps")
+            if video_fps is not None and video_fps != self.fps:
+                raise ValueError(f"Encoded video {video_key} has fps={video_fps}, expected fps={self.fps}")
+
     def _process_obs(self, obs: dict[str, th.Tensor], info: dict) -> dict[str, th.Tensor]:
-        # Add tfs to flattened obs
-        robot_tf_inv = T.pose_inv(T.pose2mat(self.env.robots[0].get_position_orientation()))
-        for sensor_group in (self.env.external_sensors, self.env.robots[0].sensors):
+        # Add tfs to flattened obs (single-env wrapper: scene index 0)
+        robot_tf_inv = T.pose_inv(T.pose2mat(self.env.scene.robots[0].get_position_orientation()))
+        external_sensors = self.env.external_sensors[0] if self.env.external_sensors is not None else None
+        for sensor_group in (external_sensors, self.env.scene.robots[0].sensors):
             if sensor_group is None:
                 continue
             for name, sensor in sensor_group.items():
@@ -235,9 +244,9 @@ class LeRobotDataWrapper(DataWrapper):
 
     def create_dataset(self, output_path: str, env: Environment, overwrite: bool = True) -> None:
         # Sanity checks
-        assert (
-            output_path == self.lerobot_dataset_kwargs["repo_id"]
-        ), f"Expected LeRobot repo_id path ({self.lerobot_dataset_kwargs['repo_id']}) to match output_path ({output_path})!"
+        assert output_path == self.lerobot_dataset_kwargs["repo_id"], (
+            f"Expected LeRobot repo_id path ({self.lerobot_dataset_kwargs['repo_id']}) to match output_path ({output_path})!"
+        )
 
         abs_output_path = f"{self.lerobot_dataset_kwargs['root']}"
 
@@ -251,9 +260,11 @@ class LeRobotDataWrapper(DataWrapper):
                 resume = True
                 log.info(f"Resuming from existing LeRobot dataset at: {abs_output_path}")
 
-        # For now, we only support a single robot for the sake of deterministic mapping ofrobot obs
-        assert len(env.robots) == 1, "Only one robot supported for LeRobot dataset storage!"
-        robot = env.robots[0]
+        # For now, we only support a single scene with a single robot for the sake of deterministic mapping of robot obs
+        assert len(env.scenes) == 1 and len(env.scene.robots) == 1, (
+            "Only one scene with one robot supported for LeRobot dataset storage!"
+        )
+        robot = env.scene.robots[0]
 
         # Create LeRobot dataset, define features to store
         # Define standard features (RL-related entries, language instructions)
@@ -281,7 +292,10 @@ class LeRobotDataWrapper(DataWrapper):
             },
         }
 
-        obs_mapping, obs_features = self.get_lerobot_obs_mapping(env=env, fps=self.fps)
+        obs_mapping, obs_features = self.get_lerobot_obs_mapping(
+            env=env,
+            depth_unit="m",
+        )
         self.obs_mapping = obs_mapping
         features.update(obs_features)
 
@@ -292,27 +306,31 @@ class LeRobotDataWrapper(DataWrapper):
                 **self.lerobot_dataset_kwargs,
             )
         else:
+            resume_kwargs = {
+                key: value
+                for key, value in self.lerobot_dataset_kwargs.items()
+                if key not in {"robot_type", "use_videos"}
+            }
             self.dataset = LeRobotDataset.resume(
-                fps=self.fps,
-                features=features,
-                **self.lerobot_dataset_kwargs,
+                **resume_kwargs,
             )
 
         # Add in camera K matrices
         cam_intrinsics = dict()
 
-        for sensor_name, sensor in env.external_sensors.items():
+        external_sensors = env.external_sensors[0] if env.external_sensors is not None else {}
+        for sensor_name, sensor in external_sensors.items():
             if isinstance(sensor, VisionSensor):
                 K = sensor.intrinsic_matrix.cpu()
                 cam_intrinsics[sensor_name] = K.numpy().tolist()
-        for sensor_name, sensor in env.robots[0].sensors.items():
+        for sensor_name, sensor in env.scene.robots[0].sensors.items():
             if isinstance(sensor, VisionSensor):
                 # Remove robot naming prefix
                 sensor_name = "_".join(sensor_name.split(":")[1:]).lower()
                 K = sensor.intrinsic_matrix.cpu()
                 cam_intrinsics[sensor_name] = K.numpy().tolist()
-        self.dataset.meta.info["cam_intrinsics"] = cam_intrinsics
-        self.dataset.meta.info["omnigibson_git_hash"] = get_omnigibson_git_hash()
+        self.dataset.meta.info.cam_intrinsics = cam_intrinsics
+        self.dataset.meta.info.omnigibson_git_hash = get_omnigibson_git_hash()
         write_info(self.dataset.meta.info, self.dataset.meta.root)
 
     def process_traj_to_dataset(self, traj_data: list[dict]) -> None:
@@ -323,9 +341,9 @@ class LeRobotDataWrapper(DataWrapper):
 
         for frame_idx, traj_step in enumerate(traj_data):
             if frame_idx == 0:
-                assert (
-                    len(traj_step.keys()) == 1
-                ), f"Expected only one key in 0th traj step, but got: {traj_step.keys()}"
+                assert len(traj_step.keys()) == 1, (
+                    f"Expected only one key in 0th traj step, but got: {traj_step.keys()}"
+                )
                 assert "obs" in traj_step, f"Expected 'obs' key in 0th traj step, but got: {traj_step.keys()}"
                 continue
 
@@ -342,6 +360,7 @@ class LeRobotDataWrapper(DataWrapper):
             self.dataset.add_frame(frame=frame)
 
         self.dataset.save_episode()
+        self._validate_video_fps()
 
     def flush_current_file(self) -> None:
         # Does nothing currently
@@ -437,9 +456,9 @@ class LeRobotPlaybackWrapper(DataPlaybackWrapper, LeRobotDataWrapper):
         """
         log.info(f"Flushing partial trajectory at step {self.current_episode_step_count}...")
         assert self.flush_every_n_steps > 0, "flush_every_n_steps must be greater than 0 to flush partial trajectory"
-        assert (
-            len(self.current_traj_history) > 0
-        ), "Expected non-empty trajectory history when flushing partial trajectory"
+        assert len(self.current_traj_history) > 0, (
+            "Expected non-empty trajectory history when flushing partial trajectory"
+        )
         # Add frames to the LeRobot dataset incrementally
         # Skip the first step (only has obs from reset, no action/reward)
         for frame_idx in range(1, len(self.current_traj_history)):
@@ -462,7 +481,7 @@ class LeRobotPlaybackWrapper(DataPlaybackWrapper, LeRobotDataWrapper):
         # This is needed because obs[t] pairs with action[t+1], and after reset we need
         # the previous observation to pair with the new action
         last_step = self.current_traj_history[-1]
-        assert (
-            "obs" in last_step
-        ), f"Expected 'obs' key in last step of trajectory history to keep for next segment, but got: {last_step.keys()}"
+        assert "obs" in last_step, (
+            f"Expected 'obs' key in last step of trajectory history to keep for next segment, but got: {last_step.keys()}"
+        )
         self.current_traj_history = [{"obs": last_step["obs"]}]
