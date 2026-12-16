@@ -1,0 +1,12 @@
+# G2 granular in a container (review fix round): table support (as F1 spec), repeats, PhysX reference,
+# negative control (grains spawned outside the wall).
+# FINAL plan, Generated from physics_suite/plans/g1_static_container.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 00cd48207770a741
+name: g1_static_container
+requirement: 'A container pre-filled with grains (103 tasks: filled with rice/salt/...) keeps them and keeps Filled while nothing moves.'
+timeout_s: 2400
+runs:
+  - {case: g1_static_container, checkouts: [main], backends: [newton], grid: {system: [white_rice]}, params: {duration: 30, fill: 0.3, voxel: 0.05, container: stockpot, support: table}, repeat: 3}
+  - {case: g1_static_container, checkouts: [main], backends: [physx], grid: {system: [white_rice]}, params: {duration: 30, fill: 0.3, voxel: 0.05, container: stockpot, support: table}}
+  - {case: g1_static_container, checkouts: [main], backends: [newton], grid: {negative_control: [outside]}, params: {duration: 10, fill: 0.3, voxel: 0.05, container: stockpot, support: table, system: white_rice}, expect: fail, fail_rules: [G1, G2], why: 'negative control: grains outside the wall'}
+  - {case: g1_static_container, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {duration: 10, fill: 0.3, voxel: 0.05, container: stockpot, support: table, system: white_rice, kit_fluid_patch: true, kit_fluid_mode: beads}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}
