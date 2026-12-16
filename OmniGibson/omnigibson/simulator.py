@@ -186,10 +186,12 @@ def _launch_simulator(*args, **kwargs):
             self.pre_step_exception = None
             self.post_step_exception = None
 
+            # Only the step profiler runs cProfile: Python 3.12+ allows a single active cProfile per process, and
+            # the pre / post / non-physics steps all run nested inside step(), so their breakdown lives in step.prof.
             self._step_profiler = Profiler(deep=gm.ENABLE_DEEP_PROFILING)
-            self._pre_physics_step_profiler = Profiler(deep=gm.ENABLE_DEEP_PROFILING)
-            self._post_physics_step_profiler = Profiler(deep=gm.ENABLE_DEEP_PROFILING)
-            self._non_physics_step_profiler = Profiler(deep=gm.ENABLE_DEEP_PROFILING)
+            self._pre_physics_step_profiler = Profiler()
+            self._post_physics_step_profiler = Profiler()
+            self._non_physics_step_profiler = Profiler()
 
             self._floor_plane = None
             self._skybox = None

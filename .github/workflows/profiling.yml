@@ -43,7 +43,8 @@ jobs:
             deep_profile: true
           # Scenes
           - name: scene-house
-            args: "-r 1 -s house_single_floor"
+            # Cap texture memory so the house fits on the runners' 11 GB GPUs (Kit's default budget is 60% of VRAM)
+            args: "-r 1 -s house_single_floor --texture-budget-gb 3"
             label: "house_single_floor + 1 Robot"
           # Non-physics features (GPU dynamics)
           - name: feature-fluids
@@ -104,11 +105,13 @@ jobs:
         run: |
           rm -f output.json
           conda run -n "$CONDA_ENV" --no-capture-output python tests/benchmark/profiling.py ${{ matrix.args }}
+          # Kit logs uncaught exceptions and still exits 0, so check the script actually produced its results
+          test -s output.json || { echo "profiling.py did not write output.json"; exit 1; }
 
       - name: Convert deep profile to HTML
         if: matrix.deep_profile
         run: |
-          for prof in load.prof step.prof pre_physics_step.prof post_physics_step.prof non_physics_step.prof; do
+          for prof in load.prof step.prof; do
             conda run -n "$CONDA_ENV" --no-capture-output python ../.github/scripts/cprofile_to_html.py \
               --profile "$prof" \
               --output "${prof%.prof}.html"
@@ -132,12 +135,6 @@ jobs:
             OmniGibson/load.html
             OmniGibson/step.prof
             OmniGibson/step.html
-            OmniGibson/pre_physics_step.prof
-            OmniGibson/pre_physics_step.html
-            OmniGibson/post_physics_step.prof
-            OmniGibson/post_physics_step.html
-            OmniGibson/non_physics_step.prof
-            OmniGibson/non_physics_step.html
           if-no-files-found: warn
 
       - name: Remove scratch conda environment
@@ -272,10 +269,7 @@ jobs:
               f"(artifact prefix: `profiling-deep-`). Includes:"
           )
           lines.append("- `load` — environment loading")
-          lines.append("- `step` — full simulation step")
-          lines.append("- `pre_physics_step` — pre-physics step processing")
-          lines.append("- `post_physics_step` — post-physics step processing")
-          lines.append("- `non_physics_step` — non-physics step processing")
+          lines.append("- `step` — full simulation step, including pre-, post- and non-physics step processing")
 
           lines.append("")
           lines.append("<details><summary>Legend</summary>\n")
