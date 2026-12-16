@@ -50,9 +50,7 @@ jobs:
           - name: feature-fluids
             args: "-g -r 1 -w"
             label: "1 Robot + fluids"
-          - name: feature-cloth
-            args: "-g -r 1 -c"
-            label: "1 Robot + cloth"
+          # No "1 Robot + cloth" row: PhysX in Isaac Sim 6.2 removed particle cloth (see #2042)
           - name: feature-particles
             args: "-g -r 1 -p"
             label: "1 Robot + macro particles"
@@ -178,7 +176,6 @@ jobs:
               ("profiling-baseline-rs-int-1robot",    "Rs_int + 1 Robot",                     "Baselines (GPU dynamics)"),
               ("profiling-scene-house",               "house_single_floor + 1 Robot",         "Scenes"),
               ("profiling-feature-fluids",            "1 Robot + fluids",                     "Non-physics features (GPU dynamics)"),
-              ("profiling-feature-cloth",             "1 Robot + cloth",                      "Non-physics features (GPU dynamics)"),
               ("profiling-feature-particles",         "1 Robot + macro particles",            "Non-physics features (GPU dynamics)"),
           ]
 
