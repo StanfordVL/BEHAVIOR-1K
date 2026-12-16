@@ -16,7 +16,8 @@ def stopped_newton(monkeypatch):
 
 def geometry(points):
     mesh = object.__new__(geom_prim.GeomPrim)
-    mesh.points_and_faces = (points, None)
+    # Seed the cached property without constructing a USD stage.
+    vars(mesh)["points_and_faces"] = (points, th.empty((0, 3), dtype=th.int))
     return mesh
 
 
@@ -45,6 +46,7 @@ def test_local_extent_limits():
 def test_first_index_gradient_on_ties():
     points = th.tensor([[1.0] * 3, [1.0] * 3, [-1.0] * 3], requires_grad=True)
     geometry(points).extent.sum().backward()
+    assert points.grad is not None
     assert th.equal(points.grad, th.tensor([[1.0] * 3, [0.0] * 3, [-1.0] * 3]))
 
 
