@@ -462,6 +462,10 @@ if ($extrasList.Count -gt 0) {
     # Override isaacsim-core's older newton pin; keep in sync with extras_require["newton"] in OmniGibson/setup.py
     pip install "newton[sim]==1.7.0" "warp-lang==1.17.0"
 
+    # Packages the Newton-side render backends need (gm.RENDER_BACKEND = "gl", "warp" or "ovrtx"); keep in sync with
+    # extras_require["renderers"] in OmniGibson/setup.py. ovstage must match ovrtx's build.
+    pip install "pyglet>=2.1.6,<3" "OpenEXR>=3.3,<4" "ovrtx==0.4.1.364340" "ovstage==0.1.1.355824"
+
     Write-Host "OmniGibson installation completed successfully!"
 }
 
