@@ -17,6 +17,7 @@ import torch as th
 import omnigibson as og
 from omnigibson.robots.robot import _AG_MAGIC, _AG_STATE_SIZE
 from omnigibson.macros import gm
+import omnigibson.utils.transform_utils as T
 
 gm.ENABLE_OBJECT_STATES = True
 gm.USE_GPU_DYNAMICS = True
@@ -254,6 +255,59 @@ def test_ag_serialized_block_both_arms_layout(env, assisted_robot, apple, bowl):
     assert blocks[_AG_BLOCK_LEN].item() == _AG_MAGIC
     assert blocks[_AG_BLOCK_LEN + 1].item() == 1.0  # arm_idx for "right"
     assert blocks[_AG_BLOCK_LEN + 2].item() == float(bowl.uuid)
+
+
+# ---------------------------------------------------------------------------
+# AG physically holds the object with a fluid system active
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    gm.PHYSICS_BACKEND == "physx",
+    reason="PhysX (GPU dynamics) leaves the apple frozen in place after its USD joint is deleted, on main too",
+)
+def test_ag_holds_with_fluid(env, assisted_robot, apple):
+    """
+    An AG attachment must hold its object with a fluid system active. Newton then couples MuJoCo with an MPM solver,
+    whose MuJoCo view holds its own copy of the weld rows.
+    """
+    env.scene.get_system("water").generate_particles(positions=[[0.0, 0.0, 0.05 + 0.03 * i] for i in range(10)])
+    og.sim.step()
+
+    # Attach through the backend directly: the robot's own AG logic releases the grasp while its gripper is open
+    eef = assisted_robot.eef_links[assisted_robot.default_arm]
+    apple_link = apple.root_link
+    offset = th.tensor([0.15, 0.0, 0.0], device=og.sim.device)
+    identity = th.tensor([0.0, 0.0, 0.0, 1.0], device=og.sim.device)
+
+    def apple_offset_from_target():
+        eef_pos, eef_quat = eef.get_position_orientation()
+        return apple_link.get_position_orientation()[0] - (eef_pos + T.quat_apply(eef_quat, offset))
+
+    eef_pos, eef_quat = eef.get_position_orientation()
+    apple.set_position_orientation(position=eef_pos + T.quat_apply(eef_quat, offset), orientation=eef_quat)
+    apple.keep_still()
+    handle = og.sim.physics_backend.create_attachment_constraint(
+        prim_path=f"{eef.prim_path}/test_ag_constraint",
+        joint_type="FixedJoint",
+        body0=eef.prim_path,
+        body1=apple_link.prim_path,
+        joint_frame_in_parent_frame_pos=offset,
+        joint_frame_in_parent_frame_quat=identity,
+        joint_frame_in_child_frame_pos=th.zeros(3, device=og.sim.device),
+        joint_frame_in_child_frame_quat=identity,
+    )
+    for _ in range(30):
+        og.sim.step()
+    drift = th.linalg.norm(apple_offset_from_target()).item()
+    assert drift < 0.01, f"AG attachment did not hold the apple with fluid present: {drift:.3f} m from its target"
+
+    # Released, the apple must fall away from the hand (rules out the hand and apple simply moving together)
+    og.sim.physics_backend.remove_attachment_constraint(handle)
+    for _ in range(30):
+        og.sim.step()
+    drop = -apple_offset_from_target()[2].item()
+    assert drop > 0.05, f"Released apple did not fall away from the hand (dropped {drop:.3f} m)"
 
 
 # ---------------------------------------------------------------------------
