@@ -5,6 +5,7 @@ import torch as th
 
 import omnigibson as og
 import omnigibson.lazy as lazy
+from omnigibson.macros import gm
 from omnigibson.utils.geometry_utils import (
     check_points_in_cone,
     check_points_in_cube,
@@ -307,6 +308,19 @@ class GeomPrim(XFormPrim):
             th.tensor: The unscaled 3d extent of the mesh in its local frame.
         """
         points = self.points
+        # Small CPU meshes need only the extrema. Indexed reductions can wake a thread
+        # team for every mesh. Keep the original tie gradients and non-finite handling.
+        if (
+            gm.PHYSICS_BACKEND == "newton"
+            and og.sim is not None
+            and og.sim.is_stopped()
+            and points.device.type == "cpu"
+            and not points.requires_grad
+            and points.numel()
+        ):
+            extent = points.amax(dim=0) - points.amin(dim=0)
+            if th.isfinite(extent).all():
+                return extent
         return th.max(points, dim=0).values - th.min(points, dim=0).values
 
     def apply_physics_material(self, physics_material, weaker_than_descendants=False):
