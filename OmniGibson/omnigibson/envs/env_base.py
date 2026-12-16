@@ -86,14 +86,12 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
         # If the sim is launched, check that the parameters match
         if og.sim is not None:
-            self._follow_cpu_sim_device()
             assert og.sim.initial_physics_dt == physics_dt, (
                 f"Physics frequency mismatch! Expected {physics_dt}, got {og.sim.initial_physics_dt}"
             )
             assert og.sim.initial_rendering_dt == rendering_dt, (
                 f"Rendering frequency mismatch! Expected {rendering_dt}, got {og.sim.initial_rendering_dt}"
             )
-            assert og.sim.device == self.device, f"Device mismatch! Expected {self.device}, got {og.sim.device}"
             assert og.sim.viewer_width == viewer_width, (
                 f"Viewer width mismatch! Expected {viewer_width}, got {og.sim.viewer_width}"
             )
@@ -110,7 +108,18 @@ class Environment(gym.Env, GymObservable, Recreatable):
                 viewer_width=viewer_width,
                 viewer_height=viewer_height,
             )
-            self._follow_cpu_sim_device()
+
+        requested, sim_device = th.device(self.device), th.device(og.sim.device)
+        if sim_device.type == "cpu" and requested.type != "cpu":
+            log.warning(
+                f"Requested device {self.device}, but the physics backend runs on {og.sim.device} "
+                f"(set gm.USE_GPU_DYNAMICS=True for PhysX GPU dynamics). Using {og.sim.device}."
+            )
+        else:
+            assert (requested.type, requested.index or 0) == (sim_device.type, sim_device.index or 0), (
+                f"Device mismatch! Expected {self.device}, got {og.sim.device}"
+            )
+        self.device = og.sim.device
 
         # Initialize other placeholders that will be filled in later
         self._task = None
@@ -138,19 +147,6 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
         # Load this environment
         self.load()
-
-    def _follow_cpu_sim_device(self):
-        """
-        Use the simulator's device when it fell back to CPU. PhysX runs CPU dynamics, and reports device "cpu", unless
-        gm.USE_GPU_DYNAMICS is set, even when launched with device="cuda"; keeping the env's own tensors (step
-        counters, terminations) on CUDA then mixes devices.
-        """
-        if th.device(og.sim.device).type == "cpu" and th.device(self.device).type != "cpu":
-            log.warning(
-                f"Requested device {self.device}, but the physics backend runs on {og.sim.device} "
-                f"(set gm.USE_GPU_DYNAMICS=True for PhysX GPU dynamics). Using {og.sim.device}."
-            )
-            self.device = og.sim.device
 
     def reload(self, configs, overwrite_old=True):
         """
