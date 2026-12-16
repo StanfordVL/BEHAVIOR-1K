@@ -2394,8 +2394,20 @@ class NewtonBackend(PhysicsBackend):
         if self._breakable_joints:
             self._joints_settle_steps_remaining = 1
 
-        # Allocate slots for create_attachment_constraint() so that we don't require a rebuild later.
-        self._attachment_slot_count = max(self._attachment_slot_count, len(self._attachment_constraints))
+        # Drop attachments whose bodies are gone (e.g. the robot was removed mid-grasp), so that they neither hold a
+        # slot nor weld whatever is later added at the same prim paths.
+        for handle in [
+            h
+            for h, spec in self._attachment_constraints.items()
+            if spec["body0"] not in path_body_map or spec["body1"] not in path_body_map
+        ]:
+            log.warning(f"Dropping attachment constraint {handle}: its bodies are no longer in the scene.")
+            del self._attachment_constraints[handle]
+
+        # Allocate slots for create_attachment_constraint() so that we don't require a rebuild later. Grow
+        # geometrically so that each attachment past the pool doesn't cost another rebuild.
+        if len(self._attachment_constraints) > self._attachment_slot_count:
+            self._attachment_slot_count = max(2 * self._attachment_slot_count, len(self._attachment_constraints))
         self._attachment_slots = []
         if builder.body_count > 0:
             for _ in range(self._attachment_slot_count):
@@ -4407,10 +4419,15 @@ class NewtonBackend(PhysicsBackend):
             return None
         eq_lookup = {int(g): local for local, g in enumerate(eq_local_to_global.numpy().tolist())}
         body_lookup = entry.body_global_to_local.numpy()
-        return (
-            lambda idx: eq_lookup.get(int(idx), -1),
-            lambda idx: int(body_lookup[idx]) if 0 <= idx < len(body_lookup) else idx,
-        )
+
+        def body_global_to_local(idx):
+            if not 0 <= idx < len(body_lookup):
+                return idx
+            # A body outside the view is missing (-2), not the world (-1)
+            local = int(body_lookup[idx])
+            return local if local >= 0 else -2
+
+        return lambda idx: eq_lookup.get(int(idx), -1), body_global_to_local
 
     def _sync_attachment_slots(self):
         """Writes every live attachment constraint onto the current model's slot pool (in insertion order)
@@ -4514,8 +4531,17 @@ class NewtonBackend(PhysicsBackend):
         eq_obj1id = _wp_to_torch(model.eq_obj1id)
         eq_obj2id = _wp_to_torch(model.eq_obj2id)
         body_map = _wp_to_torch(solver.mjc_body_to_newton)[0]
+        # Attachment slots are retargeted at runtime, so they must not shadow the USD joints' rows
+        slot_rows = set()
+        index_maps = self._mujoco_view_index_maps(solver) if self._attachment_slots else None
+        if index_maps is not None:
+            slot_eqs = {index_maps[0](slot) for slot in self._attachment_slots} - {-1}
+            eq_map = _wp_to_torch(solver.mjc_eq_to_newton_eq)[0].tolist()
+            slot_rows = {i for i, n in enumerate(eq_map) if n in slot_eqs}
         pairs = {}
         for i in range(eq_obj1id.shape[0]):
+            if i in slot_rows:
+                continue
             nb0 = int(body_map[int(eq_obj1id[i])])
             nb1 = int(body_map[int(eq_obj2id[i])])
             pairs[(nb0, nb1)] = i

@@ -310,6 +310,82 @@ def test_ag_holds_with_fluid(env, assisted_robot, apple):
     assert drop > 0.05, f"Released apple did not fall away from the hand (dropped {drop:.3f} m)"
 
 
+@pytest.mark.skipif(gm.PHYSICS_BACKEND != "newton", reason="Exercises Newton's preallocated attachment slot pool")
+def test_ag_slot_pool_grows(env, assisted_robot, apple, bowl):
+    """
+    One attachment more than the preallocated slots must grow the pool and keep every attachment active, including
+    the one that found no free slot when it was created.
+    """
+    backend = og.sim.physics_backend
+    n_slots = len(backend._attachment_slots)
+    assert n_slots > 0
+    identity = th.tensor([0.0, 0.0, 0.0, 1.0], device=og.sim.device)
+    zero = th.zeros(3, device=og.sim.device)
+
+    def hold(obj, arm, offset):
+        eef = assisted_robot.eef_links[arm]
+        eef_pos, eef_quat = eef.get_position_orientation()
+        obj.set_position_orientation(position=eef_pos + T.quat_apply(eef_quat, offset), orientation=eef_quat)
+        obj.keep_still()
+        return eef
+
+    def offset_from_target(obj, eef, offset):
+        eef_pos, eef_quat = eef.get_position_orientation()
+        return obj.root_link.get_position_orientation()[0] - (eef_pos + T.quat_apply(eef_quat, offset))
+
+    def enabled_slots():
+        # Read what the MuJoCo solver sees: a coupled view's own copy if an earlier test left fluid behind
+        solver = backend._get_mujoco_solver()
+        eq_global_to_local = backend._mujoco_view_index_maps(solver)[0]
+        enabled = solver.model.mujoco.equality_constraint_enabled.numpy()
+        return sum(int(enabled[eq_global_to_local(s)]) for s in backend._attachment_slots)
+
+    # Fill every slot with redundant welds of the apple to one hand, then hold the bowl in the other hand with the
+    # attachment that overflows the pool: only it keeps the bowl from falling.
+    arm, other_arm = assisted_robot.arm_names[:2]
+    apple_offset = th.tensor([0.15, 0.0, 0.0], device=og.sim.device)
+    bowl_offset = th.tensor([0.25, 0.0, 0.0], device=og.sim.device)
+    apple_eef = hold(apple, arm, apple_offset)
+    bowl_eef = hold(bowl, other_arm, bowl_offset)
+    specs = [(f"{apple_eef.prim_path}/test_slot_{i}", apple_eef, apple, apple_offset) for i in range(n_slots)]
+    specs.append((f"{bowl_eef.prim_path}/test_slot_overflow", bowl_eef, bowl, bowl_offset))
+    handles = []
+    try:
+        for prim_path, eef, obj, offset in specs:
+            handles.append(
+                backend.create_attachment_constraint(
+                    prim_path=prim_path,
+                    joint_type="FixedJoint",
+                    body0=eef.prim_path,
+                    body1=obj.root_link.prim_path,
+                    joint_frame_in_parent_frame_pos=offset,
+                    joint_frame_in_parent_frame_quat=identity,
+                    joint_frame_in_child_frame_pos=zero,
+                    joint_frame_in_child_frame_quat=identity,
+                )
+            )
+        for _ in range(30):
+            og.sim.step()
+        assert len(backend._attachment_slots) > n_slots, "The slot pool did not grow"
+        assert enabled_slots() == len(specs), f"{enabled_slots()} of {len(specs)} attachments are active"
+        for _, eef, obj, offset in (specs[0], specs[-1]):
+            drift = th.linalg.norm(offset_from_target(obj, eef, offset)).item()
+            assert drift < 0.01, f"{obj.name} drifted {drift:.3f} m from its target after the pool grew"
+
+        # Releasing still works on the grown pool
+        for handle in handles:
+            backend.remove_attachment_constraint(handle)
+        handles = []
+        for _ in range(30):
+            og.sim.step()
+        assert enabled_slots() == 0
+        drop = -offset_from_target(bowl, bowl_eef, bowl_offset)[2].item()
+        assert drop > 0.05, f"Released bowl did not fall away from the hand (dropped {drop:.3f} m)"
+    finally:
+        for handle in handles:
+            backend.remove_attachment_constraint(handle)
+
+
 # ---------------------------------------------------------------------------
 # Multi-env cross-model sanity check
 # ---------------------------------------------------------------------------
