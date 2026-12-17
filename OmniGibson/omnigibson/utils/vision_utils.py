@@ -85,13 +85,14 @@ class Remapper:
     """
 
     def __init__(self):
-        self.clear()
+        self.key_array = None  # Will be initialized with the correct device on first use
+        self.known_ids = set()
+        self.unlabelled_ids = set()
         self.warning_printed = set()
 
     def clear(self):
         """Resets the key_array to empty."""
         self.key_array = None  # Will be reinitialized with the correct device on next use
-        self._mapped_keys = {}
         self.known_ids = set()
         self.unlabelled_ids = set()
 
@@ -107,71 +108,108 @@ class Remapper:
             new_mapping (dict): The new mapping dictionary that maps another set of image values to labels,
                 e.g. {5: 'desk', 7: 'chair', 100: 'unlabelled'}.
             image (th.tensor): The 2D image to remap, e.g. [[1, 3], [1, 2]].
-            image_keys (th.Tensor or list[int]): The unique keys in the image, e.g. [1, 2, 3].
+            image_keys (th.tensor): The unique keys in the image, e.g. [1, 2, 3].
 
         Returns:
             th.tensor: The remapped image, e.g. [[5,100],[5,7]].
             dict: The remapped labels dictionary, e.g. {5: 'desk', 7: 'chair', 100: 'unlabelled'}.
         """
-        unmapped = th.iinfo(th.int32).max
-        assert unmapped not in new_mapping, "New mapping contains default unmapped value!"
-        if image_keys is None:
-            image_keys = th.unique(image)
-        if isinstance(image_keys, th.Tensor):
-            image_keys = image_keys.tolist()
-        image_max_key = max(max(image_keys), max(old_mapping))
+        # Make sure that max int32 doesn't match any value in the new mapping
+        assert th.all(th.tensor(list(new_mapping.keys())) != th.iinfo(th.int32).max), (
+            "New mapping contains default unmapped value!"
+        )
+        image_max_key = max(th.max(image).item(), max(old_mapping.keys()))
 
         if self.key_array is None:
-            self.key_array = th.full((image_max_key + 1,), unmapped, dtype=th.int32, device=image.device)
-        elif image_max_key >= len(self.key_array):
-            previous = self.key_array
-            self.key_array = th.full((image_max_key + 1,), unmapped, dtype=th.int32, device=image.device)
-            self.key_array[: len(previous)] = previous
-        elif self.key_array.device != image.device:
-            self.key_array = self.key_array.to(image.device)
+            # First time initialization
+            self.key_array = th.full((image_max_key + 1,), th.iinfo(th.int32).max, dtype=th.int32, device=image.device)
+        else:
+            key_array_max_key = len(self.key_array) - 1
+            if image_max_key > key_array_max_key:
+                prev_key_array = self.key_array.clone()
+                # We build a new key array and use max int32 as the default value.
+                self.key_array = th.full(
+                    (image_max_key + 1,), th.iinfo(th.int32).max, dtype=th.int32, device=image.device
+                )
+                # Copy the previous key array into the new key array
+                self.key_array[: len(prev_key_array)] = prev_key_array
 
-        size = len(self.key_array)
+        # Retrospectively inspect our cached ids against the old mapping and update the key array
+        updated_ids = set()
+        for unlabelled_id in self.unlabelled_ids:
+            if unlabelled_id in old_mapping and old_mapping[unlabelled_id] != "unlabelled":
+                # If an object was previously unlabelled but now has a label, we need to update the key array
+                updated_ids.add(unlabelled_id)
+        self.unlabelled_ids -= updated_ids
 
-        def slot(key):
-            # Match tensor indexing for signed raw IDs.
-            if key < -size:
-                raise IndexError(f"Segmentation ID {key} is outside the lookup table")
-            return size + key if key < 0 else key
+        # For updated ids, we need to update their key_array entries and then mark them as known
+        for updated_id in updated_ids:
+            label = old_mapping[updated_id]
+            new_key = next((k for k, v in new_mapping.items() if v == label), None)
+            assert new_key is not None, f"Could not find a new key for label {label} in new_mapping!"
+            self.key_array[updated_id] = new_key
 
-        # Keep the CPU copy with the device table so inspecting a label never waits on the GPU.
-        changes = {}
-        keys_by_label = {label: key for key, label in reversed(new_mapping.items())}
-        relabeled = {key for key in self.unlabelled_ids & old_mapping.keys() if old_mapping[key] != "unlabelled"}
-        for key in relabeled:
-            changes[slot(key)] = keys_by_label[old_mapping[key]]
-        self.unlabelled_ids.difference_update(relabeled)
-        self.known_ids.update(relabeled)
+        # Add updated ids to known_ids since they now have valid mappings
+        self.known_ids.update(updated_ids)
 
-        changed = {
-            key
-            for key in self.known_ids & old_mapping.keys()
-            if new_mapping.get(changes.get(slot(key), self._mapped_keys.get(slot(key)))) != old_mapping[key]
-        }
+        # Check if any objects in known_ids have changed their labels and need updating
+        changed_known_ids = set()
+        for known_id in self.known_ids:
+            if known_id in old_mapping:
+                # Get the current label from old_mapping
+                current_label = old_mapping[known_id]
+                # Get the currently mapped value from key_array
+                current_mapped_value = self.key_array[known_id].item()
+                # Find what label this mapped value corresponds to
+                current_mapped_label = None
+                for k, v in new_mapping.items():
+                    if k == current_mapped_value:
+                        current_mapped_label = v
+                        break
+
+                # If the labels don't match, we need to update this known_id
+                if current_mapped_label != current_label:
+                    changed_known_ids.add(known_id)
+
+        # Update the key_array for changed known_ids
+        for changed_id in changed_known_ids:
+            label = old_mapping[changed_id]
+            new_key = next((k for k, v in new_mapping.items() if v == label), None)
+            assert new_key is not None, f"Could not find a new key for label {label} in new_mapping!"
+            self.key_array[changed_id] = new_key
+
         new_keys = old_mapping.keys() - self.known_ids
-        for keys in (changed, new_keys):
-            for key in keys:
-                changes[slot(key)] = keys_by_label[old_mapping[key]]
-        self.known_ids.update(new_keys)
-        self.unlabelled_ids.update(key for key in new_keys if old_mapping[key] == "unlabelled")
 
-        missing = set(image_keys) - old_mapping.keys()
-        if missing:
-            unlabelled = keys_by_label["unlabelled"]
-            changes.update((slot(key), unlabelled) for key in missing)
-        if changes:
-            slots, mapped_keys = zip(*changes.items(), strict=True)
-            indices = th.tensor(slots, dtype=th.long, device=image.device)
-            values = th.tensor(mapped_keys, dtype=th.int32, device=image.device)
-            self.key_array[indices] = values
-            self._mapped_keys.update(changes)
+        if new_keys:
+            self.known_ids.update(new_keys)
+            # Populate key_array with new keys
+            for key in new_keys:
+                label = old_mapping[key]
+                new_key = next((k for k, v in new_mapping.items() if v == label), None)
+                assert new_key is not None, f"Could not find a new key for label {label} in new_mapping!"
+                self.key_array[key] = new_key
+                if label == "unlabelled":
+                    # Some objects in the image might be unlabelled first but later get a valid label later, so we keep track of them
+                    self.unlabelled_ids.add(key)
 
-        visible_keys = sorted({self._mapped_keys[slot(key)] for key in image_keys})
-        return self.key_array[image], {key: new_mapping[key] for key in visible_keys}
+        # For all the values that exist in the image but not in old_mapping.keys(), we map them to whichever key in
+        # new_mapping that equals to 'unlabelled'. This is needed because some values in the image don't necessarily
+        # show up in the old_mapping, i.e. particle systems.
+        for key in th.unique(image) if image_keys is None else image_keys:
+            if key.item() not in old_mapping.keys():
+                new_key = next((k for k, v in new_mapping.items() if v == "unlabelled"), None)
+                assert new_key is not None, "Could not find a new key for label 'unlabelled' in new_mapping!"
+                self.key_array[key] = new_key
+
+        # Apply remapping
+        remapped_img = self.key_array[image]
+        # Make sure all values are correctly remapped and not equal to the default value
+        assert th.all(remapped_img != th.iinfo(th.int32).max), "Not all keys in the image are in the key array!"
+        remapped_labels = {}
+        for key in th.unique(remapped_img):
+            remapped_labels[key.item()] = new_mapping[key.item()]
+
+        return remapped_img, remapped_labels
 
 
 def randomize_colors(N, bright=True):

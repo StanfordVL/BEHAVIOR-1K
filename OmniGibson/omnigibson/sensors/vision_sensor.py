@@ -527,21 +527,24 @@ class VisionSensor(BaseSensor):
 
     def _remap_modality(self, modality, obs, info, raw_obs):
         id_to_labels = raw_obs["info"]["idToLabels"]
-        image_keys = raw_obs.get("visible_ids")
-        tables = raw_obs.get("label_tables")
-
-        if tables is not None:
+        if "label_tables" in raw_obs:
             obs[modality], info[modality] = self._remap_cached_segmentation(
-                modality, obs[modality], id_to_labels, image_keys, tables, raw_obs.get("segmentation_batch")
+                modality,
+                obs[modality],
+                id_to_labels,
+                raw_obs["visible_ids"],
+                raw_obs["label_tables"],
+                raw_obs.get("segmentation_batch"),
             )
-        elif modality == "seg_semantic":
-            obs[modality], info[modality] = self._remap_semantic_segmentation(obs[modality], id_to_labels, image_keys)
+            return
+
+        if modality == "seg_semantic":
+            obs[modality], info[modality] = self._remap_semantic_segmentation(obs[modality], id_to_labels)
         elif modality in ["seg_instance", "seg_instance_id"]:
             obs[modality], info[modality] = self._remap_instance_segmentation(
                 obs[modality],
                 id_to_labels,
                 id=(modality == "seg_instance_id"),
-                image_keys=image_keys,
             )
         elif "bbox" in modality:
             obs[modality], info[modality] = self._remap_bounding_box_semantic_ids(obs[modality], id_to_labels)
@@ -630,7 +633,7 @@ class VisionSensor(BaseSensor):
             )
         return replicator_mapping
 
-    def _remap_semantic_segmentation(self, img, id_to_labels, image_keys=None):
+    def _remap_semantic_segmentation(self, img, id_to_labels):
         """
         Remap the semantic segmentation image to the class IDs defined in semantic_class_name_to_id().
         Also, correct the id_to_labels input with the labels from semantic_class_name_to_id() and return it.
@@ -638,16 +641,14 @@ class VisionSensor(BaseSensor):
         Args:
             img (th.Tensor): Semantic segmentation image to remap
             id_to_labels (dict): Dictionary of semantic IDs to class labels
-            image_keys (list[int] or None): Visible IDs computed by the renderer, if available
         Returns:
             th.Tensor: Remapped semantic segmentation image
             dict: Corrected id_to_labels dictionary
         """
         replicator_mapping = self._preprocess_semantic_labels(id_to_labels)
 
-        if image_keys is None:
-            image_keys = th.unique(img).tolist()
-        if not set(image_keys).issubset(replicator_mapping):
+        image_keys = th.unique(img)
+        if not set(image_keys.tolist()).issubset(set(replicator_mapping.keys())):
             log.debug(
                 "Some semantic IDs in the image are not in the id_to_labels mapping. This is a known issue with the replicator and should only affect a few pixels. These pixels will be marked as unlabelled."
             )
@@ -767,7 +768,7 @@ class VisionSensor(BaseSensor):
 
             yield key, value
 
-    def _remap_instance_segmentation(self, img, id_to_labels, id=False, image_keys=None):
+    def _remap_instance_segmentation(self, img, id_to_labels, id=False):
         """Return the remapped instance segmentation image and its visible labels."""
         replicator_mapping = {}
         for key, value in self._iter_instance_labels(id_to_labels, id=id):
@@ -776,18 +777,17 @@ class VisionSensor(BaseSensor):
 
         # This is a temporary fix for the problem where some small number of pixels show up in the image, but not in the info (id_to_labels).
         # We identify these values and mark them as unlabelled.
-        if image_keys is None:
-            image_keys = th.unique(img).tolist()
+        image_keys = th.unique(img)
         for key in image_keys:
-            if str(key) not in id_to_labels:
+            if str(key.item()) not in id_to_labels:
                 value = "unlabelled"
                 self._register_instance(value, id=id)
-                replicator_mapping[key] = value
+                replicator_mapping[key.item()] = value
 
         registry = VisionSensor.INSTANCE_ID_REGISTRY if id else VisionSensor.INSTANCE_REGISTRY
         remapper = VisionSensor.INSTANCE_ID_REMAPPER if id else VisionSensor.INSTANCE_REMAPPER
 
-        if not set(image_keys).issubset(replicator_mapping):
+        if not set(image_keys.tolist()).issubset(set(replicator_mapping.keys())):
             log.warning(
                 "Some instance IDs in the image are not in the id_to_labels mapping. This is a known issue with the replicator and should only affect a few pixels. These pixels will be marked as unlabelled."
             )
