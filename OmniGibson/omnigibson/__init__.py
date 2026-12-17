@@ -3,7 +3,10 @@ import logging
 import os
 import shutil
 import signal
+import subprocess
+import sys
 import tempfile
+import threading
 
 from omnigibson.controllers import REGISTERED_CONTROLLERS
 from omnigibson.envs import Environment
@@ -68,6 +71,35 @@ sim = None  # (this is a singleton so it's okay that it's global)
 # Create and expose a temporary directory for any use cases. It will get destroyed upon omni
 # shutdown by the shutdown function.
 tempdir = tempfile.mkdtemp()
+
+
+def beep():
+    """Play the ready chime on an interactive terminal, or ring its bell as a fallback."""
+    terminal = sys.stderr
+    if terminal is None or not terminal.isatty():
+        return
+
+    player = shutil.which("paplay") or shutil.which("pw-play") or shutil.which("aplay") or shutil.which("afplay")
+    if player is None:
+        print("\a", end="", file=terminal, flush=True)
+        return
+
+    def play():
+        try:
+            result = subprocess.run(
+                [player, os.path.join(root_path, "beep.wav")],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if result.returncode == 0:
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        print("\a", end="", file=terminal, flush=True)
+
+    threading.Thread(target=play, daemon=True).start()
 
 
 def clear(
@@ -194,6 +226,7 @@ signal.signal(signal.SIGINT, shutdown_handler)
 __all__ = [
     "ALL_SENSOR_MODALITIES",
     "app",
+    "beep",
     "cleanup",
     "clear",
     "Environment",

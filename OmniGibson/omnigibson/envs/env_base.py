@@ -153,6 +153,7 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
         # Load this environment
         self.load()
+        og.beep()
 
     def reload(self, configs, overwrite_old=True):
         """
