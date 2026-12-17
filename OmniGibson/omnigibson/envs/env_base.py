@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from collections.abc import Iterable
 from copy import deepcopy
+from itertools import chain
 import os
 
 import gymnasium as gym
@@ -583,6 +584,15 @@ class Environment(gym.Env, GymObservable, Recreatable):
         else:
             env_indices = [int(i) for i in env_indices]
 
+        sensors = (
+            group[i]
+            for group in chain(self._robot_sensor_map.values(), self._ext_sensor_map.values())
+            for i in env_indices
+        )
+        with og.sim.render_backend.camera_batch_observation(sensors):
+            return self._collect_obs(env_indices)
+
+    def _collect_obs(self, env_indices):
         # Pre-allocate result dicts for each requested env
         all_obs = [{} for _ in env_indices]
         all_info = [{} for _ in env_indices]

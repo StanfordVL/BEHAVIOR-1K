@@ -23,7 +23,8 @@ Quality tiers (``preset``), all sharing one megakernel:
 
 import math
 import time
-from functools import cache
+from contextlib import contextmanager
+from functools import cache, lru_cache
 
 import numpy as np
 import warp as wp
@@ -182,11 +183,14 @@ class Settings:
     optical_bounce_survival: wp.float32
     reflection_history: wp.int32
     moved_bodies: wp.array(dtype=wp.bool)
+    motion_body_offsets: wp.array(dtype=wp.int32)
+    motion_body_stride: int
     max_depth: wp.int32
     soft_shadows: wp.int32  # 0: light centre, 1: stochastic point on the light, n>=2: n x n fixed grid
     indirect: wp.int32  # 0: constant ambient, 1: probe grid, 2: path traced
     glossy_sampling: wp.int32  # 0: mirror reflections, 1: GGX-sampled
     seed: wp.int32
+    share_camera_seed: wp.bool
     exposure: wp.float32
     lights_visible: wp.int32
     clamp: wp.float32  # per-sample luminance clamp (fireflies)
@@ -597,6 +601,38 @@ def trace_dynamic_mesh(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) 
     if q.result and q.t < tmax:
         hit.t = q.t
         hit.geom = GEOM_DYNAMIC
+        hit.face = q.face
+        hit.u = q.u
+        hit.v = q.v
+    return hit
+
+
+@wp.func
+def trace_static_and_dynamic(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
+    hit = trace_static_mesh(geo, o, d, tmax)
+    q = wp.mesh_query_ray(geo.mesh[GEOM_DYNAMIC], o, d, hit.t)
+    if q.result and q.t < hit.t:
+        hit.t = q.t
+        hit.geom = GEOM_DYNAMIC
+        hit.face = q.face
+        hit.u = q.u
+        hit.v = q.v
+    return hit
+
+
+@wp.func_native("return nextafterf(value, 3.402823466e38F);")
+def next_trace_distance(value: wp.float32) -> wp.float32: ...
+
+
+@wp.func
+def trace_dynamic_and_static(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
+    hit = trace_dynamic_mesh(geo, o, d, tmax)
+    # The query's upper bound is exclusive. Include equal-distance static hits so they still win ties.
+    cutoff = hit.t if hit.geom < 0 else next_trace_distance(hit.t)
+    q = wp.mesh_query_ray(geo.mesh[GEOM_STATIC], o, d, cutoff)
+    if q.result and q.t <= hit.t and q.t < tmax:
+        hit.t = q.t
+        hit.geom = GEOM_STATIC
         hit.face = q.face
         hit.u = q.u
         hit.v = q.v
@@ -1434,7 +1470,7 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32, reflec
 def camera_media(
     geo: Geometry,
     positions: wp.array(dtype=wp.vec3),
-    seen: wp.array2d(dtype=wp.int32),
+    seen: wp.array2d(dtype=wp.uint32),
     stacks: wp.array(dtype=wp.vec4i),
     counts: wp.array(dtype=wp.int32),
 ):
@@ -1465,8 +1501,14 @@ def camera_media(
             medium = geo.s_medium[face]
         else:
             medium = geo.d_medium[face]
-        if medium >= 0 and seen[camera, medium] == 0:
-            seen[camera, medium] = 1
+        fresh = False
+        if medium >= 0:
+            word = medium // 32
+            bit = wp.uint32(1) << wp.uint32(medium % 32)
+            bits = seen[camera, word]
+            fresh = (bits & bit) == wp.uint32(0)
+            seen[camera, word] = bits | bit
+        if fresh:
             a = corner_pts(geo, mesh, face, 0)
             b = corner_pts(geo, mesh, face, 1)
             c = corner_pts(geo, mesh, face, 2)
@@ -1485,6 +1527,28 @@ def camera_media(
     counts[camera] = wp.where(complete, count, -1)
 
 
+@wp.struct
+class _MixedRayImage:
+    cfg: Settings
+    cam_pos: wp.array(dtype=wp.vec3)
+    initial_media: wp.array(dtype=wp.vec4i)
+    initial_media_count: wp.array(dtype=wp.int32)
+    cam_rot: wp.array(dtype=wp.mat33)
+    cam_tan: wp.array(dtype=wp.float32)
+    width: wp.int32
+    height: wp.int32
+    camera_pack_shift: wp.int32
+    tile_layout: wp.vec3i
+    radiance_out: wp.array3d(dtype=wp.vec3)
+    albedo_out: wp.array3d(dtype=wp.vec3)
+    normal_out: wp.array3d(dtype=wp.vec3)
+    depth_out: wp.array3d(dtype=wp.float32)
+    reflection_id_out: wp.array3d(dtype=wp.int32)
+    filter_normal_out: wp.array3d(dtype=wp.vec3)
+    gloss_out: wp.array3d(dtype=wp.float32)
+    marker_out: wp.array3d(dtype=wp.vec3)
+
+
 # The megakernel otherwise takes all 255 registers (plus stack spills), leaving ~16% occupancy for a latency-bound
 # BVH traversal; capping at 80 trades a few spills for ~3x the resident warps (Rs_int 1080p: 45 -> 28 ms, same image).
 @cache
@@ -1496,6 +1560,8 @@ def _make_render_kernel(
     opaque_limit=4,
     marker_reflections=False,
     split_primary_water=False,
+    interleave_camera_blocks=False,
+    mixed_resolutions=False,
 ):
     @wp.kernel(enable_backward=False, cuda_max_registers=RENDER_MAX_REGISTERS, module="unique")
     def render_kernel(
@@ -1503,23 +1569,48 @@ def _make_render_kernel(
         mats: Materials,
         lights: LightSet,
         grid: ProbeGrid,
-        cfg: Settings,
-        cam_pos: wp.array(dtype=wp.vec3),
-        initial_media: wp.array(dtype=wp.vec4i),
-        initial_media_count: wp.array(dtype=wp.int32),
-        cam_rot: wp.array(dtype=wp.mat33),  # columns: right, up, back (camera looks down -Z)
-        cam_tan: wp.array(dtype=wp.float32),  # tan(vfov / 2)
-        width: wp.int32,
-        height: wp.int32,
-        radiance_out: wp.array(dtype=wp.vec3, ndim=3),
-        albedo_out: wp.array(dtype=wp.vec3, ndim=3),
-        normal_out: wp.array(dtype=wp.vec3, ndim=3),
-        depth_out: wp.array(dtype=wp.float32, ndim=3),
-        reflection_id_out: wp.array3d(dtype=wp.int32),
-        filter_normal_out: wp.array3d(dtype=wp.vec3),
-        gloss_out: wp.array3d(dtype=wp.float32),
-        marker_out: wp.array3d(dtype=wp.vec3),
+        uniform_cfg: Settings,
+        uniform_cam_pos: wp.array(dtype=wp.vec3),
+        uniform_initial_media: wp.array(dtype=wp.vec4i),
+        uniform_initial_media_count: wp.array(dtype=wp.int32),
+        uniform_cam_rot: wp.array(dtype=wp.mat33),  # columns: right, up, back (camera looks down -Z)
+        uniform_cam_tan: wp.array(dtype=wp.float32),  # tan(vfov / 2)
+        uniform_width: wp.int32,
+        uniform_height: wp.int32,
+        uniform_camera_pack_shift: wp.int32,
+        uniform_tile_layout: wp.vec3i,
+        image_jobs: wp.array(dtype=_MixedRayImage),
+        image_blocks: wp.array(dtype=wp.vec2i),
+        uniform_radiance_out: wp.array3d(dtype=wp.vec3),
+        uniform_albedo_out: wp.array3d(dtype=wp.vec3),
+        uniform_normal_out: wp.array3d(dtype=wp.vec3),
+        uniform_depth_out: wp.array3d(dtype=wp.float32),
+        uniform_reflection_id_out: wp.array3d(dtype=wp.int32),
+        uniform_filter_normal_out: wp.array3d(dtype=wp.vec3),
+        uniform_gloss_out: wp.array3d(dtype=wp.float32),
+        uniform_marker_out: wp.array3d(dtype=wp.vec3),
     ):
+        if wp.static(mixed_resolutions):
+            thread = wp.tid()
+            block = image_blocks[thread // RENDER_BLOCK_DIM]
+            job = image_jobs[block[0]]
+            cfg = job.cfg
+            cam_pos, cam_rot, cam_tan = job.cam_pos, job.cam_rot, job.cam_tan
+            initial_media, initial_media_count = job.initial_media, job.initial_media_count
+            width, height, tile_layout = job.width, job.height, job.tile_layout
+            camera_pack_shift = job.camera_pack_shift
+            radiance_out, albedo_out, normal_out = job.radiance_out, job.albedo_out, job.normal_out
+            depth_out, reflection_id_out = job.depth_out, job.reflection_id_out
+            filter_normal_out, gloss_out, marker_out = job.filter_normal_out, job.gloss_out, job.marker_out
+        else:
+            cfg = uniform_cfg
+            cam_pos, cam_rot, cam_tan = uniform_cam_pos, uniform_cam_rot, uniform_cam_tan
+            initial_media, initial_media_count = uniform_initial_media, uniform_initial_media_count
+            width, height, tile_layout = uniform_width, uniform_height, uniform_tile_layout
+            camera_pack_shift = uniform_camera_pack_shift
+            radiance_out, albedo_out, normal_out = uniform_radiance_out, uniform_albedo_out, uniform_normal_out
+            depth_out, reflection_id_out = uniform_depth_out, uniform_reflection_id_out
+            filter_normal_out, gloss_out, marker_out = uniform_filter_normal_out, uniform_gloss_out, uniform_marker_out
         if wp.static(single_sample_pt):
             spp = 1
             indirect = 2
@@ -1540,13 +1631,49 @@ def _make_render_kernel(
             max_opaque_bounces = cfg.max_opaque_bounces
             light_samples_bounce = cfg.light_samples_bounce
             light_samples = cfg.light_samples
-        cam, tile_row, thread_x = wp.tid()
+        if wp.static(mixed_resolutions):
+            camera_groups = tile_layout[0]
+            local_block = block[1] // camera_groups
+            cam = block[1] - local_block * camera_groups
+            local = local_block * RENDER_BLOCK_DIM + thread % RENDER_BLOCK_DIM
+            if local >= tile_layout[2]:
+                return
+            tile_row = local // tile_layout[1]
+            thread_x = local - tile_row * tile_layout[1]
+        elif wp.static(interleave_camera_blocks):
+            # Cycle through camera groups between GPU blocks, keeping neighboring pixels in each warp.
+            thread = wp.tid()
+            camera_groups, row_threads, camera_threads = tile_layout[0], tile_layout[1], tile_layout[2]
+            block = thread // RENDER_BLOCK_DIM
+            local_block = block // camera_groups
+            cam = block - local_block * camera_groups
+            local = local_block * RENDER_BLOCK_DIM + thread % RENDER_BLOCK_DIM
+            if local >= camera_threads:
+                return
+            tile_row = local // row_threads
+            thread_x = local - tile_row * row_threads
+        else:
+            cam, tile_row, thread_x = wp.tid()
         pixel_in_tile = thread_x % RENDER_TILE_PIXELS
-        px = (thread_x // RENDER_TILE_PIXELS) * RENDER_TILE_WIDTH + pixel_in_tile % RENDER_TILE_WIDTH
-        py = tile_row * RENDER_TILE_HEIGHT + pixel_in_tile // RENDER_TILE_WIDTH
+        tile_width = wp.min(RENDER_TILE_WIDTH, RENDER_TILE_PIXELS >> camera_pack_shift)
+        tile_height = RENDER_TILE_HEIGHT
+        if camera_pack_shift > 0:
+            # One warp traces a small tile from each neighboring camera view.
+            cam = (cam << camera_pack_shift) + (pixel_in_tile >> (5 - camera_pack_shift))
+            if cam >= cam_pos.shape[0]:
+                return
+            pixel_in_tile &= (RENDER_TILE_PIXELS >> camera_pack_shift) - 1
+            tile_height = wp.max(1, tile_height >> camera_pack_shift)
+        motion_start = cam * cfg.motion_body_stride
+        if cfg.motion_body_offsets.shape[0] > 0:
+            motion_start = cfg.motion_body_offsets[cam]
+        px = (thread_x // RENDER_TILE_PIXELS) * tile_width + pixel_in_tile % tile_width
+        py = tile_row * tile_height + pixel_in_tile // tile_width
         if px >= width or py >= height:
             return
-        rng = wp.rand_init(cfg.seed, (cam * height + py) * width + px)
+        seed_camera = wp.where(cfg.share_camera_seed, 0, cam)
+        pixel_seed = (seed_camera * height + py) * width + px
+        rng = wp.rand_init(cfg.seed, pixel_seed)
         aspect = wp.float32(width) / wp.float32(height)
         rot = cam_rot[cam]
         total = wp.vec3(0.0)
@@ -1904,9 +2031,9 @@ def _make_render_kernel(
                                         guide_depth = path_len + blocker.t
                                         moving = False
                                         if hit.geom == GEOM_DYNAMIC:
-                                            moving = bool(cfg.moved_bodies[geo.d_body[hit.face]])
+                                            moving = bool(cfg.moved_bodies[motion_start + geo.d_body[hit.face]])
                                         if blocker.geom == GEOM_DYNAMIC:
-                                            moving = moving or cfg.moved_bodies[geo.d_body[blocker.face]]
+                                            moving = moving or cfg.moved_bodies[motion_start + geo.d_body[blocker.face]]
                                         if not moving:
                                             reflection_id = material_of(geo, hit) * mats.base.shape[0] + material_of(
                                                 geo, blocker
@@ -1915,7 +2042,7 @@ def _make_render_kernel(
                 if cfg.reflection_history != 0 and depth == 0 and reflection_id < 0 and s.rough >= 0.05:
                     stable = True
                     if hit.geom == GEOM_DYNAMIC:
-                        stable = not cfg.moved_bodies[geo.d_body[hit.face]]
+                        stable = not cfg.moved_bodies[motion_start + geo.d_body[hit.face]]
                     if stable:
                         # The direct world-space point uses a distinct ID from every virtual mirror surface.
                         material_count = mats.base.shape[0]
@@ -1974,7 +2101,7 @@ def _make_render_kernel(
                         n_lights,
                         r_sel,
                         cfg.seed + 19477,
-                        (cam * height + py) * width + px,
+                        pixel_seed,
                         replicas,
                     )
                 else:
@@ -2253,11 +2380,15 @@ def pose_dynamic_kernel(
     local_nrm: wp.array(dtype=wp.vec3),
     body: wp.array(dtype=wp.int32),
     body_q: wp.array(dtype=wp.transform),
+    moved: wp.array(dtype=wp.bool),
     out_pts: wp.array(dtype=wp.vec3),
     out_nrm: wp.array(dtype=wp.vec3),
 ):
     i = wp.tid()
-    x = body_q[body[i // 3]]
+    body_index = body[i // 3]
+    if moved.shape[0] and not moved[body_index]:
+        return
+    x = body_q[body_index]
     out_pts[i] = wp.transform_point(x, local_pts[i])
     out_nrm[i] = wp.transform_vector(x, local_nrm[i])
 
@@ -2427,13 +2558,22 @@ PRESETS = {
 
 
 def look_at_rotation(pos, target, up=(0.0, 0.0, 1.0)):
+    """Construct a camera basis for one view or for a batch of views."""
     pos, target, up = (np.asarray(x, dtype=np.float64) for x in (pos, target, up))
     back = pos - target
-    back /= np.linalg.norm(back)
+    axis = None if back.ndim == 1 else -1
+    back /= np.linalg.norm(back, axis=axis, keepdims=True)
     right = np.cross(up, back)
-    right /= np.linalg.norm(right)
+    right /= np.linalg.norm(right, axis=axis, keepdims=True)
     true_up = np.cross(back, right)
-    return np.stack([right, true_up, back], axis=1)
+    return np.stack([right, true_up, back], axis=-1)
+
+
+def camera_rotation(camera):
+    rotation = camera.get("ray_rotation")
+    if rotation is None:
+        rotation = look_at_rotation(camera["pos"], camera["look_at"], camera.get("up", (0.0, 0.0, 1.0)))
+    return rotation
 
 
 def _empty(dtype, device):
@@ -2473,6 +2613,127 @@ def _parallel_panes(scene):
     return panes
 
 
+@lru_cache(maxsize=16)
+def _mixed_ray_blocks(device, image_layouts):
+    # Interleave GPU blocks from the different images so small views can share the launch.
+    counts = np.array(
+        [groups * ((threads + RENDER_BLOCK_DIM - 1) // RENDER_BLOCK_DIM) for groups, threads in image_layouts]
+    )
+    images = np.repeat(np.arange(len(counts), dtype=np.int32), counts)
+    starts = np.cumsum(counts) - counts
+    blocks = np.arange(len(images)) - starts[images]
+    order = np.argsort(blocks, kind="stable")
+    return wp.array(np.column_stack((images[order], blocks[order])).astype(np.int32), dtype=wp.vec2i, device=device)
+
+
+class MixedRayBatch:
+    """Trace different camera resolutions in one launch using each image's own buffers."""
+
+    def __init__(self):
+        self._images = []
+        self._after_trace = []
+
+    def add(self, kernel_options, inputs, outputs):
+        if not self._images:
+            self._kernel_options, self._first_inputs, self._first_outputs = kernel_options, inputs, outputs
+        image = _MixedRayImage()
+        for name, value in zip(_MixedRayImage.vars, (*inputs, *outputs), strict=True):
+            setattr(image, name, value)
+        self._images.append(image)
+
+    def after_trace(self, kernel, dim, **kwargs):
+        self._after_trace.append((kernel, dim, kwargs))
+
+    def launch(self, renderer):
+        device = wp.get_device(renderer.device)
+        blocks = _mixed_ray_blocks(
+            device.alias, tuple((image.tile_layout[0], image.tile_layout[2]) for image in self._images)
+        )
+        jobs = wp.array(self._images, dtype=_MixedRayImage, device=device)
+        wp.launch(
+            _make_render_kernel(**self._kernel_options, mixed_resolutions=True),
+            dim=blocks.shape[0] * RENDER_BLOCK_DIM,
+            inputs=[renderer.geo, renderer.mats, renderer.lights, renderer.grid, *self._first_inputs, jobs, blocks],
+            outputs=self._first_outputs,
+            device=device,
+            block_dim=RENDER_BLOCK_DIM,
+        )
+        for kernel, dim, kwargs in self._after_trace:
+            wp.launch(kernel, dim, **kwargs)
+
+
+class CameraTraceGraphCache:
+    """Reuse native ray launches for recurring groups of distinct camera resolutions."""
+
+    def __init__(self):
+        self._geometry = None
+        self._graphs = {}
+        self._candidates = {}
+        self._request = 0
+        self._capture_failed = False
+
+    def launch(self, renderer, signature, camera_inputs, masks, trace, direct):
+        if self._geometry is not renderer.geo.mesh:
+            self._geometry = renderer.geo.mesh
+            self._graphs.clear()
+            self._candidates.clear()
+            self._capture_failed = False
+        # A reconstructed fluid surface replaces pointers used by the ray kernel every frame.
+        if renderer.w_mesh is not None or self._capture_failed:
+            return direct()
+        stream = wp.get_stream(renderer.device)
+        if stream.is_capturing:
+            return direct()
+        active = tuple(mask is not None for mask in masks)
+        stride = next((len(mask) for mask in masks if mask is not None), 0)
+        key = stream.cuda_stream, signature, renderer.lights_visible, active, stride
+        self._request += 1
+        entry = self._graphs.pop(key, None)
+        previous = self._candidates.pop(key, None)
+        full = len(self._graphs) == 16
+        # Keep cycling layouts from repeatedly evicting warmed graphs.
+        if entry is None and (previous is None or (full and self._request - previous > len(self._graphs))):
+            if len(self._candidates) == 16:
+                del self._candidates[next(iter(self._candidates))]
+            self._candidates[key] = self._request
+            return direct()
+
+        packed_masks = None
+        if any(active):
+            data = np.frombuffer(
+                b"".join(mask if mask is not None else bytes(stride) for mask in masks), dtype=np.bool_
+            )
+            packed_masks = wp.array(data, dtype=wp.bool, device=renderer.device)
+        if entry is not None:
+            graph, jobs, stable_inputs, stable_masks = entry
+            for target, source in zip(stable_inputs, camera_inputs[:3], strict=True):
+                wp.copy(target, source)
+            if stride:
+                wp.copy(stable_masks, packed_masks)
+            self._graphs[key] = entry
+        else:
+            # The first call allocated the per-resolution buffers. Keep the input addresses stable for replay.
+            stable_inputs = tuple(wp.clone(array) for array in camera_inputs[:3])
+            mask_views = [
+                (packed_masks[i * stride : (i + 1) * stride] if stride else packed_masks) if enabled else None
+                for i, enabled in enumerate(active)
+            ]
+            try:
+                with wp.ScopedCapture(stream=stream, force_module_load=False) as capture:
+                    jobs = trace((*stable_inputs, *camera_inputs[3:]), mask_views)
+            except RuntimeError:
+                self._capture_failed = True
+                self._graphs.clear()
+                self._candidates.clear()
+                return direct()
+            if full:
+                del self._graphs[next(iter(self._graphs))]
+            graph = capture.graph
+            self._graphs[key] = graph, jobs, stable_inputs, packed_masks
+        wp.capture_launch(graph, stream=stream)
+        return jobs
+
+
 class WarpRenderer:
     def __init__(
         self,
@@ -2505,7 +2766,10 @@ class WarpRenderer:
         self.water_smooth = 3  # neighbour-averaging passes for inferred normals
         self.bake_seconds = 0.0
         self._buffers = {}
-        self._last_body_q = None
+        self._camera_wave_shape = None
+        self._camera_wave_capacities = {}
+        self._camera_wave_views = {}
+        self._last_mesh_poses = None
 
     # -- setup --
     def _build_materials(self, scene, water_ior, water_roughness, approximate_pane_shadows):
@@ -2560,6 +2824,7 @@ class WarpRenderer:
             [getattr(material, "thin_walled", False) for material in mats], dtype=wp.bool, device=dev
         )
         m.outer_coat_ior = wp.array(np.array([x.outer_coat_ior for x in mats], dtype=np.float32), device=dev)
+        self.has_gloss_textures = any(material.tex_gloss >= 0 for material in mats)
         for field in ("tex_diffuse", "tex_gloss", "tex_metal", "tex_normal"):
             setattr(m, field, wp.array(np.array([getattr(x, field) for x in mats], dtype=np.int32), device=dev))
         m.height_bump = wp.array(np.array([x.height_bump for x in mats], dtype=np.bool_), dtype=wp.bool, device=dev)
@@ -2843,6 +3108,7 @@ class WarpRenderer:
             g.s_mat = _empty(wp.int32, dev)
         nd = len(scene.d_pos)
         self.d_mesh = None
+        self._mesh_body_indices, self._mesh_body_triangle_counts = np.unique(scene.d_body, return_counts=True)
         if nd:
             self.d_local = wp.array(scene.d_pos.reshape(-1, 3), dtype=wp.vec3, device=dev)
             self.d_local_n = wp.array(scene.d_nrm.reshape(-1, 3), dtype=wp.vec3, device=dev)
@@ -2871,15 +3137,24 @@ class WarpRenderer:
         if self.d_mesh is None and len(self.scene.d_pos) == 0:
             return
         poses = np.asarray(body_q, np.float32)
-        # Camera captures can share a physics state even when their viewpoints differ.
-        if self.d_mesh is not None and np.array_equal(poses, self._last_body_q):
-            return
+        # Camera and physics-only bodies can move without changing the dynamic render mesh.
+        mesh_poses = poses if len(poses) == len(self._mesh_body_indices) else poses[self._mesh_body_indices]
+        moved = None
+        if self.d_mesh is not None:
+            changed = np.any(mesh_poses != self._last_mesh_poses, axis=1)
+            if not changed.any():
+                return
+            # Skip vertex writes when most of the dynamic mesh held still.
+            if 2 * self._mesh_body_triangle_counts[changed].sum() < len(self.scene.d_pos):
+                mask = np.zeros(len(poses), dtype=bool)
+                mask[self._mesh_body_indices[changed]] = True
+                moved = wp.array(mask, dtype=wp.bool, device=self.device)
         bq = wp.array(poses, dtype=wp.transform, device=self.device)
         n = len(self.scene.d_pos) * 3
         wp.launch(
             pose_dynamic_kernel,
             dim=n,
-            inputs=[self.d_local, self.d_local_n, self.d_body, bq],
+            inputs=[self.d_local, self.d_local_n, self.d_body, bq, moved],
             outputs=[self.d_pts, self.d_nrm],
             device=self.device,
         )
@@ -2899,7 +3174,7 @@ class WarpRenderer:
             )
         else:
             self.d_mesh.refit()
-        self._last_body_q = poses.copy()
+        self._last_mesh_poses = mesh_poses.copy()
 
     def set_water(self, points, indices, normals=None):
         dev = self.device
@@ -3003,7 +3278,32 @@ class WarpRenderer:
         self.probe_count = count
         return self.bake_seconds
 
+    def camera_wave_scratch_shape(self, width, height, count):
+        """Keep temporary RGB storage large enough for the largest wave used at this size."""
+        key = (width, height, self.w_mesh is not None)
+        capacity = max(count, self._camera_wave_capacities.get(key, 0))
+        self._camera_wave_capacities[key] = capacity
+        return capacity, height, width
+
+    @contextmanager
+    def camera_wave_scratch(self, shape):
+        """Share temporary RGB buffers with a larger wave of the same resolution."""
+        previous = self._camera_wave_shape
+        self._camera_wave_shape = shape
+        try:
+            yield
+        finally:
+            self._camera_wave_shape = previous
+
     def _buffer(self, name, shape, dtype):
+        wave = self._camera_wave_shape
+        if wave is not None and shape[1:] == wave[1:] and shape[0] < wave[0]:
+            backing = self._buffer(name, wave, dtype)
+            key = (backing.ptr, shape[0])
+            view = self._camera_wave_views.get(key)
+            if view is None:
+                view = self._camera_wave_views[key] = backing[: shape[0]]
+            return view
         key = (name, shape)
         if key not in self._buffers:
             self._buffers[key] = wp.zeros(shape, dtype=dtype, device=self.device)
@@ -3014,6 +3314,29 @@ class WarpRenderer:
         for index, color in colors.items():
             value = wp.array([color], dtype=wp.vec3, device=self.device)
             wp.copy(self.mats.base, value, dest_offset=index, count=1)
+
+    def prepare_camera_inputs(self, cameras, *, nested_media):
+        """Upload camera optics and find the dielectric volumes enclosing each camera."""
+        device = self.device
+        count = len(cameras)
+        positions = wp.array(np.asarray([c["pos"] for c in cameras], np.float32), dtype=wp.vec3, device=device)
+        rotations = wp.array(
+            np.asarray([camera_rotation(c) for c in cameras], np.float32), dtype=wp.mat33, device=device
+        )
+        tangents = wp.array(
+            np.asarray([math.tan(math.radians(c["fov"]) / 2) for c in cameras], np.float32), device=device
+        )
+        media = self._buffer("initial_media", (count,), wp.vec4i)
+        media_counts = self._buffer("initial_media_count", (count,), wp.int32)
+        if nested_media and self.closed_dielectrics >= 2:
+            # One bit per closed medium keeps scratch small when many cameras share a stage.
+            words = (self.closed_dielectrics + 31) // 32
+            seen = self._buffer("seen_media", (count, words), wp.uint32)
+            seen.zero_()
+            wp.launch(
+                camera_media, count, inputs=[self.geo, positions, seen], outputs=[media, media_counts], device=device
+            )
+        return positions, rotations, tangents, media, media_counts
 
     def render(
         self,
@@ -3026,6 +3349,11 @@ class WarpRenderer:
         return_aovs=False,
         *,
         tonemap=True,
+        camera_inputs=None,
+        camera_capacity=None,
+        pack_camera_rays=False,
+        cameras_per_warp=4,
+        mixed_ray_batch=None,
         **overrides,
     ):
         """Render RGB and optionally return AOVs. With tonemap=False, the RGB result is None."""
@@ -3060,8 +3388,13 @@ class WarpRenderer:
         cfg.reflection_history = int(moved_bodies is not None and cfg.spp == 1)
         if cfg.reflection_history:
             cfg.moved_bodies = moved_bodies
+            cfg.motion_body_stride = int(p.get("reflection_history_body_stride", 0))
+            motion_offsets = p.get("reflection_history_body_offsets")
+            if motion_offsets is not None:
+                cfg.motion_body_offsets = motion_offsets
         cfg.soft_shadows, cfg.indirect, cfg.glossy_sampling = p["soft_shadows"], p["indirect"], p["glossy_sampling"]
         cfg.seed, cfg.exposure, cfg.lights_visible = seed, exposure, int(self.lights_visible)
+        cfg.share_camera_seed = bool(p.get("share_camera_seed", False))
         cfg.clamp = float(p.get("clamp", max(self.max_light_luminance, cfg.ambient_fill)))
         # Limit rare indirect emitter hits before denoising. Keep direct
         # transmission and specular paths at their original intensity.
@@ -3074,37 +3407,37 @@ class WarpRenderer:
         cfg.light_samples_bounce = int(p.get("light_samples_bounce", cfg.light_samples))
         n = len(cameras)
         dev = self.device
-        cam_pos = wp.array(np.array([c["pos"] for c in cameras], np.float32), dtype=wp.vec3, device=dev)
         cfg.nested_media = cfg.indirect == 2 and self.closed_dielectrics >= 2
-        initial_media = self._buffer("initial_media", (n,), wp.vec4i)
-        initial_media_count = self._buffer("initial_media_count", (n,), wp.int32)
-        if cfg.nested_media:
-            seen = self._buffer("seen_media", (n, self.closed_dielectrics), wp.int32)
-            seen.zero_()
-            wp.launch(
-                camera_media,
-                n,
-                inputs=[self.geo, cam_pos, seen],
-                outputs=[initial_media, initial_media_count],
-                device=dev,
-            )
-        cam_rot = wp.array(
-            np.array([look_at_rotation(c["pos"], c["look_at"], c.get("up", (0, 0, 1))) for c in cameras], np.float32),
-            dtype=wp.mat33,
-            device=dev,
-        )
-        cam_tan = wp.array(np.array([math.tan(math.radians(c["fov"]) / 2) for c in cameras], np.float32), device=dev)
+        if camera_inputs is None:
+            camera_inputs = self.prepare_camera_inputs(cameras, nested_media=cfg.nested_media)
+        cam_pos, cam_rot, cam_tan, initial_media, initial_media_count = camera_inputs
         shape = (n, height, width)
-        radiance = self._buffer("radiance", shape, wp.vec3)
-        albedo = self._buffer("albedo", shape, wp.vec3)
-        normal = self._buffer("normal", shape, wp.vec3)
+        # The RGB launch still covers active cameras only. OIDN can replay against the larger buffers.
+        filter_shape = (camera_capacity, height, width) if camera_capacity is not None else shape
+        radiance = self._buffer("radiance", filter_shape, wp.vec3)
+        albedo = self._buffer("albedo", filter_shape, wp.vec3)
+        normal = self._buffer("normal", filter_shape, wp.vec3)
         depth = self._buffer("depth", shape, wp.float32)
         reflection_shape = shape if cfg.reflection_history else (1, 1, 1)
         reflection_id = self._buffer("reflection_id", reflection_shape, wp.int32)
-        guide_shape = shape if cfg.water_receiver_guides else (1, 1, 1)
+        guide_shape = filter_shape if cfg.water_receiver_guides else (1, 1, 1)
         filter_normal = self._buffer("filter_normal", guide_shape, wp.vec3)
-        tile_columns = (width + RENDER_TILE_WIDTH - 1) // RENDER_TILE_WIDTH
-        tile_rows = (height + RENDER_TILE_HEIGHT - 1) // RENDER_TILE_HEIGHT
+        cameras_per_warp = cameras_per_warp if pack_camera_rays else 1
+        if cameras_per_warp not in (1, 4, 8, 32):
+            raise ValueError("RGB ray packing supports one, four, eight, or 32 cameras per warp.")
+        camera_pack_shift = cameras_per_warp.bit_length() - 1
+        tile_width = min(RENDER_TILE_WIDTH, RENDER_TILE_PIXELS // cameras_per_warp)
+        tile_columns = (width + tile_width - 1) // tile_width
+        tile_height = max(1, RENDER_TILE_HEIGHT // cameras_per_warp)
+        tile_rows = (height + tile_height - 1) // tile_height
+        camera_groups = (n + cameras_per_warp - 1) // cameras_per_warp
+        row_threads = tile_columns * RENDER_TILE_PIXELS
+        camera_threads = tile_rows * row_threads
+        interleave_camera_blocks = camera_groups > 1
+        launch_dim = (camera_groups, tile_rows, row_threads)
+        if interleave_camera_blocks:
+            blocks_per_camera = (camera_threads + RENDER_BLOCK_DIM - 1) // RENDER_BLOCK_DIM
+            launch_dim = camera_groups * blocks_per_camera * RENDER_BLOCK_DIM
         use_single_sample_pt = (
             cfg.spp == 1
             and cfg.indirect == 2
@@ -3135,38 +3468,56 @@ class WarpRenderer:
             # Compile away absent mesh queries while keeping the same closest-hit order.
             if self.s_mesh is None and self.d_mesh is not None:
                 trace_ray = trace_dynamic_mesh if self.w_mesh is None else trace_dynamic_and_water
-            elif self.s_mesh is not None and self.d_mesh is None and self.w_mesh is None:
-                trace_ray = trace_static_mesh
-        kernel = _make_render_kernel(
-            use_single_sample_pt,
+            elif self.s_mesh is not None and self.w_mesh is None:
+                if self.d_mesh is None:
+                    trace_ray = trace_static_mesh
+                elif 4 * len(self.scene.d_pos) < len(self.scene.s_pos):
+                    # An early hit in a small moving mesh can prune the much larger static tree.
+                    trace_ray = trace_dynamic_and_static
+                else:
+                    trace_ray = trace_static_and_dynamic
+        kernel_options = dict(
+            single_sample_pt=use_single_sample_pt,
             kit_reflection_budget=bool(use_reflection_budget),
             glossy_direct_resampling=bool(use_single_sample_pt and use_glossy_resampling),
             trace_ray=trace_ray or trace,
             opaque_limit=cfg.max_opaque_bounces if use_single_sample_pt else 4,
             marker_reflections=marker_reflections,
             split_primary_water=split_primary_water,
+            interleave_camera_blocks=interleave_camera_blocks,
         )
-        wp.launch(
-            kernel,
-            dim=(n, tile_rows, tile_columns * RENDER_TILE_PIXELS),
-            inputs=[
-                self.geo,
-                self.mats,
-                self.lights,
-                self.grid,
-                cfg,
-                cam_pos,
-                initial_media,
-                initial_media_count,
-                cam_rot,
-                cam_tan,
-                width,
-                height,
-            ],
-            outputs=[radiance, albedo, normal, depth, reflection_id, filter_normal, gloss, marker_glint],
-            device=dev,
-            block_dim=RENDER_BLOCK_DIM,
-        )
+        trace_inputs = [
+            cfg,
+            cam_pos,
+            initial_media,
+            initial_media_count,
+            cam_rot,
+            cam_tan,
+            width,
+            height,
+            camera_pack_shift,
+            wp.vec3i(camera_groups, row_threads, camera_threads),
+        ]
+        trace_outputs = [radiance, albedo, normal, depth, reflection_id, filter_normal, gloss, marker_glint]
+        if mixed_ray_batch is not None:
+            mixed_ray_batch.add(kernel_options, trace_inputs, trace_outputs)
+        else:
+            wp.launch(
+                _make_render_kernel(**kernel_options),
+                dim=launch_dim,
+                inputs=[
+                    self.geo,
+                    self.mats,
+                    self.lights,
+                    self.grid,
+                    *trace_inputs,
+                    self._buffer("no_mixed_ray_jobs", (0,), _MixedRayImage),
+                    self._buffer("no_mixed_ray_blocks", (0,), wp.vec2i),
+                ],
+                outputs=trace_outputs,
+                device=dev,
+                block_dim=RENDER_BLOCK_DIM,
+            )
         color = radiance
         if p["denoise"] > 0:
             a = self._buffer("tmp_a", shape, wp.vec3)
