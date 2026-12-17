@@ -65,28 +65,28 @@ document.querySelectorAll(".challenge-teaser-player").forEach((player) => {
 <div class="challenge-prize-panel">
   <div class="challenge-prize-total">
     <span><b class="challenge-prize-icon">🏆</b> Total Prize Pool</span>
-    <strong>$11,000</strong>
+    <strong>$16,000</strong>
   </div>
   <div class="challenge-prize-grid">
     <div class="challenge-prize-card challenge-prize-card--first">
       <b class="challenge-prize-icon">🥇</b>
       <span>1st Place</span>
-      <strong>$5,000</strong>
+      <strong>$6,000</strong>
     </div>
     <div class="challenge-prize-card challenge-prize-card--second">
       <b class="challenge-prize-icon">🥈</b>
       <span>2nd Place</span>
-      <strong>$3,000</strong>
+      <strong>$4,000</strong>
     </div>
     <div class="challenge-prize-card challenge-prize-card--third">
       <b class="challenge-prize-icon">🥉</b>
       <span>3rd Place</span>
-      <strong>$2,000</strong>
+      <strong>$3,000</strong>
     </div>
     <div class="challenge-prize-card challenge-prize-card--open">
       <b class="challenge-prize-icon">🌐</b>
       <span>Outstanding Open Source</span>
-      <strong>$1,000</strong>
+      <strong>$3,000</strong>
     </div>
   </div>
 </div>
