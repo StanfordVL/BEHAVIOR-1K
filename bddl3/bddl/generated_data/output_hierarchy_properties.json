@@ -119562,12 +119562,6 @@
                                     "breakable": {},
                                     "disinfectable": {},
                                     "dustyable": {},
-                                    "flammable": {
-                                      "ignition_temperature": 250.0,
-                                      "fire_temperature": 1000.0,
-                                      "heating_rate": 0.04,
-                                      "distance_threshold": 0.2
-                                    },
                                     "grassyable": {},
                                     "heatSource": {
                                       "requires_toggled_on": 1.0,
@@ -141330,6 +141324,7 @@
                                             "nonSubstance": {},
                                             "rigidBody": {},
                                             "rustable": {},
+                                            "sceneObject": {},
                                             "scratchable": {},
                                             "stainable": {},
                                             "stickyable": {},
@@ -141347,6 +141342,7 @@
                                         "nonSubstance": {},
                                         "rigidBody": {},
                                         "rustable": {},
+                                        "sceneObject": {},
                                         "scratchable": {},
                                         "stainable": {},
                                         "stickyable": {},
@@ -141435,6 +141431,7 @@
                                     "nonSubstance": {},
                                     "rigidBody": {},
                                     "rustable": {},
+                                    "sceneObject": {},
                                     "scratchable": {},
                                     "stainable": {},
                                     "stickyable": {},
@@ -142488,12 +142485,6 @@
                                   "abilities": {
                                     "disinfectable": {},
                                     "dustyable": {},
-                                    "flammable": {
-                                      "ignition_temperature": 250.0,
-                                      "fire_temperature": 1000.0,
-                                      "heating_rate": 0.04,
-                                      "distance_threshold": 0.2
-                                    },
                                     "grassyable": {},
                                     "heatSource": {
                                       "requires_toggled_on": 1.0,

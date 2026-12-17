@@ -25,6 +25,7 @@ from omnigibson.utils.asset_utils import get_dataset_path
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.urdfpy_utils import URDF
 from omnigibson.utils.usd_utils import create_primitive_mesh
+from omnigibson.utils.urdf_preprocessing import link_has_dedicated_collision
 # from omnigibson.utils.python_utils import assert_valid_key
 
 # Create module logger
@@ -178,9 +179,9 @@ def _get_visual_objs_from_urdf(urdf_path):
                     obj_file = None if sub_ele.find(".//mesh") is None else sub_ele.find(".//mesh").get("filename")
                     if obj_file is None:
                         log.debug(f"Warning: No obj file found associated with {name}/{visual_mesh_name}!")
-                    assert (
-                        visual_mesh_name not in visual_objs[name]
-                    ), f"Visual mesh name {visual_mesh_name} already exists for link {name}!"
+                    assert visual_mesh_name not in visual_objs[name], (
+                        f"Visual mesh name {visual_mesh_name} already exists for link {name}!"
+                    )
                     visual_objs[name][visual_mesh_name] = obj_file
 
     return visual_objs
@@ -293,7 +294,7 @@ def _force_asset_pipeline_materials(obj_prim, obj_category, obj_model, usd_path,
             mtl_name="OmniGibsonVRayMtl",
             mtl_created_list=mtl_created_list,
         )
-        vray_mat = lazy.omni.isaac.core.utils.prims.get_prim_at_path(mtl_created_list[0])
+        vray_mat = lazy.isaacsim.core.utils.prims.get_prim_at_path(mtl_created_list[0])
 
         # Apply all rendering channels for this material
         for mat_type, mat_file in mtl_info.items():
@@ -1006,6 +1007,72 @@ def _migrate_materials_to_looks(stage):
     return material_path_mapping
 
 
+# Prim types that carry authored geometry in the URDF importer output.
+_GEOM_TYPES = {"Sphere", "Cube", "Cone", "Cylinder", "Mesh"}
+
+
+def resolve_imported_geometry(referenced_wrapper_prim):
+    """Return the single mesh-bearing child under an importer wrapper, or None if it's ambiguous.
+
+    The wrapper's name varies by source format (World for OBJ, Scene for DAE, node_STL_BINARY_* for
+    STL), so we look up the lone Xform child and its "mesh". None means the wrapper should be pruned.
+    """
+    xform_children = [child for child in referenced_wrapper_prim.GetChildren() if child.GetTypeName() == "Xform"]
+    if len(xform_children) != 1:
+        return None
+    child_prim = xform_children[0].GetChild("mesh")
+    if child_prim is None or not child_prim.IsValid():
+        return None
+    return child_prim
+
+
+def _ensure_geom_xform_ops(prim):
+    """Add identity translate/orient/scale xformOps (in canonical order) to a geometry prim if missing.
+
+    5.1 can emit geometry prims with no transform ops, which the downstream AABB re-centering assumes
+    exist. No-op for non-geometry prims.
+    """
+    if prim.GetTypeName() not in _GEOM_TYPES:
+        return
+
+    prop_names = prim.GetPropertyNames()
+    xformable = lazy.pxr.UsdGeom.Xformable(prim)
+
+    if "xformOp:translate" in prop_names:
+        xform_op_translate = lazy.pxr.UsdGeom.XformOp(prim.GetAttribute("xformOp:translate"))
+        if prim.GetAttribute("xformOp:translate").Get() is None:
+            xform_op_translate.Set(lazy.pxr.Gf.Vec3d([0.0, 0.0, 0.0]))
+    else:
+        xform_op_translate = xformable.AddXformOp(
+            lazy.pxr.UsdGeom.XformOp.TypeTranslate, lazy.pxr.UsdGeom.XformOp.PrecisionDouble, ""
+        )
+        xform_op_translate.Set(lazy.pxr.Gf.Vec3d([0.0, 0.0, 0.0]))
+
+    if "xformOp:orient" in prop_names:
+        xform_op_orient = lazy.pxr.UsdGeom.XformOp(prim.GetAttribute("xformOp:orient"))
+        if prim.GetAttribute("xformOp:orient").Get() is None:
+            xform_op_orient.Set(lazy.pxr.Gf.Quatd(1.0, lazy.pxr.Gf.Vec3d([0.0, 0.0, 0.0])))
+    else:
+        xform_op_orient = xformable.AddXformOp(
+            lazy.pxr.UsdGeom.XformOp.TypeOrient, lazy.pxr.UsdGeom.XformOp.PrecisionDouble, ""
+        )
+        xform_op_orient.Set(lazy.pxr.Gf.Quatd(1.0, lazy.pxr.Gf.Vec3d([0.0, 0.0, 0.0])))
+
+    if "xformOp:scale" in prop_names:
+        xform_op_scale = lazy.pxr.UsdGeom.XformOp(prim.GetAttribute("xformOp:scale"))
+        if prim.GetAttribute("xformOp:scale").Get() is None:
+            xform_op_scale.Set(lazy.pxr.Gf.Vec3d([1.0, 1.0, 1.0]))
+    else:
+        xform_op_scale = xformable.AddXformOp(
+            lazy.pxr.UsdGeom.XformOp.TypeScale, lazy.pxr.UsdGeom.XformOp.PrecisionDouble, ""
+        )
+        xform_op_scale.Set(lazy.pxr.Gf.Vec3d([1.0, 1.0, 1.0]))
+
+    ordered_ops = xformable.GetOrderedXformOps()
+    if not ordered_ops:
+        xformable.SetXformOpOrder([xform_op_translate, xform_op_orient, xform_op_scale])
+
+
 def convert_urdf_to_usd(
     urdf_path,
     obj_category,
@@ -1150,15 +1217,25 @@ def convert_urdf_to_usd(
         parent_path = parent_prim.GetPath()
         grandparent_path = parent_path.GetParentPath()
 
-        # Find the child prim - it's actually away at a reference. There should be exactly one.
+        # The child is usually behind one reference, but 5.1 can emit a direct primitive collider (no reference).
         references = parent_prim.GetPrimStack()[0].referenceList.prependedItems
-        assert len(references) == 1, f"{parent_path} is not a reference!"
+        if not references:
+            for prim_to_update in lazy.pxr.Usd.PrimRange(parent_prim):
+                _ensure_geom_xform_ops(prim_to_update)
+            continue
+        assert len(references) == 1, f"Expected exactly one reference for {parent_path}, got {len(references)}"
         referenced_wrapper_path_str = str(references[0].primPath)
         referenced_wrapper_prim = side_stage.GetPrimAtPath(referenced_wrapper_path_str)
         assert referenced_wrapper_prim.IsValid()
 
-        child_prim = referenced_wrapper_prim.GetChild("World").GetChild("mesh")
-        assert child_prim.IsValid()
+        # Wrapper name varies by mesh format, so resolve the geometry name-agnostically.
+        child_prim = resolve_imported_geometry(referenced_wrapper_prim)
+        if child_prim is None:
+            # No mesh child for this link; drop the wrapper.
+            del side_stage.GetRootLayer().GetPrimAtPath(grandparent_path).nameChildren[parent_path.name]
+            continue
+        for prim_to_update in lazy.pxr.Usd.PrimRange(child_prim):
+            _ensure_geom_xform_ops(prim_to_update)
         child_path = child_prim.GetPath()
 
         # Duplicate the properties on the parent prim onto the child.
@@ -1180,9 +1257,6 @@ def convert_urdf_to_usd(
 
         # Move the child prim to the parent's path.
         assert lazy.pxr.Sdf.CopySpec(side_stage.GetRootLayer(), child_path, side_stage.GetRootLayer(), parent_path)
-
-        # Delete the child's original path
-        del side_stage.GetRootLayer().GetPrimAtPath(child_path.GetParentPath()).nameChildren[child_path.name]
 
     # Migrate materials from /meshes to /Looks before deleting the meshes hierarchy
     # This is necessary for IsaacSim 5.1+ where materials are now placed under /meshes
@@ -1211,9 +1285,9 @@ def convert_urdf_to_usd(
         references = possible_referrer.GetPrimStack()[0].referenceList.prependedItems
         if references:
             assert possible_referrer.GetName() in ["visuals", "collisions"]
-            assert (
-                len(references) == 1
-            ), f"Expected exactly one reference for {possible_referrer.GetPath()}, got {len(references)}"
+            assert len(references) == 1, (
+                f"Expected exactly one reference for {possible_referrer.GetPath()}, got {len(references)}"
+            )
             referrer_path = possible_referrer.GetPath()
             referee_path = references[0].primPath
             # Isaac Sim's URDF importer emits a placeholder `visuals` /
@@ -1509,9 +1583,9 @@ def _add_meta_links_to_urdf(urdf_path, obj_category, obj_model, dataset_root):
         metadata = json.load(f)
 
     # Pop meta links
-    assert not (
-        "links" in metadata and "meta_links" in metadata
-    ), "Only expected one of links and meta_links to be found in metadata, but found both!"
+    assert not ("links" in metadata and "meta_links" in metadata), (
+        "Only expected one of links and meta_links to be found in metadata, but found both!"
+    )
 
     if "meta_links" in metadata:
         # Rename meta links, e.g. from "fillable" to "container"
@@ -1529,17 +1603,17 @@ def _add_meta_links_to_urdf(urdf_path, obj_category, obj_model, dataset_root):
         log.debug("meta_links:", meta_links)
         for parent_link_name, child_link_attrs in meta_links.items():
             for meta_link_name, ml_attrs in child_link_attrs.items():
-                assert (
-                    meta_link_name in _ALLOWED_META_TYPES
-                ), f"meta_link_name {meta_link_name} not in {_ALLOWED_META_TYPES}"
+                assert meta_link_name in _ALLOWED_META_TYPES, (
+                    f"meta_link_name {meta_link_name} not in {_ALLOWED_META_TYPES}"
+                )
 
                 for ml_id, attrs_list in ml_attrs.items():
                     # If the attrs list is a dictionary (legacy format), convert it to a list
                     if isinstance(attrs_list, dict):
                         keys = [int(k) for k in attrs_list.keys()]
-                        assert set(keys) == set(
-                            range(len(keys))
-                        ), f"Expected keys to be 0-indexed integers, but got {keys}"
+                        assert set(keys) == set(range(len(keys))), (
+                            f"Expected keys to be 0-indexed integers, but got {keys}"
+                        )
                         int_key_dict = {int(k): v for k, v in attrs_list.items()}
                         attrs_list = [int_key_dict[i] for i in range(len(keys))]
 
@@ -1552,9 +1626,9 @@ def _add_meta_links_to_urdf(urdf_path, obj_category, obj_model, dataset_root):
                             # For non-attachment meta links, we expect only one instance per type
                             # E.g. heatsource_leftstove_0, heatsource_rightstove_0, but not heatsource_leftstove_1
                             if meta_link_name != "attachment":
-                                assert (
-                                    len(attrs_list) == 1
-                                ), f"Expected only one instance for meta_link {meta_link_name}_{ml_id}, but found {len(attrs_list)}"
+                                assert len(attrs_list) == 1, (
+                                    f"Expected only one instance for meta_link {meta_link_name}_{ml_id}, but found {len(attrs_list)}"
+                                )
 
                         for i, attrs in enumerate(attrs_list):
                             pos = th.as_tensor(attrs["position"])
@@ -1564,9 +1638,9 @@ def _add_meta_links_to_urdf(urdf_path, obj_category, obj_model, dataset_root):
                             # If the meta link is created based on the orientation of the first mesh that is a cone, we need to rotate it by 180 degrees
                             # because the cone is pointing in the wrong direction.
                             if meta_link_name == "particleapplier" and attrs["type"] == "cone":
-                                assert (
-                                    len(attrs_list) == 1
-                                ), f"Expected only one instance for meta_link {meta_link_name}_{ml_id}, but found {len(attrs_list)}"
+                                assert len(attrs_list) == 1, (
+                                    f"Expected only one instance for meta_link {meta_link_name}_{ml_id}, but found {len(attrs_list)}"
+                                )
                                 quat = T.quat_multiply(quat, T.axisangle2quat(th.tensor([math.pi, 0.0, 0.0])))
 
                             # Create meta link
@@ -2075,11 +2149,22 @@ def get_collision_approximation_for_urdf(
     col_mesh_rel_folder = "meshes/collision"
     col_mesh_folder = pathlib.Path(urdf_dir) / col_mesh_rel_folder
     col_mesh_folder.mkdir(exist_ok=True, parents=True)
+
     for link in root.findall("link"):
         link_name = link.attrib["name"]
         old_cols = link.findall("collision")
         # Completely skip this link if this a link to explicitly skip or we have no collision tags
         if link_name in ignore_links or len(old_cols) == 0:
+            continue
+
+        # Keep an existing collision proxy instead of regenerating a hull; coacd/convex links override.
+        if (
+            link_name not in coacd_links
+            and link_name not in convex_links
+            and link_name not in visual_only_links
+            and link_has_dedicated_collision(link)
+        ):
+            print(f"Preserving provided collision for link {link_name} (dedicated collision found)...")
             continue
 
         print(f"Generating collision approximation for link {link_name}...")
@@ -2124,9 +2209,9 @@ def get_collision_approximation_for_urdf(
 
                     # OmniGibson requires unit-bbox collision meshes, so here we do that scaling
                     bounding_box = processed_collision_mesh.bounding_box.extents
-                    assert all(
-                        x > 0 for x in bounding_box
-                    ), f"Bounding box extents are not all positive: {bounding_box}"
+                    assert all(x > 0 for x in bounding_box), (
+                        f"Bounding box extents are not all positive: {bounding_box}"
+                    )
                     collision_scale = 1.0 / bounding_box
                     collision_scale_matrix = th.eye(4)
                     collision_scale_matrix[:3, :3] = th.diag(th.as_tensor(collision_scale))
@@ -2204,9 +2289,9 @@ def generate_urdf_for_mesh(
         asset_path = pathlib.Path(asset_path)
 
     # Validate that the filename starts with a letter. Isaac 4.5 has issues if you don't do this.
-    assert asset_path.stem[
-        0
-    ].isalpha(), f"Invalid asset path: {asset_path}. Isaac Sim expects the filename to start with a letter."
+    assert asset_path.stem[0].isalpha(), (
+        f"Invalid asset path: {asset_path}. Isaac Sim expects the filename to start with a letter."
+    )
 
     # Create directory structure
     if not overwrite:

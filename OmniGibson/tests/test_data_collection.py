@@ -8,9 +8,15 @@ import os
 
 import omnigibson as og
 from omnigibson.envs import HDF5CollectionWrapper, HDF5PlaybackWrapper, LeRobotPlaybackWrapper, LeRobotDataWrapper
+from omnigibson.envs.data_wrapper import (
+    _align_scene_object_states_with_recorded_schema,
+    _is_system_particle_template_info,
+    _is_system_particle_template_name,
+)
 from omnigibson.envs.hdf5_data_wrapper import HDF5DataWrapper
 from omnigibson.macros import gm
 from omnigibson.objects import DatasetObject
+from omnigibson.systems.macro_particle_system import MacroPhysicalParticleSystem
 
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
@@ -40,6 +46,91 @@ class _MinimalHDF5Wrapper(HDF5DataWrapper):
         self.max_state_size = 0
         self.current_transitions = dict()
         self.checkpoint_rollback_trajs = None
+
+
+def test_system_particle_template_transition_helpers():
+    system_names = {"diced__head_cabbage"}
+    template_info = {
+        "class_module": "omnigibson.objects.usd_object",
+        "class_name": "USDObject",
+        "args": {
+            "name": "diced__head_cabbage_template",
+            "category": "diced__head_cabbage",
+            "relative_prim_path": "/diced__head_cabbage/template",
+            "usd_path": "/workspace/OmniGibson/omnigibson/data/og_dataset/systems/diced__head_cabbage/rflakn/usd/rflakn.usd",
+        },
+    }
+    normal_object_info = {
+        "class_module": "omnigibson.objects.dataset_object",
+        "class_name": "DatasetObject",
+        "args": {
+            "name": "diced__head_cabbage_1",
+            "category": "diced__head_cabbage",
+            "relative_prim_path": "/diced__head_cabbage_1",
+        },
+    }
+
+    assert _is_system_particle_template_info(template_info, system_names)
+    assert not _is_system_particle_template_info(normal_object_info, system_names)
+    assert _is_system_particle_template_name("diced__head_cabbage_template", system_names)
+    assert not _is_system_particle_template_name("diced__head_cabbage_1", system_names)
+
+
+def test_macro_physical_particle_system_update_handles_waits_for_physics_view(monkeypatch):
+    system = MacroPhysicalParticleSystem.__new__(MacroPhysicalParticleSystem)
+    system.particles_view = "stale_view"
+
+    mock_sim = MagicMock()
+    mock_sim.is_playing.return_value = False
+    mock_sim.physics_backend.physics_sim_view = MagicMock()
+    monkeypatch.setattr(og, "sim", mock_sim)
+
+    system.update_handles()
+
+    assert system.particles_view is None
+    mock_sim.physics_backend.physics_sim_view.create_rigid_body_view.assert_not_called()
+
+    system.particles_view = "stale_view"
+    mock_sim.is_playing.return_value = True
+    mock_sim.physics_backend.physics_sim_view = None
+
+    system.update_handles()
+
+    assert system.particles_view is None
+
+
+def test_align_scene_object_states_with_recorded_schema_marks_serialized_states():
+    class RecordedState:
+        pass
+
+    class ExtraState:
+        pass
+
+    obj = MagicMock()
+    obj.states = {
+        RecordedState: MagicMock(stateful=True),
+        ExtraState: MagicMock(stateful=True),
+    }
+    scene = MagicMock()
+    scene.object_registry.return_value = obj
+    recorded_scene_file = {
+        "state": {
+            "registry": {
+                "object_registry": {
+                    "toaster_91": {
+                        "non_kin": {
+                            "RecordedState": {},
+                        },
+                    },
+                },
+            },
+        },
+    }
+
+    _align_scene_object_states_with_recorded_schema(scene=scene, recorded_scene_file=recorded_scene_file)
+
+    assert set(obj.states) == {RecordedState, ExtraState}
+    assert obj._recorded_non_kin_state_names == {"RecordedState"}
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +249,7 @@ def test_lerobot_obs_mapping_proprio():
         "robot::fetch:proprio::proprio": _MockGymSpace((12,)),
     }
 
-    mapping, features = LeRobotDataWrapper.get_lerobot_obs_mapping(mock_env, fps=30)
+    mapping, features = LeRobotDataWrapper.get_lerobot_obs_mapping(mock_env)
 
     assert "robot::fetch:proprio::proprio" in mapping
     assert mapping["robot::fetch:proprio::proprio"] == "observation.state"
@@ -173,7 +264,7 @@ def test_lerobot_obs_mapping_rgb():
         "robot::fetch:eef_link:Camera:0::rgb": _MockGymSpace((128, 128, 4)),
     }
 
-    mapping, features = LeRobotDataWrapper.get_lerobot_obs_mapping(mock_env, fps=30)
+    mapping, features = LeRobotDataWrapper.get_lerobot_obs_mapping(mock_env)
 
     assert mapping["robot::fetch:eef_link:Camera:0::rgb"] == "observation.rgb.eef_link_camera_0"
     key = "observation.rgb.eef_link_camera_0"
@@ -188,7 +279,7 @@ def test_lerobot_obs_mapping_depth():
         "robot::fetch:eef_link:Camera:0::depth_linear": _MockGymSpace((128, 128)),
     }
 
-    mapping, features = LeRobotDataWrapper.get_lerobot_obs_mapping(mock_env, fps=30)
+    mapping, features = LeRobotDataWrapper.get_lerobot_obs_mapping(mock_env)
 
     assert "observation.depth_linear.eef_link_camera_0" in features
     assert features["observation.depth_linear.eef_link_camera_0"]["dtype"] == "video"
@@ -206,7 +297,8 @@ def test_lerobot_obs_mapping_depth():
 
 def test_should_save_current_episode():
     mock_env = MagicMock()
-    mock_env.task.success = False
+    # task.success is a (num_envs,) bool tensor post-#2001 vector-env refactor.
+    mock_env.task.success = th.tensor([False])
 
     wrapper = _MinimalHDF5Wrapper(hdf5_file=MagicMock())
     wrapper.env = mock_env
@@ -233,7 +325,7 @@ def test_should_save_current_episode():
         {"obs": {"proprio": th.zeros(2)}},
         {"action": th.zeros(2), "reward": 0.0, "terminated": True, "truncated": False},
     ]
-    mock_env.task.success = True
+    mock_env.task.success = th.tensor([True])
     assert wrapper.should_save_current_episode
 
 
@@ -244,7 +336,7 @@ def test_flush_current_traj_counter():
     with h5py.File(path, "w") as f:
         wrapper = _MinimalHDF5Wrapper(hdf5_file=f)
         mock_env = MagicMock()
-        mock_env.task.success = False
+        mock_env.task.success = th.tensor([False])
         wrapper.env = mock_env
         wrapper.only_successes = False
         f.create_group("data")
@@ -350,7 +442,7 @@ def test_collection_basic():
     for _ in range(2):
         env.reset()
         for _ in range(3):
-            env.step(env.robots[0].action_space.sample())
+            env.step(env.scene.robots[0].action_space.sample())
 
     env.save_data()
 
@@ -378,30 +470,30 @@ def test_collection_with_transitions():
 
     env.reset()
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     obj = DatasetObject(name="banana", category="banana")
     env.scene.add_object(obj)
     obj.set_position(th.ones(3, dtype=th.float32) * 10.0)
 
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     env.scene.remove_object(obj)
 
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     water = env.scene.get_system("water")
     water.generate_particles(positions=th.rand(5, 3, dtype=th.float32) * 10.0)
 
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     env.scene.clear_system("water")
 
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     env.save_data()
 
@@ -428,27 +520,27 @@ def test_collection_checkpoint_rollback():
 
     env.reset()
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     env.update_checkpoint()
-    robot_eef_state = {arm: env.robots[0].get_eef_position(arm=arm) for arm in env.robots[0].arm_names}
+    robot_eef_state = {arm: env.scene.robots[0].get_eef_position(arm=arm) for arm in env.scene.robots[0].arm_names}
 
-    env.step(env.robots[0].action_space.sample())
+    env.step(env.scene.robots[0].action_space.sample())
 
     water = env.scene.get_system("water")
     water.generate_particles(positions=th.rand(10, 3, dtype=th.float32) * 10.0)
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
 
     env.rollback_to_checkpoint()
 
     assert "water" not in env.scene.active_systems
 
     for arm, pos in robot_eef_state.items():
-        assert th.all(th.isclose(pos, env.robots[0].get_eef_position(arm=arm))).item()
+        assert th.all(th.isclose(pos, env.scene.robots[0].get_eef_position(arm=arm))).item()
 
     for _ in range(2):
-        env.step(env.robots[0].action_space.sample())
+        env.step(env.scene.robots[0].action_space.sample())
     env.save_data()
 
     with h5py.File(collect_hdf5_path, "r") as f:
@@ -482,7 +574,7 @@ def test_hdf5_playback_and_dataset():
     for _ in range(2):
         env.reset()
         for _ in range(3):
-            env.step(env.robots[0].action_space.sample())
+            env.step(env.scene.robots[0].action_space.sample())
 
     env.save_data()
 
@@ -540,9 +632,9 @@ def test_hdf5_playback_and_dataset():
 
                         if "rgb" in obs_key:
                             expected_shape = (obs_data.shape[0], 3, img_h, img_w)
-                            assert (
-                                obs_data.shape == expected_shape
-                            ), f"Demo {demo_idx} obs {obs_key}: expected {expected_shape}, got {obs_data.shape}"
+                            assert obs_data.shape == expected_shape, (
+                                f"Demo {demo_idx} obs {obs_key}: expected {expected_shape}, got {obs_data.shape}"
+                            )
                             if (
                                 "external_sensor0" not in obs_key
                                 and "eef_link_camera_0" not in obs_key
@@ -554,9 +646,9 @@ def test_hdf5_playback_and_dataset():
                                 )
                         elif "depth_linear" in obs_key:
                             expected_shape = (obs_data.shape[0], 3, img_h, img_w)
-                            assert (
-                                obs_data.shape == expected_shape
-                            ), f"Demo {demo_idx} obs {obs_key}: expected {expected_shape}, got {obs_data.shape}"
+                            assert obs_data.shape == expected_shape, (
+                                f"Demo {demo_idx} obs {obs_key}: expected {expected_shape}, got {obs_data.shape}"
+                            )
                             if "eef_link_camera_0" not in obs_key and "eyes_camera_0" not in obs_key:
                                 assert False, (
                                     f"Demo {demo_idx} obs {obs_key} has unexpected depth_linear key (expected one of: "
@@ -601,7 +693,7 @@ def test_lerobot_playback_and_dataset():
     for _ in range(2):
         env.reset()
         for _ in range(3):
-            env.step(env.robots[0].action_space.sample())
+            env.step(env.scene.robots[0].action_space.sample())
 
     env.save_data()
 
@@ -666,9 +758,9 @@ def test_lerobot_playback_and_dataset():
     ):
         assert key in batch
         expected_shape = (batch_size, *shape)
-        assert (
-            batch[key].shape == expected_shape
-        ), f"Expected key [{key}] to have shape {expected_shape}, but got {batch[key].shape}"
+        assert batch[key].shape == expected_shape, (
+            f"Expected key [{key}] to have shape {expected_shape}, but got {batch[key].shape}"
+        )
 
     # Validate metadata
     assert dataset.meta.info["omnigibson_git_hash"] is not None

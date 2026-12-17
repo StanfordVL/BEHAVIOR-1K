@@ -35,7 +35,7 @@ def test_teleop():
 
     # Create the environment
     env = og.Environment(configs=cfg)
-    robot = env.robots[0]
+    robot = env.scene.robots[0]
     env.reset()
     teleop_action = TeleopAction()
     start_base_pose = robot.get_position_orientation()
@@ -57,9 +57,9 @@ def test_teleop():
         env.step(action)
     cur_base_pose = robot.get_position_orientation()
     assert cur_base_pose[0][0] - start_base_pose[0][0] > 0.02, "robot base not moving forward"
-    assert (
-        quat2euler(cur_base_pose[1])[2] - quat2euler(start_base_pose[1])[2] > 0.02
-    ), "robot base not rotating counter-clockwise"
+    assert quat2euler(cur_base_pose[1])[2] - quat2euler(start_base_pose[1])[2] > 0.02, (
+        "robot base not rotating counter-clockwise"
+    )
 
     # Clear the sim
     og.clear()

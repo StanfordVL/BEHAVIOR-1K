@@ -1,0 +1,13 @@
+# X3 water + rice (fix round 2): three pots in ONE run (mixed / rice only / water only) so "neither leaks more than
+# alone" is a per-run G rule; geometric spawn clearance; PhysX reference; launch + leak_inject negative controls.
+# FINAL plan, Generated from physics_suite/plans/x3_water_rice.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: d4316fd56fa14abd
+name: x3_water_rice
+requirement: 'Fluid + granular in one container (64 tasks): stable, both counts conserved, no extra leaking.'
+timeout_s: 1800
+runs:
+  - {case: x3_water_rice, checkouts: [main], backends: [newton], grid: {mode: [trio]}, params: {duration: 20, voxel: 0.05, container: stockpot}, repeat: 3}
+  - {case: x3_water_rice, checkouts: [main], backends: [physx], grid: {mode: [trio]}, params: {duration: 20, voxel: 0.05, container: stockpot}}
+  - {case: x3_water_rice, checkouts: [main], backends: [newton], grid: {negative_control: [launch]}, params: {duration: 2, voxel: 0.05, container: stockpot, mode: trio}, expect: fail, fail_rules: [H3], why: 'negative control: the mixed pot''s water launched at 30 m/s'}
+  - {case: x3_water_rice, checkouts: [main], backends: [newton], grid: {negative_control: [leak_inject]}, params: {duration: 2, voxel: 0.05, container: stockpot, mode: trio}, expect: fail, fail_rules: [G1, G2], why: 'negative control: 10% of the mixed pot''s rice and water spawned outside it (extra leak of ~10 pp)'}
+  - {case: x3_water_rice, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {duration: 10, voxel: 0.05, container: stockpot, mode: both, kit_fluid_patch: true, kit_fluid_mode: beads}, expect: info, why: 'rendered RGB video (render=kit, one pot): not a gate'}

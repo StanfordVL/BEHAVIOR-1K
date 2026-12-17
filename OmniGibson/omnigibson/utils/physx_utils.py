@@ -159,16 +159,16 @@ def create_physx_particleset_pointinstancer(
 
         # Create point instancer scope
         prim_path = f"{particle_system_path}/{name}"
-        assert not stage.GetPrimAtPath(
-            prim_path
-        ), f"Cannot create an instancer scope, scope already exists at {prim_path}!"
+        assert not stage.GetPrimAtPath(prim_path), (
+            f"Cannot create an instancer scope, scope already exists at {prim_path}!"
+        )
         stage.DefinePrim(prim_path, "Scope")
 
         # Create point instancer
         instancer_prim_path = f"{prim_path}/instancer"
-        assert not stage.GetPrimAtPath(
-            instancer_prim_path
-        ), f"Cannot create a PointInstancer prim, prim already exists at {instancer_prim_path}!"
+        assert not stage.GetPrimAtPath(instancer_prim_path), (
+            f"Cannot create a PointInstancer prim, prim already exists at {instancer_prim_path}!"
+        )
         instancer = lazy.pxr.UsdGeom.PointInstancer.Define(stage, instancer_prim_path)
 
         is_isosurface = (
@@ -209,9 +209,9 @@ def create_physx_particleset_pointinstancer(
         velocities = th.zeros((n_particles, 3)) if velocities is None else velocities
         angular_velocities = th.zeros((n_particles, 3)) if angular_velocities is None else angular_velocities
         scales = th.ones((n_particles, 3)) if scales is None else scales
-        assert (
-            particle_mass is not None or particle_density is not None
-        ), "Either particle mass or particle density must be specified when creating particle instancer!"
+        assert particle_mass is not None or particle_density is not None, (
+            "Either particle mass or particle density must be specified when creating particle instancer!"
+        )
         particle_mass = 0.0 if particle_mass is None else particle_mass
         particle_density = 0.0 if particle_density is None else particle_density
 
@@ -273,12 +273,10 @@ def apply_force_at_pos(prim, force, pos):
         force = force.cpu().numpy()
     if isinstance(pos, th.Tensor):
         pos = pos.cpu().numpy()
-    prim_id = lazy.pxr.PhysicsSchemaTools.sdfPathToInt(prim.prim_path)
-    og.sim.psi.apply_force_at_pos(og.sim.stage_id, prim_id, force, pos)
+    og.sim.physics_backend.apply_force_at_pos(prim.prim_path, force, pos)
 
 
 def apply_torque(prim, foward_vect, roll_torque_scalar):
     if isinstance(foward_vect, th.Tensor):
         foward_vect = foward_vect.cpu().numpy()
-    prim_id = lazy.pxr.PhysicsSchemaTools.sdfPathToInt(prim.prim_path)
-    og.sim.psi.apply_torque(og.sim.stage_id, prim_id, foward_vect * roll_torque_scalar)
+    og.sim.physics_backend.apply_torque(prim.prim_path, foward_vect * roll_torque_scalar)

@@ -1,0 +1,13 @@
+# X2 wipe water off a table with a cloth towel (Newton VBD cloth, #2400, on main). PhysX: not run (#2042).
+# FINAL plan, Generated from physics_suite/plans/x2_wipe.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: a85b0d3ecdddef41
+name: x2_wipe
+requirement: Wiping a wet table with a towel removes the water; none goes through the tabletop.
+timeout_s: 3600
+runs:
+  - {case: x2_wipe, checkouts: [main], backends: [newton], grid: {render: [none]}, params: {}, repeat: 2}
+  - {case: x2_wipe, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: x2_wipe, checkouts: [main], backends: [newton], grid: {render: [none], remover: [false]}, params: {}, repeat: 2}
+  - {case: x2_wipe, checkouts: [main], backends: [newton], grid: {render: [none], speed: [0.0]}, params: {}, expect: fail, fail_rules: [G1], why: 'negative control: towel does not move'}
+  - {case: x2_wipe, checkouts: [main], backends: [newton], grid: {render: [none], press: [-0.05]}, params: {hold_tol_m: 0.01}, expect: fail, fail_rules: [G2], why: 'negative control: towel wipes 5 cm above the table (with the remover)'}
+  - {case: x2_wipe, checkouts: [main], backends: [newton], grid: {render: [none], press: [-0.05], remover: [false]}, params: {hold_tol_m: 0.01}, expect: fail, fail_rules: [G5], why: 'negative control: towel wipes 5 cm above the table, never within contact range of the water'}

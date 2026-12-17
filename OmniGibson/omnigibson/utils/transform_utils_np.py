@@ -1134,11 +1134,11 @@ def get_orientation_diff_in_radian(orn0, orn1):
     Returns:
         orn_diff (float): orientation difference in radian
     """
-    vec0 = quat2axisangle(orn0)
-    vec0 /= np.linalg.norm(vec0)
-    vec1 = quat2axisangle(orn1)
-    vec1 /= np.linalg.norm(vec1)
-    return np.arccos(np.dot(vec0, vec1))
+    # Compute the difference quaternion
+    diff_quat = quat_distance(orn0, orn1)
+
+    # The magnitude of the axis-angle vector is the rotation angle
+    return np.linalg.norm(quat2axisangle(diff_quat))
 
 
 def get_pose_error(target_pose, current_pose):
@@ -1200,8 +1200,10 @@ def vecs2axisangle(vec0, vec1):
     vec0 = normalize(vec0, axis=-1)
     vec1 = normalize(vec1, axis=-1)
 
-    # Get cross product for direction of angle, and multiply by arcos of the dot product which is the angle
-    return np.cross(vec0, vec1) * np.arccos((vec0 * vec1).sum(-1, keepdims=True))
+    # Get the normalized axis of rotation, and multiply by arccos of the dot product which is the angle
+    axis = normalize(np.cross(vec0, vec1), axis=-1)
+    angle = np.arccos((vec0 * vec1).sum(-1, keepdims=True))
+    return axis * angle
 
 
 def vecs2quat(vec0, vec1, normalized=False):

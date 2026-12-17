@@ -40,10 +40,6 @@ def main(random_selection=False, headless=False, short_exec=False):
     # Load the environment
     env = og.Environment(configs=cfg)
 
-    # Allow user to move camera more easily
-    if not gm.HEADLESS:
-        og.sim.enable_viewer_camera_teleoperation()
-
     KeyboardEventHandler.add_keyboard_callback(
         key=lazy.carb.input.KeyboardInput.ESCAPE,
         callback_fn=lambda: og.shutdown(),

@@ -12,6 +12,7 @@ from bddl import predicates as bddl_predicates
 from bddl.predicates import Predicate
 
 import omnigibson as og
+import omnigibson.utils.transform_utils as T
 from omnigibson import object_states
 from omnigibson.macros import create_module_macros
 from omnigibson.object_states.factory import _KINEMATIC_STATE_SET, get_system_states
@@ -283,22 +284,22 @@ def _populate_input_output_objects_systems(og_recipe, input_synsets, output_syns
         (input_synsets, output_synsets), ("input_objects", "output_objects"), ("input_systems", "output_systems")
     ):
         for synset, count in synsets.items():
-            assert (
-                get_knowledge_base().get_synset(synset).is_leaf
-            ), f"Synset {synset} must be a leaf node in the taxonomy!"
+            assert get_knowledge_base().get_synset(synset).is_leaf, (
+                f"Synset {synset} must be a leaf node in the taxonomy!"
+            )
             if is_substance_synset(synset):
                 og_recipe[system_key].append(get_system_name_by_synset(synset))
             else:
                 obj_categories = [c.name for c in get_knowledge_base().get_synset(synset).categories]
-                assert (
-                    len(obj_categories) == 1
-                ), f"Object synset {synset} must map to exactly one object category! Now: {obj_categories}."
+                assert len(obj_categories) == 1, (
+                    f"Object synset {synset} must map to exactly one object category! Now: {obj_categories}."
+                )
                 og_recipe[obj_key][obj_categories[0]] = count
 
     # Assert only one of output_objects or output_systems is not None
-    assert (
-        len(og_recipe["output_objects"]) == 0 or len(og_recipe["output_systems"]) == 0
-    ), "Recipe can only generate output objects or output systems, but not both!"
+    assert len(og_recipe["output_objects"]) == 0 or len(og_recipe["output_systems"]) == 0, (
+        "Recipe can only generate output objects or output systems, but not both!"
+    )
 
 
 def _populate_input_output_states(og_recipe, input_states, output_states):
@@ -317,56 +318,56 @@ def _populate_input_output_states(og_recipe, input_states, output_states):
                 first_synset, second_synset = synset_split
 
             # Assert the first synset is an object because the systems don't have any states.
-            assert (
-                get_knowledge_base().get_synset(first_synset).is_leaf
-            ), f"Input/output state synset {first_synset} must be a leaf node in the taxonomy!"
-            assert not is_substance_synset(
-                first_synset
-            ), f"Input/output state synset {first_synset} must be applied to an object, not a substance!"
+            assert get_knowledge_base().get_synset(first_synset).is_leaf, (
+                f"Input/output state synset {first_synset} must be a leaf node in the taxonomy!"
+            )
+            assert not is_substance_synset(first_synset), (
+                f"Input/output state synset {first_synset} must be applied to an object, not a substance!"
+            )
             obj_categories = [c.name for c in get_knowledge_base().get_synset(first_synset).categories]
-            assert (
-                len(obj_categories) == 1
-            ), f"Input/output state synset {first_synset} must map to exactly one object category! Now: {obj_categories}."
+            assert len(obj_categories) == 1, (
+                f"Input/output state synset {first_synset} must map to exactly one object category! Now: {obj_categories}."
+            )
             first_obj_category = obj_categories[0]
 
             if second_synset is None:
                 for sc in state_conditions:
                     state_class = PREDICATE_TO_STATE[sc.predicate]
-                    assert issubclass(
-                        state_class, AbsoluteObjectState
-                    ), f"Input/output state type {sc.predicate.__name__} must be a unary state!"
+                    assert issubclass(state_class, AbsoluteObjectState), (
+                        f"Input/output state type {sc.predicate.__name__} must be a unary state!"
+                    )
                     og_recipe[states_key][first_obj_category]["unary"].append((state_class, sc.value))
             else:
-                assert (
-                    get_knowledge_base().get_synset(second_synset).is_leaf
-                ), f"Input/output state synset {second_synset} must be a leaf node in the taxonomy!"
+                assert get_knowledge_base().get_synset(second_synset).is_leaf, (
+                    f"Input/output state synset {second_synset} must be a leaf node in the taxonomy!"
+                )
                 if is_substance_synset(second_synset):
                     second_obj_category = get_system_name_by_synset(second_synset)
                     is_substance = True
                 else:
                     obj_categories = [c.name for c in get_knowledge_base().get_synset(second_synset).categories]
-                    assert (
-                        len(obj_categories) == 1
-                    ), f"Input/output state synset {second_synset} must map to exactly one object category! Now: {obj_categories}."
+                    assert len(obj_categories) == 1, (
+                        f"Input/output state synset {second_synset} must map to exactly one object category! Now: {obj_categories}."
+                    )
                     second_obj_category = obj_categories[0]
                     is_substance = False
 
                 for sc in state_conditions:
                     state_class = PREDICATE_TO_STATE[sc.predicate]
-                    assert issubclass(
-                        state_class, RelativeObjectState
-                    ), f"Input/output state type {sc.predicate.__name__} must be a binary state!"
-                    assert is_substance == (
-                        state_class in get_system_states()
-                    ), f"Input/output state type {sc.predicate.__name__} system state inconsistency found!"
+                    assert issubclass(state_class, RelativeObjectState), (
+                        f"Input/output state type {sc.predicate.__name__} must be a binary state!"
+                    )
+                    assert is_substance == (state_class in get_system_states()), (
+                        f"Input/output state type {sc.predicate.__name__} system state inconsistency found!"
+                    )
                     if is_substance:
                         og_recipe[states_key][first_obj_category]["binary_system"].append(
                             (state_class, second_obj_category, sc.value)
                         )
                     else:
-                        assert (
-                            states_key != "output_states"
-                        ), f"Output state type {sc.predicate.__name__} can only be used in input states!"
+                        assert states_key != "output_states", (
+                            f"Output state type {sc.predicate.__name__} can only be used in input states!"
+                        )
                         og_recipe[states_key][first_obj_category]["binary_object"].append(
                             (state_class, second_obj_category, sc.value)
                         )
@@ -377,9 +378,9 @@ def _populate_filter_categories(og_recipe, filter_name, synsets):
     if synsets is not None:
         og_recipe[f"{filter_name}_categories"] = set()
         for synset in synsets:
-            assert (
-                get_knowledge_base().get_synset(synset).is_leaf
-            ), f"Synset {synset} must be a leaf node in the taxonomy!"
+            assert get_knowledge_base().get_synset(synset).is_leaf, (
+                f"Synset {synset} must be a leaf node in the taxonomy!"
+            )
             assert not is_substance_synset(synset), f"Synset {synset} must be applied to an object, not a substance!"
             for category in [c.name for c in get_knowledge_base().get_synset(synset).categories]:
                 og_recipe[f"{filter_name}_categories"].add(category)
@@ -452,9 +453,9 @@ def translate_bddl_washer_rule_to_og_washer_rule(washer_rule):
         else:
             solvent_names = []
             for solvent in solvents:
-                assert (
-                    get_knowledge_base().get_synset(solvent).is_leaf
-                ), f"Synset {solvent} must be a leaf node in the taxonomy!"
+                assert get_knowledge_base().get_synset(solvent).is_leaf, (
+                    f"Synset {solvent} must be a leaf node in the taxonomy!"
+                )
                 assert is_substance_synset(solvent), f"Synset {solvent} must be a substance synset!"
                 solvent_name = get_system_name_by_synset(solvent)
                 solvent_names.append(solvent_name)
@@ -463,14 +464,15 @@ def translate_bddl_washer_rule_to_og_washer_rule(washer_rule):
 
 
 class BDDLSampler:
-    def __init__(self, env, activity_conditions, object_scope):
+    def __init__(self, env, env_idx, activity_conditions, object_scope):
         # Avoid circular imports here
         from omnigibson.scenes.traversable_scene import TraversableScene
 
         # Store internal variables from inputs
         self._env = env
-        self._scene_model = self._env.scene.scene_model if isinstance(self._env.scene, TraversableScene) else None
-        self._agent = self._env.robots[0]
+        self._scene = env.scenes[env_idx]
+        self._scene_model = self._scene.scene_model if isinstance(self._scene, TraversableScene) else None
+        self._agent = self._scene.robots[0]
 
         self._compiled_task = None
         self._activity_conditions = activity_conditions
@@ -601,8 +603,8 @@ class BDDLSampler:
         og.sim.play()
         try:
             # Update the scene to include the latest robots / objects
-            self._env.scene.update_initial_file()
-            self._env.scene.reset()
+            self._scene.update_initial_file()
+            self._scene.reset()
 
             error_msg = self._sample_initial_conditions()
             if error_msg:
@@ -620,7 +622,7 @@ class BDDLSampler:
                 log.error(error_msg)
                 return False, error_msg
 
-            self._env.scene.update_initial_file()
+            self._scene.update_initial_file()
 
             return True, None
         finally:
@@ -643,7 +645,7 @@ class BDDLSampler:
                         f"You have assigned room type for [{obj_synset}], but [{obj_synset}] is sampleable. "
                         f"Only non-sampleable (scene) objects can have room assignment."
                     )
-                if self._scene_model is not None and room_type not in self._env.scene.seg_map.room_sem_name_to_ins_name:
+                if self._scene_model is not None and room_type not in self._scene.seg_map.room_sem_name_to_ins_name:
                     # Missing room type
                     return f"Room type [{room_type}] missing in scene [{self._scene_model}]."
                 if room_type not in self._room_type_to_object_instance:
@@ -894,13 +896,11 @@ class BDDLSampler:
                     }
 
                 room_insts = (
-                    [None]
-                    if self._scene_model is None
-                    else self._env.scene.seg_map.room_sem_name_to_ins_name[room_type]
+                    [None] if self._scene_model is None else self._scene.seg_map.room_sem_name_to_ins_name[room_type]
                 )
                 for room_inst in room_insts:
                     # A list of scene objects that satisfy the requested categories
-                    room_objs = self._env.scene.object_registry("in_rooms", room_inst, default_val=[])
+                    room_objs = self._scene.object_registry("in_rooms", room_inst, default_val=[])
                     scene_objs = [
                         obj
                         for obj in room_objs
@@ -971,8 +971,8 @@ class BDDLSampler:
                         rigid_conditions = [c for c in conditions_to_sample if c[2].prim_type != PrimType.CLOTH]
                         cloth_conditions = [c for c in conditions_to_sample if c[2].prim_type == PrimType.CLOTH]
                         conditions_to_sample = list(
-                            reversed(sorted(rigid_conditions, key=lambda x: th.prod(x[2].aabb_extent)))
-                        ) + list(reversed(sorted(cloth_conditions, key=lambda x: th.prod(x[2].aabb_extent))))
+                            reversed(sorted(rigid_conditions, key=lambda x: T.prod3(x[2].aabb_extent)))
+                        ) + list(reversed(sorted(cloth_conditions, key=lambda x: T.prod3(x[2].aabb_extent))))
 
                         # Sample!
                         for condition, positive, entity, child_scope_name in conditions_to_sample:
@@ -1001,9 +1001,9 @@ class BDDLSampler:
                             log.warning(log_msg)
 
                             # Record the result for the child object
-                            assert (
-                                parent_obj_name not in problematic_objs[child_scope_name]
-                            ), f"Multiple kinematic relationships attempted for pair {condition.body}"
+                            assert parent_obj_name not in problematic_objs[child_scope_name], (
+                                f"Multiple kinematic relationships attempted for pair {condition.body}"
+                            )
                             problematic_objs[child_scope_name][parent_obj_name] = success
                             # If any condition fails for this candidate object, skip
                             if not success:
@@ -1182,7 +1182,7 @@ class BDDLSampler:
                     ps.name for s in [_so] + sorted(_so.descendants, key=lambda x: x.name) for ps in s.particle_systems
                 ][0]
                 self._object_scope[obj_inst] = (
-                    None if obj_inst in self._future_obj_instances else self._env.scene.get_system(system_name)
+                    None if obj_inst in self._future_obj_instances else self._scene.get_system(system_name)
                 )
             else:
                 _so = get_knowledge_base().get_synset(obj_synset)
@@ -1272,7 +1272,7 @@ class BDDLSampler:
                 from omnigibson.objects.dataset_object import DatasetObject
 
                 simulator_obj = DatasetObject(
-                    name=f"{category}_{len(self._env.scene.objects)}",
+                    name=f"{category}_{len(self._scene.objects)}",
                     category=category,
                     model=model,
                     prim_type=(
@@ -1285,7 +1285,7 @@ class BDDLSampler:
                 num_new_obj += 1
 
                 # Load the object into the simulator
-                self._env.scene.add_object(simulator_obj)
+                self._scene.add_object(simulator_obj)
 
                 # Set these objects to be far-away locations
                 simulator_obj.set_position_orientation(
@@ -1317,9 +1317,9 @@ class BDDLSampler:
         Returns:
             None or str: If successful, returns None. Otherwise, returns an error message
         """
-        ground_goal_state_options = self._compiled_task.ground_goal_state_options
-        num_options = ground_goal_state_options.size(0)
-        ground_goal_state_options = ground_goal_state_options[random.sample(range(num_options), num_options)]
+        # ground_goal_state_options is list[list[HEAD]] post-#2040; shuffle a copy of the outer list
+        ground_goal_state_options = list(self._compiled_task.ground_goal_state_options)
+        random.shuffle(ground_goal_state_options)
         log.debug(("number of ground_goal_state_options", len(ground_goal_state_options)))
         num_goal_condition_set_to_test = 10
 
@@ -1372,8 +1372,8 @@ class BDDLSampler:
                         rigid_conditions = [c for c in conditions_to_sample if c[2].prim_type != PrimType.CLOTH]
                         cloth_conditions = [c for c in conditions_to_sample if c[2].prim_type == PrimType.CLOTH]
                         conditions_to_sample = list(
-                            reversed(sorted(rigid_conditions, key=lambda x: th.prod(x[2].aabb_extent)))
-                        ) + list(reversed(sorted(cloth_conditions, key=lambda x: th.prod(x[2].aabb_extent))))
+                            reversed(sorted(rigid_conditions, key=lambda x: T.prod3(x[2].aabb_extent)))
+                        ) + list(reversed(sorted(cloth_conditions, key=lambda x: T.prod3(x[2].aabb_extent))))
 
                     # Sample!
                     for condition, positive, entity, child_scope_name in conditions_to_sample:
@@ -1445,11 +1445,11 @@ class BDDLSampler:
                                 break
                         if not success:
                             # Update object registry because we just assigned in_rooms to newly imported objects
-                            self._env.scene.object_registry.update(keys=["in_rooms"])
+                            self._scene.object_registry.update(keys=["in_rooms"])
                             return f"Sampleable object conditions failed: {condition.STATE_NAME} {condition.body}"
 
         # Update object registry because we just assigned in_rooms to newly imported objects
-        self._env.scene.object_registry.update(keys=["in_rooms"])
+        self._scene.object_registry.update(keys=["in_rooms"])
 
         # One more sim step to make sure the object states are propagated correctly
         # E.g. after sampling Filled.set_value(True), Filled.get_value() will become True only after one step
