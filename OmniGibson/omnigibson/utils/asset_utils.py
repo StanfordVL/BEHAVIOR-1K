@@ -11,7 +11,6 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from copy import deepcopy
-from functools import lru_cache
 from pathlib import Path
 from urllib.request import urlretrieve
 import zipfile
@@ -183,14 +182,6 @@ def get_model_path(category_name, model_name, dataset_name="behavior-1k-assets")
     return os.path.join(category_path, model_name)
 
 
-@lru_cache(maxsize=8)
-def _list_system_categories(categories_path, mtime_ns, include_cloth):
-    categories = [f for f in os.listdir(categories_path) if not is_dot_file(f)]
-    if include_cloth:
-        categories.append("cloth")
-    return tuple(sorted(categories))
-
-
 def get_all_system_categories(include_cloth=False):
     """
     Get OmniGibson all system categories
@@ -204,8 +195,10 @@ def get_all_system_categories(include_cloth=False):
     behavior_1k_assets_path = get_dataset_path("behavior-1k-assets")
     categories_path = os.path.join(behavior_1k_assets_path, "systems")
 
-    # Called once per system at scene load (thousands of times with many envs); list the directory only when it changed
-    return list(_list_system_categories(categories_path, os.stat(categories_path).st_mtime_ns, include_cloth))
+    categories = [f for f in os.listdir(categories_path) if not is_dot_file(f)]
+    if include_cloth:
+        categories.append("cloth")
+    return sorted(categories)
 
 
 def get_all_object_categories():

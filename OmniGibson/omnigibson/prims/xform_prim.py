@@ -22,11 +22,6 @@ from omnigibson.utils.usd_utils import (
 # Create module logger
 logger = create_module_logger(module_name=__name__)
 
-# Parent-frame poses computed by _set_xform_properties(), keyed by the exact world pose and parent world transform they
-# came from: the scenes of a vector env load the same objects at the same temporary pose, so the same inputs repeat
-_PARENT_POSES = dict()
-_PARENT_POSES_MAX = 10000
-
 
 class XFormPrim(BasePrim):
     """
@@ -156,21 +151,8 @@ class XFormPrim(BasePrim):
                 xform_op_rot = lazy.pxr.UsdGeom.XformOp(self._prim.GetAttribute("xformOp:orient"))
             xformable.SetXformOpOrder([xform_op_translate, xform_op_rot, xform_op_scale])
 
-        # Same as XFormPrim.set_position_orientation(self, current_position, current_orientation), with the parent-frame
-        # pose looked up when these exact inputs were seen before. This creates its own editing_usd context.
-        parent_world_transform = get_world_pose_with_scale(str(self._prim.GetParent().GetPath()))
-        key = (
-            str(current_position.device),
-            th.cat([current_position, current_orientation, parent_world_transform.flatten()]).cpu().numpy().tobytes(),
-        )
-        parent_pose = _PARENT_POSES.get(key)
-        if parent_pose is None:
-            parent_pose = self._world_to_parent_pose(current_position, current_orientation, parent_world_transform)
-            if len(_PARENT_POSES) >= _PARENT_POSES_MAX:
-                _PARENT_POSES.clear()
-            # Kept on the CPU: only their values are written (via tolist())
-            _PARENT_POSES[key] = tuple(x.cpu() for x in parent_pose)
-        self._set_parent_pose_attributes(*parent_pose)
+        # This creates its own editing_usd context.
+        XFormPrim.set_position_orientation(self, position=current_position, orientation=current_orientation)
         new_position, new_orientation = self.get_position_orientation()
         r1 = T.quat2mat(current_orientation)
         r2 = T.quat2mat(new_orientation)
@@ -242,46 +224,24 @@ class XFormPrim(BasePrim):
 
         # If the current pose is not in parent frame, convert to parent frame since that's what we can set.
         if frame != "parent":
-            parent_world_transform = get_world_pose_with_scale(str(self._prim.GetParent().GetPath()))
-            position, orientation = self._world_to_parent_pose(position, orientation, parent_world_transform)
+            world_transform = T.pose2mat((position, orientation))
+            parent_path = str(self._prim.GetParent().GetPath())
+            parent_world_transform = get_world_pose_with_scale(parent_path)
 
-        self._set_parent_pose_attributes(position, orientation)
+            local_transform = th.linalg.inv_ex(parent_world_transform).inverse @ world_transform
+            local_transform[:3, :3] /= th.linalg.norm(
+                local_transform[:3, :3], dim=0
+            )  # unscale local transform's rotation
 
-    def _world_to_parent_pose(self, position, orientation, parent_world_transform):
-        """
-        Converts a world-frame pose of this prim into its parent's frame.
+            # Check that the local transform consists only of a position, scale and rotation
+            product = local_transform[:3, :3] @ local_transform[:3, :3].T
+            assert th.allclose(product, th.diag(th.diag(product)), atol=1e-3), (
+                f"{self._prim.GetPath()} local transform is not orthogonal."
+            )
 
-        Args:
-            position (th.tensor): (x,y,z) world position, float32 on og.sim.device
-            orientation (th.tensor): (x,y,z,w) world quaternion, float32 on og.sim.device
-            parent_world_transform (th.tensor): (4, 4) world transform of the parent, with scale
+            # Return the local pose
+            position, orientation = T.mat2pose(local_transform)
 
-        Returns:
-            2-tuple:
-                - th.tensor: (x,y,z) position in the parent frame
-                - th.tensor: (x,y,z,w) quaternion orientation in the parent frame
-        """
-        world_transform = T.pose2mat((position, orientation))
-        local_transform = th.linalg.inv_ex(parent_world_transform).inverse @ world_transform
-        local_transform[:3, :3] /= th.linalg.norm(local_transform[:3, :3], dim=0)  # unscale local transform's rotation
-
-        # Check that the local transform consists only of a position, scale and rotation
-        product = local_transform[:3, :3] @ local_transform[:3, :3].T
-        assert th.allclose(product, th.diag(th.diag(product)), atol=1e-3), (
-            f"{self._prim.GetPath()} local transform is not orthogonal."
-        )
-
-        # Return the local pose
-        return T.mat2pose(local_transform)
-
-    def _set_parent_pose_attributes(self, position, orientation):
-        """
-        Writes this prim's parent-frame pose to its translate and orient xform ops.
-
-        Args:
-            position (th.tensor): (x,y,z) position in the parent frame
-            orientation (th.tensor): (x,y,z,w) quaternion orientation in the parent frame
-        """
         # Assert validity of the orientation
         assert math.isclose(th.norm(orientation).item(), 1, abs_tol=1e-3), (
             f"{self.prim_path} desired orientation {orientation} is not a unit quaternion."

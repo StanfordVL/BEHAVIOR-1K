@@ -122,10 +122,6 @@ def clear(
     # First let the simulator clear everything it owns.
     sim._partial_clear()
 
-    # Load-time caches (prepared asset files, mesh volume / COM, parent-frame poses) only skip repeated work, but must
-    # not outlive the scenes they were built for
-    _clear_load_caches()
-
     physics_backend.after_clear()
     sim = None
 
@@ -139,17 +135,6 @@ def clear(
     assert sim.device == init_kwargs["device"], (
         f"Device changed from {init_kwargs['device']} to {sim.device} after clear."
     )
-
-
-def _clear_load_caches():
-    """Empties the module-level caches that loading fills (see og.clear())"""
-    from omnigibson.objects import usd_object
-    from omnigibson.prims import xform_prim
-    from omnigibson.utils import usd_utils
-
-    usd_object._PREPARED_USDS.clear()
-    usd_utils._MESH_VOLUME_AND_COM.clear()
-    xform_prim._PARENT_POSES.clear()
 
 
 def cleanup(*args, **kwargs):

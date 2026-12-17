@@ -272,15 +272,6 @@ def _load_texture_unit(path, size=None):
 
 
 @functools.lru_cache(maxsize=512)
-def _texture_mean_luminance(path):
-    """Mean of the texture at ``path`` in PIL's "L" mode, in [0, 1]. Cached: every copy of an asset reads the same maps"""
-    from PIL import Image, ImageStat
-
-    with Image.open(path) as image:
-        return ImageStat.Stat(image.convert("L")).mean[0] / 255.0
-
-
-@functools.lru_cache(maxsize=512)
 def _bake_vray_maps(diffuse_path, reflection_path, glossiness_path):
     """(albedo uint8 RGBA, metallic, roughness) for a VRay material, or None if it has no real reflection layer."""
     try:
@@ -314,12 +305,17 @@ def _with_vray_reflection(props, prim):
     if not paths:
         return props
     if "metalness" in paths:
+        from PIL import Image, ImageStat
+
         # A reflection map is not a metalness map: even dielectrics reflect.
         # Preserve the authored base texture and reduce the PBR maps to scalars for ViewerRTX.
         try:
-            converted = dict(props, metallic=_texture_mean_luminance(paths["metalness"]))
+            with Image.open(paths["metalness"]) as image:
+                metallic = ImageStat.Stat(image.convert("L")).mean[0] / 255.0
+            converted = dict(props, metallic=metallic)
             if converted.get("roughness") is None and "glossiness" in paths:
-                converted["roughness"] = 1.0 - _texture_mean_luminance(paths["glossiness"])
+                with Image.open(paths["glossiness"]) as image:
+                    converted["roughness"] = 1.0 - ImageStat.Stat(image.convert("L")).mean[0] / 255.0
             return converted
         except (OSError, ValueError):
             pass  # Use the legacy reflection approximation when the authored maps cannot be loaded.
@@ -376,31 +372,23 @@ def _viewer_color_for_mesh(mesh):
 
 
 def _fan_triangulate_faces(counts, indices, flip_winding, selected_face_indices=None):
-    """
-    (faces (T, 3) int32, corner_indices (3T,) int32): fan triangles (0, k, k + 1) of the selected faces, in face order,
-    with their positions in @indices; reversed if @flip_winding. Both are (0,)-shaped if there is no triangle.
-    """
-    counts = np.asarray(counts, dtype=np.int64).reshape(-1)
-    indices = np.asarray(indices)
-    starts = np.cumsum(counts) - counts
-    n_tris = np.maximum(counts - 2, 0)
-    if selected_face_indices is not None:
-        selected = np.zeros(len(counts), dtype=bool)
-        wanted = np.fromiter((int(i) for i in selected_face_indices), dtype=np.int64)
-        selected[wanted[(wanted >= 0) & (wanted < len(counts))]] = True
-        n_tris = np.where(selected, n_tris, 0)
-    total = int(n_tris.sum())
-    if total == 0:
-        return np.array([], dtype=np.int32), np.array([], dtype=np.int32)
-    face_of_tri = np.repeat(np.arange(len(counts)), n_tris)
-    # k = 1 .. count - 2 within each face
-    k = np.arange(total) - np.repeat(np.cumsum(n_tris) - n_tris, n_tris) + 1
-    cursor = starts[face_of_tri]
-    corners = np.stack([cursor, cursor + k, cursor + k + 1], axis=1)
-    if flip_winding:
-        corners = corners[:, ::-1]
-    faces = indices[corners]
-    return faces.astype(np.int32), corners.reshape(-1).astype(np.int32)
+    selected_face_indices = set(selected_face_indices) if selected_face_indices is not None else None
+    faces = []
+    corner_indices = []
+    cursor = 0
+    for face_idx, count in enumerate(counts):
+        face = indices[cursor : cursor + count]
+        if selected_face_indices is None or face_idx in selected_face_indices:
+            for tri_idx in range(1, count - 1):
+                tri = [face[0], face[tri_idx], face[tri_idx + 1]]
+                corners = [cursor, cursor + tri_idx, cursor + tri_idx + 1]
+                if flip_winding:
+                    tri = tri[::-1]
+                    corners = corners[::-1]
+                faces.append(tri)
+                corner_indices.extend(corners)
+        cursor += count
+    return np.array(faces, dtype=np.int32), np.array(corner_indices, dtype=np.int32)
 
 
 def _load_uvs(prim, points, indices, counts):

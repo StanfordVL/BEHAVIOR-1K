@@ -73,18 +73,6 @@ m.FIRE_EMITTER_HEIGHT_RATIO = 0.4  # z-height of generated fire relative to its 
 # Counter that assigns each flow emitter a unique layer number so emitters don't interfere.
 _EMITTER_LAYER_COUNTER = 1
 
-# Results of _prepare_to_load, keyed by _prepare_to_load_cache_key(): the same asset loaded into many scenes (e.g. one per
-# vector env) is decrypted and pre-processed once, and every object references the same prepared file (so USD also
-# reads it once)
-_PREPARED_USDS = dict()
-
-
-def _as_key(value):
-    """Hashable, exact form of a load config value (None, bool, number, list or tensor)"""
-    if value is None or isinstance(value, (bool, str)):
-        return value
-    return tuple(th.as_tensor(value).detach().cpu().double().flatten().tolist())
-
 
 class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
     """
@@ -226,24 +214,10 @@ class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
         pre-applying ArticulationRootAPI at the correct location."""
         usd_path = self._usd_path
 
-        source_path = self._usd_path.replace(".usd", ".encrypted.usd") if self._encrypted else usd_path
-        self.check_hash(source_path)
-
-        key = self._prepare_to_load_cache_key(source_path)
-        cached = _PREPARED_USDS.get(key)
-        if cached is not None and os.path.exists(cached["usd_path"]):
-            # Same result as running the steps below again: the same prepared file and the same load config updates
-            if cached["scale"] is not None:
-                self._load_config["scale"] = cached["scale"].clone()
-            self._load_config["kinematic_only"] = cached["kinematic_only"]
-            if cached["articulated_prefix"]:
-                self._relative_prim_path = f"/articulated__{self.name}"
-            return cached["usd_path"]
-
-        relative_prim_path = self._relative_prim_path
         if self._encrypted:
             # Create a temporary file to store the decrytped asset, load it, and then delete it
-            encrypted_filename = source_path
+            encrypted_filename = self._usd_path.replace(".usd", ".encrypted.usd")
+            self.check_hash(encrypted_filename)
             basename = os.path.basename(self._usd_path)
             tempdir_path = tempfile.mkdtemp(basename, dir=og.tempdir)
             usd_path = os.path.join(tempdir_path, f"{basename}.usd")
@@ -263,45 +237,12 @@ class USDObject(EntityPrim, Registerable, metaclass=ABCMeta):
             lazy.pxr.UsdUtils.ModifyAssetPaths(side_stage.GetRootLayer(), _update_path)
             side_stage.Save()
             del side_stage
+        else:
+            self.check_hash(usd_path)
 
         usd_path = self._preapply_articulation_root(usd_path)
 
-        scale = self._load_config.get("scale", None)
-        _PREPARED_USDS[key] = {
-            "usd_path": usd_path,
-            "scale": scale.clone() if isinstance(scale, th.Tensor) else None,
-            "kinematic_only": self._load_config["kinematic_only"],
-            "articulated_prefix": self._relative_prim_path != relative_prim_path,
-        }
         return usd_path
-
-    def _prepare_to_load_cache_key(self, source_path):
-        """
-        Everything the result of _prepare_to_load depends on. Subclasses whose _apply_usd_hotfixes or
-        _get_preapply_scale read other attributes must add them here.
-
-        Args:
-            source_path (str): The asset file that is loaded (the encrypted file if @self._encrypted).
-
-        Returns:
-            tuple: Hashable key
-        """
-        stat = os.stat(source_path)
-        return (
-            type(self),
-            source_path,
-            stat.st_mtime_ns,
-            stat.st_size,
-            self._encrypted,
-            self.fixed_base,
-            _as_key(self._load_config.get("scale", None)),
-            _as_key(self._load_config.get("kinematic_only", None)),
-            bool(self._load_config.get("self_collisions", False)),
-            self._relative_prim_path.startswith("/controllable"),
-            self._relative_prim_path.startswith("/articulated__"),
-            type(og.sim.physics_backend),
-            str(og.sim.device),
-        )
 
     def _get_preapply_scale(self, default_prim):
         """
