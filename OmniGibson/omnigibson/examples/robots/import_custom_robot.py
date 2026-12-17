@@ -14,7 +14,6 @@ from addict import Dict
 import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
-from omnigibson.macros import gm
 from omnigibson.utils.asset_conversion_utils import (
     _add_xform_properties,
     _space_string_to_tensor,
@@ -23,9 +22,6 @@ from omnigibson.utils.asset_conversion_utils import (
 )
 from omnigibson.utils.python_utils import assert_valid_key
 from omnigibson.utils.usd_utils import create_joint, create_primitive_mesh
-
-# Make sure flatcache is NOT used so we write directly to USD
-gm.ENABLE_FLATCACHE = False
 
 
 _DOCSTRING = """
@@ -335,9 +331,9 @@ def create_rigid_prim(stage, link_prim_path):
     """
     # Make sure link prim does NOT already exist (this should be a new link)
     link_prim_exists = stage.GetPrimAtPath(link_prim_path).IsValid()
-    assert (
-        not link_prim_exists
-    ), f"Cannot create new link because there already exists a link at prim path {link_prim_path}!"
+    assert not link_prim_exists, (
+        f"Cannot create new link because there already exists a link at prim path {link_prim_path}!"
+    )
 
     # Manually create a new prim (specified offset)
     link_prim = lazy.pxr.UsdGeom.Xform.Define(stage, link_prim_path).GetPrim()
@@ -384,22 +380,24 @@ def add_sensor(stage, root_prim, sensor_type, link_name, parent_link_name=None, 
         parent_link_prim = None
     else:
         parent_path = f"{root_prim_path}/{parent_link_name}"
-        assert lazy.isaacsim.core.utils.prims.is_prim_path_valid(
-            parent_path
-        ), f"Could not find parent link within robot with name {parent_link_name}!"
+        assert lazy.isaacsim.core.utils.prims.is_prim_path_valid(parent_path), (
+            f"Could not find parent link within robot with name {parent_link_name}!"
+        )
         parent_link_prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(parent_path)
 
     # If parent link is defined, link prim should NOT exist (this should be a new link)
     link_prim_path = f"{root_prim_path}/{link_name}"
     link_prim_exists = lazy.isaacsim.core.utils.prims.is_prim_path_valid(link_prim_path)
     if parent_link_prim is not None:
-        assert not link_prim_exists, f"Since parent link is defined, link_name {link_name} must be a link that is NOT pre-existing within the robot's set of links!"
+        assert not link_prim_exists, (
+            f"Since parent link is defined, link_name {link_name} must be a link that is NOT pre-existing within the robot's set of links!"
+        )
         # Manually create a new prim (specified offset)
         create_rigid_prim(
             stage=stage,
             link_prim_path=link_prim_path,
         )
-        link_prim_xform = lazy.isaacsim.core.prims.xform_prim.XFormPrim(prim_path=link_prim_path)
+        link_prim_xform = lazy.isaacsim.core.prims.SingleXFormPrim(prim_path=link_prim_path)
 
         # Create fixed joint to connect the two together
         create_joint(
@@ -413,7 +411,7 @@ def add_sensor(stage, root_prim, sensor_type, link_name, parent_link_name=None, 
 
         # Set child prim to the appropriate local pose -- this should be the parent local pose transformed by
         # the additional offset
-        parent_prim_xform = lazy.isaacsim.core.prims.xform_prim.XFormPrim(prim_path=parent_path)
+        parent_prim_xform = lazy.isaacsim.core.prims.SingleXFormPrim(prim_path=parent_path)
         parent_pos, parent_quat = parent_prim_xform.get_local_pose()
         parent_quat = parent_quat[[1, 2, 3, 0]]
         parent_pose = T.pose2mat((th.tensor(parent_pos), th.tensor(parent_quat)))
@@ -424,7 +422,9 @@ def add_sensor(stage, root_prim, sensor_type, link_name, parent_link_name=None, 
 
     else:
         # Otherwise, link prim MUST exist
-        assert link_prim_exists, f"Since no parent link is defined, link_name {link_name} must be a link that IS pre-existing within the robot's set of links!"
+        assert link_prim_exists, (
+            f"Since no parent link is defined, link_name {link_name} must be a link that IS pre-existing within the robot's set of links!"
+        )
 
     # Define functions to generate the desired sensor prim
     if sensor_type == "Camera":
@@ -833,14 +833,36 @@ def create_curobo_cfgs(robot_prim, robot_urdf_path, curobo_cfg, root_link, save_
             yaml.dump({"robot_cfg": {"kinematics": arm_only_no_torso_cfg}}, f)
 
 
-@click.command(help=_DOCSTRING)
+def resolve_dataset_name(cfg):
+    """Output dataset for the imported robot (config ``dataset_name`` key, default ``omnigibson-robot-assets``)."""
+    return cfg.get("dataset_name", "omnigibson-robot-assets")
+
+
+def shift_prim_local_z(prim, z_offset):
+    """Subtract ``z_offset`` from a prim's local Z translation, adding the translate op if it's missing
+    or null (5.1 can emit prims without one).
+    """
+    translate_attr = prim.GetAttribute("xformOp:translate")
+    if translate_attr.IsValid():
+        local_pos = translate_attr.Get()
+        if local_pos is None:
+            local_pos = lazy.pxr.Gf.Vec3d(0.0, 0.0, 0.0)
+        translate_attr.Set(lazy.pxr.Gf.Vec3d(local_pos[0], local_pos[1], local_pos[2] - z_offset))
+    else:
+        translate_op = lazy.pxr.UsdGeom.Xformable(prim).AddXformOp(
+            lazy.pxr.UsdGeom.XformOp.TypeTranslate, lazy.pxr.UsdGeom.XformOp.PrecisionDouble, ""
+        )
+        translate_op.Set(lazy.pxr.Gf.Vec3d(0.0, 0.0, -z_offset))
+
+
+@click.command(name="import-custom-robot", help=_DOCSTRING)
 @click.option(
     "--config",
     required=True,
     type=click.Path(exists=True, dir_okay=False),
     help="Absolute path to robot config yaml file to import",
 )
-def import_custom_robot(config):
+def main(config):
     # Load config
     with open(config, "r") as f:
         cfg = Dict(yaml.load(f, yaml.Loader))
@@ -849,6 +871,7 @@ def import_custom_robot(config):
     urdf_path, usd_path, prim = import_og_asset_from_urdf(
         category="robot",
         model=cfg.name,
+        dataset_name=resolve_dataset_name(cfg),
         urdf_path=cfg.urdf_path,
         collision_method=cfg.collision.decompose_method,
         coacd_links=cfg.collision.coacd_links,
@@ -935,10 +958,7 @@ def import_custom_robot(config):
     # Grab all of the root prim's nested children and joints, and modify their offsets based on AABB z-lower bound
     root_meshes = find_all_meshes(root_prim=articulation_root_prim)
     for mesh in root_meshes:
-        translate_attr = mesh.GetAttribute("xformOp:translate")
-        local_pos = translate_attr.Get()
-        local_pos[2] -= z_offset
-        translate_attr.Set(local_pos)
+        shift_prim_local_z(mesh, z_offset)
     root_joints = find_all_joints(root_prim=articulation_root_prim, only_articulated=False)
     root_prim_path = articulation_root_prim.GetPrimPath().pathString
     for joint in root_joints:
@@ -956,10 +976,7 @@ def import_custom_robot(config):
     for link in all_links:
         if link == articulation_root_prim:
             continue
-        translate_attr = link.GetAttribute("xformOp:translate")
-        local_pos = translate_attr.Get()
-        local_pos[2] -= z_offset
-        translate_attr.Set(local_pos)
+        shift_prim_local_z(link, z_offset)
 
     # Add holonomic base if requested
     if cfg.base_motion.use_holonomic_joints:
@@ -1032,4 +1049,4 @@ def import_custom_robot(config):
 
 
 if __name__ == "__main__":
-    import_custom_robot()
+    main()

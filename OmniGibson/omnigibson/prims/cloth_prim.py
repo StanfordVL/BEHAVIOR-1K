@@ -15,7 +15,6 @@ import tempfile
 from typing import Literal
 import uuid
 
-from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.python_utils import multi_dim_linspace
 import torch as th
 from omnigibson.utils.ui_utils import create_module_logger
@@ -24,14 +23,13 @@ import trimesh
 import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
-from omnigibson.macros import create_module_macros, gm
+from omnigibson.macros import create_module_macros
 from omnigibson.prims.geom_prim import GeomPrim
 from omnigibson.utils.numpy_utils import vtarray_to_torch
-from omnigibson.utils.sim_utils import CsRawData
 from omnigibson.utils.usd_utils import (
+    ensure_usd_api,
     mesh_prim_to_trimesh_mesh,
     sample_mesh_keypoints,
-    delete_or_deactivate_prim,
 )
 
 # Create module logger
@@ -98,15 +96,7 @@ class ClothPrim(GeomPrim):
         # run super first
         super()._post_load()
 
-        # Make sure flatcache is not being used -- if so, raise an error, since we lose most of our needed functionality
-        # (such as R/W to specific particle states) when flatcache is enabled
-        assert not gm.ENABLE_FLATCACHE, "Cannot use flatcache with ClothPrim!"
-
-        self._mass_api = (
-            lazy.pxr.UsdPhysics.MassAPI(self._prim)
-            if self._prim.HasAPI(lazy.pxr.UsdPhysics.MassAPI)
-            else lazy.pxr.UsdPhysics.MassAPI.Apply(self._prim)
-        )
+        self._mass_api = ensure_usd_api(self._prim, lazy.pxr.UsdPhysics.MassAPI)
 
         # Possibly set the mass / density
         if "mass" in self._load_config and self._load_config["mass"] is not None:
@@ -118,7 +108,7 @@ class ClothPrim(GeomPrim):
         # Remesh the object if necessary
         force_remesh = self._load_config.get("force_remesh", False)
         should_remesh_because_of_scale = self._load_config.get("remesh", True) and not th.allclose(
-            self.scale, th.ones(3)
+            self.scale, th.ones(3, device=self.scale.device)
         )
         # TODO: Remove the legacy check after the next dataset release
         should_remesh_because_legacy = self._load_config.get(
@@ -157,18 +147,18 @@ class ClothPrim(GeomPrim):
             true_aabb = positions.min(dim=0).values, positions.max(dim=0).values
             overlap_x = th.max(
                 th.min(true_aabb[1][0], keypoint_aabb[1][0]) - th.max(true_aabb[0][0], keypoint_aabb[0][0]),
-                th.tensor(0),
+                th.tensor(0, device=positions.device),
             )
             overlap_y = th.max(
                 th.min(true_aabb[1][1], keypoint_aabb[1][1]) - th.max(true_aabb[0][1], keypoint_aabb[0][1]),
-                th.tensor(0),
+                th.tensor(0, device=positions.device),
             )
             overlap_z = th.max(
                 th.min(true_aabb[1][2], keypoint_aabb[1][2]) - th.max(true_aabb[0][2], keypoint_aabb[0][2]),
-                th.tensor(0),
+                th.tensor(0, device=positions.device),
             )
             overlap_vol = overlap_x * overlap_y * overlap_z
-            true_vol = th.prod(true_aabb[1] - true_aabb[0])
+            true_vol = T.prod3(true_aabb[1] - true_aabb[0])
             if true_vol == 0.0 or (overlap_vol / true_vol > m.KEYPOINT_COVERAGE_THRESHOLD).item():
                 success = True
                 break
@@ -220,7 +210,7 @@ class ClothPrim(GeomPrim):
                     break
 
                 ms.meshing_isotropic_explicit_remeshing(
-                    iterations=5, adaptive=True, targetlen=pymeshlab.AbsoluteValue(particle_distance)
+                    iterations=5, adaptive=True, targetlen=pymeshlab.PureValue(particle_distance)
                 )
 
                 # If the cloth has multiple pieces, only keep the largest one
@@ -273,22 +263,23 @@ class ClothPrim(GeomPrim):
             vertex_normals=new_normals,
         )
         # Apply the inverse of the world transform to get the mesh back into its local frame
-        tm.apply_transform(th.linalg.inv_ex(scaled_world_transform).inverse)
+        tm.apply_transform(th.linalg.inv_ex(scaled_world_transform).inverse.cpu().numpy())
 
         # Update the mesh prim to store the new information. First update the non-configuration-
         # dependent fields
-        face_vertex_counts = th.tensor([len(face) for face in tm.faces], dtype=int).cpu().numpy()
-        self.prim.GetAttribute("faceVertexCounts").Set(face_vertex_counts)
-        self.prim.GetAttribute("faceVertexIndices").Set(tm.faces.flatten())
-        self.prim.GetAttribute("normals").Set(lazy.pxr.Vt.Vec3fArray.FromNumpy(tm.vertex_normals))
-        if has_uv_mapping:
-            self.prim.GetAttribute("primvars:st").Set(lazy.pxr.Vt.Vec2fArray.FromNumpy(texcoord))
+        with og.sim.editing_usd():
+            face_vertex_counts = th.tensor([len(face) for face in tm.faces], dtype=int).cpu().numpy()
+            self.prim.GetAttribute("faceVertexCounts").Set(face_vertex_counts)
+            self.prim.GetAttribute("faceVertexIndices").Set(tm.faces.flatten())
+            self.prim.GetAttribute("normals").Set(lazy.pxr.Vt.Vec3fArray.FromNumpy(tm.vertex_normals))
+            if has_uv_mapping:
+                self.prim.GetAttribute("primvars:st").Set(lazy.pxr.Vt.Vec2fArray.FromNumpy(texcoord))
 
-        # Remove the properties for all configurations
-        for config in CLOTH_CONFIGURATIONS:
-            attr_name = f"points_{config}"
-            if self.prim.HasAttribute(attr_name):
-                self.prim.RemoveProperty(attr_name)
+            # Remove the properties for all configurations
+            for config in CLOTH_CONFIGURATIONS:
+                attr_name = f"points_{config}"
+                if self.prim.HasAttribute(attr_name):
+                    self.prim.RemoveProperty(attr_name)
 
         # Then update the configuration-dependent fields
         self.save_configuration("default", th.tensor(tm.vertices, dtype=th.float32))
@@ -412,39 +403,19 @@ class ClothPrim(GeomPrim):
                     [0, 1, 1],
                     [-1, 0, 1],
                     [0, -1, 1],
-                ]
+                ],
+                dtype=th.float32,
+                device=box_half_extent.device,
             )
             * box_half_extent
         )
-        plane_prims = []
         plane_motions = []
-        for i, pc in enumerate(plane_centers):
-            plane = lazy.isaacsim.core.api.objects.ground_plane.GroundPlane(
-                prim_path=f"/World/plane_{i}",
-                name=f"plane_{i}",
-                z_position=0,
-                size=box_half_extent[2].item(),
-                color=None,
-                visible=False,
-            )
-
-            plane_as_prim = XFormPrim(
-                relative_prim_path=f"/plane_{i}",
-                name=plane.name,
-            )
-            plane_as_prim.load(None)
-
-            # Build the plane orientation from the plane normal
-            horiz_dir = pc - th.tensor([0, 0, box_half_extent[2]])
-            plane_z = -1 * horiz_dir / th.norm(horiz_dir)
-            plane_x = th.tensor([0, 0, 1], dtype=th.float32)
-            plane_y = th.cross(plane_z, plane_x)
-            plane_mat = th.stack([plane_x, plane_y, plane_z], dim=1)
-            plane_quat = T.mat2quat(plane_mat)
-            plane_as_prim.set_position_orientation(pc, plane_quat)
-
-            plane_prims.append(plane_as_prim)
-            plane_motions.append(plane_z)
+        for pc in plane_centers:
+            horiz_dir = pc - th.tensor([0, 0, box_half_extent[2]], device=pc.device)
+            plane_motions.append(-1 * horiz_dir / th.norm(horiz_dir))
+        plane_prims, wall_offset = og.sim.physics_backend.create_cloth_crumple_walls(
+            self.scene, plane_centers, plane_motions, box_half_extent
+        )
 
         # Calculate end positions for all walls
         end_positions = []
@@ -475,7 +446,7 @@ class ClothPrim(GeomPrim):
             wall_dist_2 = th.linalg.norm(
                 plane_prims[1].get_position_orientation()[0] - plane_prims[3].get_position_orientation()[0]
             )
-            min_wall_dist = min(wall_dist_1, wall_dist_2)
+            min_wall_dist = min(wall_dist_1, wall_dist_2) - 2 * wall_offset
 
             # Stop if cloth height exceeds wall distance
             if max_height > min_wall_dist:
@@ -489,8 +460,7 @@ class ClothPrim(GeomPrim):
         self.save_configuration("crumpled", self.points)
 
         # Remove the planes
-        for plane_prim in plane_prims:
-            delete_or_deactivate_prim(plane_prim.prim_path)
+        og.sim.physics_backend.remove_cloth_crumple_walls(self.scene, plane_prims)
 
     def get_available_configurations(self):
         """
@@ -510,12 +480,13 @@ class ClothPrim(GeomPrim):
         assert configuration in CLOTH_CONFIGURATIONS, f"Invalid cloth configuration {configuration}!"
         assert self.prim is not None, "Cannot save configuration for a non-existent prim!"
         attr_name = f"points_{configuration}"
-        points_default_attrib = (
-            self.prim.GetAttribute(attr_name)
-            if self.prim.HasAttribute(attr_name)
-            else self.prim.CreateAttribute(attr_name, lazy.pxr.Sdf.ValueTypeNames.Float3Array)
-        )
-        points_default_attrib.Set(lazy.pxr.Vt.Vec3fArray.FromNumpy(points.cpu().numpy()))
+        with og.sim.editing_usd():
+            points_default_attrib = (
+                self.prim.GetAttribute(attr_name)
+                if self.prim.HasAttribute(attr_name)
+                else self.prim.CreateAttribute(attr_name, lazy.pxr.Sdf.ValueTypeNames.Float3Array)
+            )
+            points_default_attrib.Set(lazy.pxr.Vt.Vec3fArray.FromNumpy(points.cpu().numpy()))
 
     def reset_points_to_configuration(self, configuration: Literal["default", "settled", "folded", "crumpled"]):
         """
@@ -525,9 +496,9 @@ class ClothPrim(GeomPrim):
             configuration (Literal["default", "settled", "folded", "crumpled"]): Configuration to reset the cloth to
         """
         # Get the points arguments stored on the USD prim
-        assert (
-            configuration in self.get_available_configurations()
-        ), f"Invalid or unavailable cloth configuration {configuration}!"
+        assert configuration in self.get_available_configurations(), (
+            f"Invalid or unavailable cloth configuration {configuration}!"
+        )
         attr_name = f"points_{configuration}"
         points = self.get_attribute(attr=attr_name)
         self.set_attribute(attr="points", val=points)
@@ -535,6 +506,18 @@ class ClothPrim(GeomPrim):
         # Reset velocities to zero if velocities are present
         if self.prim.HasAttribute("velocities"):
             self.set_attribute(attr="velocities", val=lazy.pxr.Vt.Vec3fArray(th.zeros((len(points), 3)).tolist()))
+
+        og.sim.physics_backend.sync_cloth_particles_from_usd(self.prim_path)
+
+    def set_position_orientation(
+        self, position=None, orientation=None, frame: Literal["world", "parent", "scene"] = "world"
+    ):
+        og.sim.physics_backend.set_cloth_pose(
+            self.prim_path,
+            lambda: super(ClothPrim, self).set_position_orientation(
+                position=position, orientation=orientation, frame=frame
+            ),
+        )
 
     # For cloth, points should NOT be @cached_property because their local poses change over time
     @property
@@ -547,7 +530,7 @@ class ClothPrim(GeomPrim):
         mesh = self.prim
         mesh_type = mesh.GetPrimTypeInfo().GetTypeName()
         assert mesh_type == "Mesh", f"Expected a mesh prim, got {mesh_type} instead!"
-        return vtarray_to_torch(mesh.GetAttribute("points").Get(), dtype=th.float32)
+        return og.sim.physics_backend.get_cloth_local_points(self.prim_path)
 
     @property
     def visual_aabb(self):
@@ -592,16 +575,7 @@ class ClothPrim(GeomPrim):
             th.tensor: (N, 3) numpy array, where each of the N particles' positions are expressed in (x,y,z)
                 cartesian coordinates relative to the world frame
         """
-        pos, ori = self.get_position_orientation()
-        ori = T.quat2mat(ori)
-        scale = self.scale
-
-        # Don't copy to save compute, since we won't be returning a reference to the underlying object anyways
-        p_local = vtarray_to_torch(self.get_attribute(attr="points"))
-        p_local = p_local[idxs] if idxs is not None else p_local
-        p_world = (ori @ (p_local * scale).T).T + pos
-
-        return p_world
+        return og.sim.physics_backend.get_cloth_particle_positions(self.prim_path, idxs=idxs)
 
     def set_particle_positions(self, positions, idxs=None):
         """
@@ -613,22 +587,11 @@ class ClothPrim(GeomPrim):
             idxs (n-array or None): If set, will only set the requested indexed particle state
         """
         n_expected = self._n_particles if idxs is None else len(idxs)
-        assert (
-            len(positions) == n_expected
-        ), f"Got mismatch in particle setting size: {len(positions)}, vs. number of expected particles {n_expected}!"
+        assert len(positions) == n_expected, (
+            f"Got mismatch in particle setting size: {len(positions)}, vs. number of expected particles {n_expected}!"
+        )
 
-        translation, rotation = self.get_position_orientation()
-        rotation = T.quat2mat(rotation)
-        scale = self.scale
-        p_local = (rotation.T @ (positions - translation).T).T / scale
-
-        # Fill the idxs if requested
-        if idxs is not None:
-            p_local_old = vtarray_to_torch(self.get_attribute(attr="points"))
-            p_local_old[idxs] = p_local
-            p_local = p_local_old
-
-        self.set_attribute(attr="points", val=lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
+        og.sim.physics_backend.set_cloth_particle_positions(self.prim_path, positions, idxs=idxs)
 
     @property
     def keypoint_idx(self):
@@ -700,8 +663,7 @@ class ClothPrim(GeomPrim):
             th.tensor: (N, 3) numpy array, where each of the N particles' velocities are expressed in (x,y,z)
                 cartesian coordinates with respect to the world frame.
         """
-        # the velocities attribute is w.r.t the world frame already
-        return vtarray_to_torch(self.get_attribute(attr="velocities"))
+        return og.sim.physics_backend.get_cloth_particle_velocities(self.prim_path)
 
     @particle_velocities.setter
     def particle_velocities(self, vel):
@@ -712,12 +674,11 @@ class ClothPrim(GeomPrim):
             th.tensor: (N, 3) numpy array, where each of the N particles' velocities are expressed in (x,y,z)
                 cartesian coordinates with respect to the world frame
         """
-        assert (
-            vel.shape[0] == self._n_particles
-        ), f"Got mismatch in particle setting size: {vel.shape[0]}, vs. number of particles {self._n_particles}!"
+        assert vel.shape[0] == self._n_particles, (
+            f"Got mismatch in particle setting size: {vel.shape[0]}, vs. number of particles {self._n_particles}!"
+        )
 
-        # the velocities attribute is w.r.t the world frame already
-        self.set_attribute(attr="velocities", val=lazy.pxr.Vt.Vec3fArray(vel.tolist()))
+        og.sim.physics_backend.set_cloth_particle_velocities(self.prim_path, vel)
 
     def compute_face_normals(self, face_ids=None):
         """
@@ -752,7 +713,7 @@ class ClothPrim(GeomPrim):
         normals = th.linalg.cross(v1, v2)
         return normals / th.norm(normals, dim=1).reshape(-1, 1)
 
-    def contact_list(self, keypoints_only=True):
+    def get_contacts(self, keypoints_only=True):
         """
         Get list of all current contacts with this cloth body
 
@@ -760,27 +721,19 @@ class ClothPrim(GeomPrim):
             keypoints_only (bool): If True, will only check contact with this cloth's keypoints
 
         Returns:
-            list of CsRawData: raw contact info for this cloth body
+            list of (contact_prim_path, position) pairs
         """
         contacts = []
-
-        def report_hit(hit):
-            contacts.append(
-                CsRawData(
-                    time=0.0,  # dummy value
-                    dt=0.0,  # dummy value
-                    body0=self.prim_path,
-                    body1=hit.rigid_body,
-                    position=pos,
-                    normal=th.zeros(3),  # dummy value
-                    impulse=th.zeros(3),  # dummy value
-                )
-            )
-            return True
-
         positions = self.keypoint_particle_positions if keypoints_only else self.compute_particle_positions()
         for pos in positions:
-            og.sim.psqi.overlap_sphere(self.cloth_system.particle_contact_offset, pos.tolist(), report_hit, False)
+
+            def report_hit(hit):
+                contacts.append((hit.rigid_body, pos))
+                return True
+
+            og.sim.physics_backend.overlap_sphere(
+                self.cloth_system.particle_contact_offset, pos.tolist(), report_hit, False
+            )
 
         return contacts
 
@@ -812,8 +765,9 @@ class ClothPrim(GeomPrim):
         Args:
             mass (float): mass of the rigid body in kg.
         """
-        # We have to set the mass directly in the cloth prim
-        self._mass_api.GetMassAttr().Set(mass)
+        with og.sim.editing_usd():
+            # We have to set the mass directly in the cloth prim
+            self._mass_api.GetMassAttr().Set(mass)
 
     @property
     def density(self):
@@ -875,7 +829,7 @@ class ClothPrim(GeomPrim):
         Returns:
             float: spring bend stiffness of the particle system
         """
-        return self.get_attribute("physxAutoParticleCloth:springBendStiffness")
+        return og.sim.physics_backend.get_cloth_stiffness(self.prim_path)["bend"]
 
     @bend_stiffness.setter
     def bend_stiffness(self, bend_stiffness):
@@ -883,7 +837,7 @@ class ClothPrim(GeomPrim):
         Args:
             bend_stiffness (float): spring bend stiffness of the particle system
         """
-        self.set_attribute("physxAutoParticleCloth:springBendStiffness", bend_stiffness)
+        og.sim.physics_backend.set_cloth_stiffness(self.prim_path, bend=bend_stiffness)
 
     @property
     def damping(self):
@@ -891,7 +845,7 @@ class ClothPrim(GeomPrim):
         Returns:
             float: spring damping of the particle system
         """
-        return self.get_attribute("physxAutoParticleCloth:springDamping")
+        return og.sim.physics_backend.get_cloth_stiffness(self.prim_path)["damping"]
 
     @damping.setter
     def damping(self, damping):
@@ -899,7 +853,7 @@ class ClothPrim(GeomPrim):
         Args:
             damping (float): spring damping of the particle system
         """
-        self.set_attribute("physxAutoParticleCloth:springDamping", damping)
+        og.sim.physics_backend.set_cloth_stiffness(self.prim_path, damping=damping)
 
     @property
     def shear_stiffness(self):
@@ -907,7 +861,7 @@ class ClothPrim(GeomPrim):
         Returns:
             float: spring shear_stiffness of the particle system
         """
-        return self.get_attribute("physxAutoParticleCloth:springShearStiffness")
+        return og.sim.physics_backend.get_cloth_stiffness(self.prim_path)["shear"]
 
     @shear_stiffness.setter
     def shear_stiffness(self, shear_stiffness):
@@ -915,7 +869,7 @@ class ClothPrim(GeomPrim):
         Args:
             shear_stiffness (float): spring shear_stiffness of the particle system
         """
-        self.set_attribute("physxAutoParticleCloth:springShearStiffness", shear_stiffness)
+        og.sim.physics_backend.set_cloth_stiffness(self.prim_path, shear=shear_stiffness)
 
     @property
     def stretch_stiffness(self):
@@ -923,7 +877,7 @@ class ClothPrim(GeomPrim):
         Returns:
             float: spring stretch_stiffness of the particle system
         """
-        return self.get_attribute("physxAutoParticleCloth:springStretchStiffness")
+        return og.sim.physics_backend.get_cloth_stiffness(self.prim_path)["stretch"]
 
     @stretch_stiffness.setter
     def stretch_stiffness(self, stretch_stiffness):
@@ -931,7 +885,7 @@ class ClothPrim(GeomPrim):
         Args:
             stretch_stiffness (float): spring stretch_stiffness of the particle system
         """
-        self.set_attribute("physxAutoParticleCloth:springStretchStiffness", stretch_stiffness)
+        og.sim.physics_backend.set_cloth_stiffness(self.prim_path, stretch=stretch_stiffness)
 
     @property
     def particle_group(self):
@@ -939,7 +893,8 @@ class ClothPrim(GeomPrim):
         Returns:
             int: Particle group this instancer belongs to
         """
-        return self.get_attribute(attr="physxParticle:particleGroup")
+        group = self.get_attribute(attr="physxParticle:particleGroup")
+        return 0 if group is None else group
 
     @particle_group.setter
     def particle_group(self, group):
@@ -985,9 +940,9 @@ class ClothPrim(GeomPrim):
         return th.cat(
             [
                 state_flat,
-                th.tensor([state["particle_group"], state["n_particles"]], dtype=th.float32),
-                state["particle_positions"].reshape(-1),
-                state["particle_velocities"].reshape(-1),
+                th.tensor([state["particle_group"], state["n_particles"]], dtype=th.float32, device=state_flat.device),
+                state["particle_positions"].reshape(-1).to(state_flat.device),
+                state["particle_velocities"].reshape(-1).to(state_flat.device),
             ]
         )
 

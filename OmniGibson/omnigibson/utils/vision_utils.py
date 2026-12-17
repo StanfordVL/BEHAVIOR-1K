@@ -2,12 +2,30 @@ import colorsys
 
 import torch as th
 from PIL import Image, ImageDraw
+import omnigibson as og
 import omnigibson.utils.transform_utils as T
 
-try:
-    import accimage
-except ImportError:
-    accimage = None
+
+def add_semantic_label(prim, label, instance_name="class"):
+    """
+    Helper function to add semantic labels to a prim.
+    This upgrades the prim semantics to labels and adds the specified label.
+
+    Args:
+        prim: The prim to add labels to
+        label (str): The semantic label to add (will be converted to a list internally)
+        instance_name (str): The instance name for the label. Defaults to "class"
+    """
+
+    with og.sim.editing_usd():
+        og.sim.render_backend.add_semantic_labels(prim, label, instance_name=instance_name)
+
+    # Labels authored after a render product's annotators are attached do not get picked up by the
+    # existing render products' instance mappings (Isaac Sim 6.0 regression), so flag the semantics
+    # as stale.
+    from omnigibson.sensors.vision_sensor import VisionSensor
+
+    VisionSensor.mark_semantics_stale()
 
 
 class RandomScale:
@@ -97,9 +115,9 @@ class Remapper:
             dict: The remapped labels dictionary, e.g. {5: 'desk', 7: 'chair', 100: 'unlabelled'}.
         """
         # Make sure that max int32 doesn't match any value in the new mapping
-        assert th.all(
-            th.tensor(list(new_mapping.keys())) != th.iinfo(th.int32).max
-        ), "New mapping contains default unmapped value!"
+        assert th.all(th.tensor(list(new_mapping.keys())) != th.iinfo(th.int32).max), (
+            "New mapping contains default unmapped value!"
+        )
         image_max_key = max(th.max(image).item(), max(old_mapping.keys()))
 
         if self.key_array is None:
@@ -346,7 +364,7 @@ def change_pcd_frame(pcd: th.Tensor, rel_pose: th.Tensor) -> th.Tensor:
     rel_rot = T.quat2mat(rel_quat)
 
     # Create transformation matrix
-    tf = th.eye(4)
+    tf = th.eye(4, device=pcd.device)
     tf[:3, :3] = rel_rot
     tf[:3, 3] = rel_pos
 

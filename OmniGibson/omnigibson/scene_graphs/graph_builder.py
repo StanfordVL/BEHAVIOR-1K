@@ -5,17 +5,21 @@ import numpy as np
 import torch as th
 from PIL import Image
 
+import omnigibson as og
 from omnigibson import object_states
 from omnigibson.object_states.factory import get_state_name
 from omnigibson.object_states.object_state_base import AbsoluteObjectState, BooleanStateMixin, RelativeObjectState
-from omnigibson.robots import BaseRobot
+from omnigibson.robots import Robot
 from omnigibson.sensors import VisionSensor
 from omnigibson.utils import transform_utils as T
 from omnigibson.utils.numpy_utils import pil_to_tensor
 
 
 def _formatted_aabb(obj):
-    return T.pose2mat((obj.aabb_center, th.tensor([0, 0, 0, 1], dtype=th.float32))), obj.aabb_extent
+    return (
+        T.pose2mat((obj.aabb_center, th.tensor([0, 0, 0, 1], dtype=th.float32, device=obj.aabb_center.device))),
+        obj.aabb_extent,
+    )
 
 
 class SceneGraphBuilder(object):
@@ -62,8 +66,8 @@ class SceneGraphBuilder(object):
         return self._G.copy()
 
     def _get_desired_frame(self):
-        desired_frame_to_world = th.eye(4)
-        world_to_desired_frame = th.eye(4)
+        desired_frame_to_world = th.eye(4, device=og.sim.device)
+        world_to_desired_frame = th.eye(4, device=og.sim.device)
         if self._egocentric:
             desired_frame_to_world = self._get_robot_to_world_transform(self._robots[0])
             world_to_desired_frame = T.pose_inv(desired_frame_to_world)
@@ -75,7 +79,12 @@ class SceneGraphBuilder(object):
 
         # Get rid of any rotation outside xy plane
         z_angle = T.z_angle_from_quat(robot_to_world[1])
-        robot_to_world = T.pose2mat((robot_to_world[0], T.euler2quat(th.tensor([0, 0, z_angle], dtype=th.float32))))
+        robot_to_world = T.pose2mat(
+            (
+                robot_to_world[0],
+                T.euler2quat(th.tensor([0, 0, z_angle], dtype=th.float32, device=robot_to_world[0].device)),
+            )
+        )
 
         return robot_to_world
 
@@ -125,9 +134,9 @@ class SceneGraphBuilder(object):
         assert self._G is None, "Cannot start graph builder multiple times."
 
         if self._robot_names is None:
-            assert (
-                len(scene.robots) == 1
-            ), "Cannot build scene graph without specifying robot name if there are multiple robots."
+            assert len(scene.robots) == 1, (
+                "Cannot build scene graph without specifying robot name if there are multiple robots."
+            )
             self._robots = [scene.robots[0]]
         else:
             self._robots = [scene.object_registry("name", name) for name in self._robot_names]
@@ -182,8 +191,8 @@ class SceneGraphBuilder(object):
                 objs_in_fov = robot.states[object_states.ObjectsInFOVOfRobot].get_value()
                 objs_to_add &= objs_in_fov
 
-        # Remove all BaseRobot objects from the set of objects to add.
-        base_robots = [obj for obj in objs_to_add if isinstance(obj, BaseRobot)]
+        # Remove all Robot objects from the set of objects to add.
+        base_robots = [obj for obj in objs_to_add if isinstance(obj, Robot)]
         objs_to_add -= set(base_robots)
 
         for obj in objs_to_add:
@@ -240,7 +249,7 @@ def visualize_scene_graph(scene, G, show_window=True, cartesian_positioning=Fals
     """
 
     nodes = list(G.nodes)
-    all_robots = [robot for robot in nodes if isinstance(robot, BaseRobot)]
+    all_robots = [robot for robot in nodes if isinstance(robot, Robot)]
 
     def _draw_graph():
         node_labels = {obj: obj.category for obj in nodes}

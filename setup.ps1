@@ -2,6 +2,7 @@
 param(
     [switch]$Help,
     [switch]$NewEnv,
+    [string]$NewEnvName = "behavior",
     [switch]$OmniGibson,
     [switch]$BDDL,
     [switch]$JoyLo,
@@ -10,7 +11,7 @@ param(
     [switch]$Eval,
     [switch]$AssetPipeline,
     [switch]$Dev,
-    [string]$CudaVersion = "12.4",
+    [string]$CudaVersion = "12.8",
     [switch]$AcceptCondaTos,
     [switch]$AcceptNvidiaEula,
     [switch]$AcceptDatasetTos,
@@ -28,7 +29,8 @@ Usage: .\setup.ps1 [OPTIONS]
 
 Options:
   -Help                   Display this help message
-  -NewEnv                 Create a new conda environment 'behavior'
+  -NewEnv                 Create a new conda environment (use -NewEnvName to specify name, default: behavior)
+  -NewEnvName NAME        Specify conda environment name (default: behavior)
   -OmniGibson             Install OmniGibson (core physics simulator)
   -BDDL                   Install BDDL (Behavior Domain Definition Language)
   -JoyLo                  Install JoyLo (teleoperation interface)
@@ -37,13 +39,14 @@ Options:
   -Eval                   Install evaluation dependencies
   -AssetPipeline          Install the 3D scene and object asset pipeline
   -Dev                    Install development dependencies
-  -CudaVersion VERSION    Specify CUDA version (default: 12.4)
+  -CudaVersion VERSION    Specify CUDA version (default: 12.8)
   -AcceptCondaTos         Automatically accept Conda Terms of Service
   -AcceptNvidiaEula       Automatically accept NVIDIA Isaac Sim EULA
   -AcceptDatasetTos       Automatically accept BEHAVIOR Dataset Terms
   -ConfirmNoConda         Skip confirmation prompt when not in a conda environment
 
 Example: .\setup.ps1 -NewEnv -OmniGibson -BDDL -JoyLo -Dataset
+Example (full customization): .\setup.ps1 -NewEnv -NewEnvName my_env -OmniGibson -BDDL -Dataset -JoyLo -Eval -Primitives -CudaVersion 12.6
 Example (non-interactive): .\setup.ps1 -NewEnv -OmniGibson -Dataset -AcceptCondaTos -AcceptNvidiaEula -AcceptDatasetTos
 "@
     exit 0
@@ -52,6 +55,12 @@ Example (non-interactive): .\setup.ps1 -NewEnv -OmniGibson -Dataset -AcceptConda
 # Validate dependencies
 if ($OmniGibson -and -not $BDDL) {
     Write-Error "ERROR: -OmniGibson requires -BDDL"
+    exit 1
+}
+
+# Validate CudaVersion is a valid numeric version string
+if ($CudaVersion -notmatch '^[0-9]+\.[0-9]+$') {
+    Write-Error "ERROR: Invalid CudaVersion '$CudaVersion'. Must be in format X.Y (e.g., 12.8)"
     exit 1
 }
 
@@ -140,7 +149,7 @@ function Prompt-ForTerms {
 2. NVIDIA ISAAC SIM EULA
    - Required for OmniGibson installation
    - By accepting, you agree to NVIDIA Isaac Sim End User License Agreement
-   - See: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-software-license-agreement
+   - See: https://docs.isaacsim.omniverse.nvidia.com/6.2.0/common/licenses-isaac-sim.html
 
 "@
     }
@@ -190,7 +199,8 @@ Prompt-ForTerms
 function Test-CondaEnvironment {
     param([string]$EnvName)
     $envList = conda env list 2>$null | Out-String
-    return $envList -match "^$EnvName\s"
+    $escapedEnvName = [regex]::Escape($EnvName)
+    return $envList -match "^\s*\*?\s*$escapedEnvName\s"
 }
 
 # Helper function to activate conda environment
@@ -220,7 +230,7 @@ function Invoke-CondaActivate {
 
 # Create conda environment
 if ($NewEnv) {
-    Write-Host "Creating conda environment 'behavior'..."
+    Write-Host "Creating conda environment '$NewEnvName'..."
     
     # Check if conda is available
     try {
@@ -238,20 +248,20 @@ if ($NewEnv) {
     }
     
     # Check if environment already exists and exit with instructions
-    if (Test-CondaEnvironment "behavior") {
+    if (Test-CondaEnvironment $NewEnvName) {
         Write-Host ""
-        Write-Host "ERROR: Conda environment 'behavior' already exists!"
+        Write-Host "ERROR: Conda environment '$NewEnvName' already exists!"
         Write-Host ""
         Write-Host "Please remove or rename the existing environment and re-run this script."
         Write-Host ""
         exit 1
     }
-    
-    # Create environment with only Python 3.10
-    conda create -n behavior python=3.10 -c conda-forge -y
-    
+
+    # Create environment with only Python 3.12
+    conda create -n $NewEnvName python=3.12 -c conda-forge -y
+
     # Activate environment
-    Invoke-CondaActivate "behavior"
+    Invoke-CondaActivate $NewEnvName
     
     # Install PyTorch via pip with CUDA support
     Write-Host "Installing PyTorch with CUDA $CudaVersion support..."
@@ -259,11 +269,11 @@ if ($NewEnv) {
     # Determine the CUDA version string for pip URL (e.g., cu124, cu118, etc.)
     $CudaVerShort = $CudaVersion -replace '\.', ''  # Convert 12.4 to 124
     
-    # Install numpy and setuptools via pip
-    Write-Host "Installing numpy and setuptools..."
-    pip install "numpy<2" "setuptools<=79"
+    # Install numpy <2 to avoid conflicts
+    Write-Host "Installing numpy..."
+    pip install "numpy<2"
     
-    pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url "https://download.pytorch.org/whl/cu$CudaVerShort"
+    pip install torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 --index-url "https://download.pytorch.org/whl/cu$CudaVerShort"
     
     Write-Host "PyTorch installation completed"
 }
@@ -288,12 +298,12 @@ function Find-IsaacSimPath {
 if ($BDDL) {
     Write-Host "Installing BDDL..."
     
-    if (-not (Test-Path "bddl")) {
+    if (-not (Test-Path "bddl3")) {
         Write-Error "ERROR: bddl directory not found"
         exit 1
     }
     
-    pip install -e "$WorkDir\bddl"
+    pip install -e "$WorkDir\bddl3"
 }
 
 # Install OmniGibson with Isaac Sim
@@ -306,9 +316,10 @@ if ($OmniGibson) {
     }
     
     # Check Python version
-    $pythonVersion = python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
-    if ($pythonVersion -ne "3.10") {
-        Write-Error "ERROR: Python 3.10 required, found $pythonVersion"
+    $pythonVersion = (& python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')") -join "`n"
+    $pythonVersion = $pythonVersion.Trim()
+    if ($pythonVersion -ne "3.12") {
+        Write-Error "ERROR: Python 3.12 required, found $pythonVersion"
         exit 1
     }
     
@@ -357,9 +368,11 @@ if ($extrasList.Count -gt 0) {
     # Check if already installed
     $isaacInstalled = $false
     try {
-        python -c "import isaacsim" 2>$null
-        $isaacInstalled = $true
-        Write-Host "Isaac Sim already installed, skipping..."
+        & python -c "import isaacsim" *> $null -ErrorAction Stop
+        if ($LASTEXITCODE -eq 0) {
+            $isaacInstalled = $true
+            Write-Host "Isaac Sim already installed, skipping..."
+        }
     }
     catch {
         Write-Host "Installing Isaac Sim via pip..."
@@ -368,17 +381,17 @@ if ($extrasList.Count -gt 0) {
     if (-not $isaacInstalled) {
         # Isaac Sim packages to install
         $packages = @(
-            "omniverse_kit-106.5.0.162521", "isaacsim_kernel-4.5.0.0", "isaacsim_app-4.5.0.0",
-            "isaacsim_core-4.5.0.0", "isaacsim_gui-4.5.0.0", "isaacsim_utils-4.5.0.0",
-            "isaacsim_storage-4.5.0.0", "isaacsim_asset-4.5.0.0", "isaacsim_sensor-4.5.0.0",
-            "isaacsim_robot_motion-4.5.0.0", "isaacsim_robot-4.5.0.0", "isaacsim_benchmark-4.5.0.0",
-            "isaacsim_code_editor-4.5.0.0", "isaacsim_ros1-4.5.0.0", "isaacsim_cortex-4.5.0.0",
-            "isaacsim_example-4.5.0.0", "isaacsim_replicator-4.5.0.0", "isaacsim_rl-4.5.0.0",
-            "isaacsim_robot_setup-4.5.0.0", "isaacsim_ros2-4.5.0.0", "isaacsim_template-4.5.0.0",
-            "isaacsim_test-4.5.0.0", "isaacsim-4.5.0.0", "isaacsim_extscache_physics-4.5.0.0",
-            "isaacsim_extscache_kit-4.5.0.0", "isaacsim_extscache_kit_sdk-4.5.0.0"
+            "omniverse_kit-110.4.0.386251", "isaacsim_kernel-6.2.0.0", "isaacsim_app-6.2.0.0",
+            "isaacsim_core-6.2.0.0", "isaacsim_gui-6.2.0.0", "isaacsim_utils-6.2.0.0",
+            "isaacsim_storage-6.2.0.0", "isaacsim_asset-6.2.0.0", "isaacsim_sensor-6.2.0.0",
+            "isaacsim_robot_motion-6.2.0.0", "isaacsim_robot-6.2.0.0", "isaacsim_benchmark-6.2.0.0",
+            "isaacsim_code_editor-6.2.0.0", "isaacsim_ros1-6.2.0.0",
+            "isaacsim_example-6.2.0.0", "isaacsim_replicator-6.2.0.0", "isaacsim_rl-6.2.0.0",
+            "isaacsim_robot_setup-6.2.0.0", "isaacsim_ros2-6.2.0.0", "isaacsim_template-6.2.0.0",
+            "isaacsim_test-6.2.0.0", "isaacsim-6.2.0.0", "isaacsim_extscache_physics-6.2.0.0",
+            "isaacsim_extscache_kit-6.2.0.0", "isaacsim_extscache_kit_sdk-6.2.0.0"
         )
-        
+                
         $tempDir = New-TemporaryFile | ForEach-Object { Remove-Item $_; New-Item -ItemType Directory -Path $_ }
         $wheelFiles = @()
         
@@ -386,13 +399,21 @@ if ($extrasList.Count -gt 0) {
             foreach ($pkg in $packages) {
                 $pkgParts = $pkg -split "-"
                 $pkgName = ($pkgParts[0..($pkgParts.Length-2)] -join "-").Replace("_", "-")
-                $filename = "$pkg-cp310-none-win_amd64.whl"
+                $filename = "$pkg-cp312-none-win_amd64.whl"
                 $url = "https://pypi.nvidia.com/$pkgName/$filename"
                 $filepath = Join-Path $tempDir $filename
                 
                 Write-Host "Downloading $pkg..."
                 try {
+                    # Disable the progress bar - this makes things 50x faster.
+                    $ProgressPreference = 'SilentlyContinue'
+
+                    # Download.
                     Invoke-WebRequest -Uri $url -OutFile $filepath -UseBasicParsing
+
+                    # Re-enable the progress bar for the rest of your script
+                    $ProgressPreference = 'Continue'
+                    
                     $wheelFiles += $filepath
                 }
                 catch {
@@ -402,11 +423,11 @@ if ($extrasList.Count -gt 0) {
             }
             
             Write-Host "Installing Isaac Sim packages..."
-            pip install $wheelFiles
+            pip install $wheelFiles --extra-index-url https://pypi.nvidia.com
             
             # Verify installation
             try {
-                python -c "import isaacsim" 2>$null
+                & python -c "import isaacsim" *> $null -ErrorAction Stop
             }
             catch {
                 Write-Error "ERROR: Isaac Sim installation verification failed"
@@ -417,16 +438,36 @@ if ($extrasList.Count -gt 0) {
             Remove-Item -Path $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
         
-        # Fix cryptography conflict
-        if ($env:ISAAC_PATH) {
-            $cryptographyPath = Join-Path $env:ISAAC_PATH "exts\omni.pip.cloud\pip_prebundle\cryptography"
-            if (Test-Path $cryptographyPath) {
-                Write-Host "Fixing cryptography conflict..."
-                Remove-Item -Path $cryptographyPath -Recurse -Force
+        # Extract ISAAC_PATH from isaacsim module
+        $IsaacPath = python -c "import isaacsim, os; print(os.environ.get('ISAAC_PATH', ''))" 2>$null
+        $IsaacPath = ($IsaacPath -split "`n")[-1].Trim()
+        
+        if ($IsaacPath) {
+            # Fix websockets conflict - remove any extscache/**/pip_prebundle/websockets
+            $extscacheRoot = Join-Path $IsaacPath "extscache"
+            if (Test-Path $extscacheRoot) {
+                Get-ChildItem -Path $extscacheRoot -Directory -Recurse -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -like "*\pip_prebundle\websockets" } |
+                    ForEach-Object {
+                        Write-Host "Removing websockets prebundle at $($_.FullName)..."
+                        Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                    }
             }
         }
     }
     
+    # Force reinstall cffi 1.17.1 to resolve compatibility issues with Isaac Sim extensions
+    pip install --force-reinstall cffi==1.17.1
+
+    # Override isaacsim-core's older newton pin; keep in sync with extras_require["newton"] in OmniGibson/setup.py
+    # Its mujoco-core shares the mujoco/ package dir with the older newton's mujoco, so remove that one first
+    pip uninstall -y mujoco
+    pip install "newton[sim]==1.9.0" "warp-lang==1.19.0"
+
+    # Packages the Newton-side render backends need (gm.RENDER_BACKEND = "gl", "warp" or "ovrtx"); keep in sync with
+    # extras_require["renderers"] in OmniGibson/setup.py. ovstage must match ovrtx's build.
+    pip install "pyglet>=2.1.6,<3" "OpenEXR>=3.3,<4" "ovrtx==0.4.1.364340" "ovstage==0.1.1.355824"
+
     Write-Host "OmniGibson installation completed successfully!"
 }
 
@@ -449,7 +490,7 @@ if ($Eval) {
     # get torch version via pip
     $TorchVersion = (pip show torch | Select-String "Version" | ForEach-Object { $_.ToString().Split(" ")[-1] })
     pip install torch-cluster -f "https://data.pyg.org/whl/torch-$TorchVersion.html"
-    conda install av -c conda-forge -y
+    conda install av "numpy<2" -c conda-forge -y
 }
 
 # Install asset pipeline
@@ -497,10 +538,10 @@ if ($Dataset) {
         exit 1
     }
 
-    Write-Host "Downloading 2025 BEHAVIOR Challenge Task Instances..."
-    python -c "from omnigibson.utils.asset_utils import download_2025_challenge_task_instances; download_2025_challenge_task_instances()"
+    Write-Host "Downloading 2026 BEHAVIOR Challenge Task Instances..."
+    python -c "from omnigibson.utils.asset_utils import download_2026_challenge_task_instances; download_2026_challenge_task_instances()"
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "ERROR: 2025 BEHAVIOR Challenge Task Instances installation failed"
+        Write-Host "ERROR: 2026 BEHAVIOR Challenge Task Instances installation failed"
         exit 1
     }
 }
@@ -508,7 +549,7 @@ if ($Dataset) {
 # Installation summary
 Write-Host ""
 Write-Host "=== Installation Complete! ==="
-if ($NewEnv) { Write-Host "Created conda environment 'behavior'" }
+if ($NewEnv) { Write-Host "Created conda environment '$NewEnvName'" }
 if ($OmniGibson) { Write-Host "Installed OmniGibson + Isaac Sim" }
 if ($BDDL) { Write-Host "Installed BDDL" }
 if ($JoyLo) { Write-Host "Installed JoyLo" }
@@ -517,4 +558,4 @@ if ($Eval) { Write-Host "Installed evaluation support" }
 if ($AssetPipeline) { Write-Host "Installed asset pipeline" }
 if ($Dataset) { Write-Host "Downloaded datasets" }
 Write-Host ""
-if ($NewEnv) { Write-Host "To activate: conda activate behavior" }
+if ($NewEnv) { Write-Host "To activate: conda activate $NewEnvName" }

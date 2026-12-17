@@ -1,6 +1,7 @@
 import string
 from abc import ABC
 
+import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.utils.python_utils import Recreatable, Serializable
 from omnigibson.utils.ui_utils import create_module_logger
@@ -9,6 +10,8 @@ from omnigibson.utils.usd_utils import (
     scene_relative_prim_path_to_absolute,
     get_sdf_value_type_name,
     activate_prim_and_children,
+    is_prim_path_valid,
+    get_prim_at_path,
 )
 
 # Create module logger
@@ -41,9 +44,9 @@ class BasePrim(Serializable, Recreatable, ABC):
     ):
         self._relative_prim_path = relative_prim_path
         assert relative_prim_path.startswith("/"), f"Relative prim path {relative_prim_path} must start with a '/'!"
-        assert all(
-            component[0] in string.ascii_letters for component in relative_prim_path[1:].split("/")
-        ), f"Each component of relative prim path {relative_prim_path} must start with a letter!"
+        assert all(component[0] in string.ascii_letters for component in relative_prim_path[1:].split("/")), (
+            f"Each component of relative prim path {relative_prim_path} must start with a letter!"
+        )
 
         self._name = name
         self._load_config = dict() if load_config is None else load_config
@@ -77,9 +80,9 @@ class BasePrim(Serializable, Recreatable, ABC):
         Initializes state of this object and sets up any references necessary post-loading. Subclasses should
         implement / extend the _initialize() method.
         """
-        assert (
-            not self._initialized
-        ), f"Prim {self.name} at prim_path {self.prim_path} can only be initialized once! (It is already initialized)"
+        assert not self._initialized, (
+            f"Prim {self.name} at prim_path {self.prim_path} can only be initialized once! (It is already initialized)"
+        )
         self._initialize()
 
         self._initialized = True
@@ -96,17 +99,17 @@ class BasePrim(Serializable, Recreatable, ABC):
             Usd.Prim: Prim object loaded into the simulator
         """
         # Load the prim if it doesn't exist yet.
-        assert (
-            not self._loaded
-        ), f"Prim {self.name} at prim_path {self.prim_path} can only be loaded once! (It is already loaded)"
+        assert not self._loaded, (
+            f"Prim {self.name} at prim_path {self.prim_path} can only be loaded once! (It is already loaded)"
+        )
 
         # Assign the scene first.
         self._scene = scene
         self._scene_assigned = True
 
         # Check if the prim path exists in the stage
-        if lazy.isaacsim.core.utils.prims.is_prim_path_valid(prim_path=self.prim_path):
-            existing_prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(prim_path=self.prim_path)
+        if is_prim_path_valid(self.prim_path):
+            existing_prim = get_prim_at_path(self.prim_path)
 
             # Note: A prim path can be valid but the prim itself may be inactive.
             # This commonly occurs after transition rules when scene prims get deleted -
@@ -178,6 +181,15 @@ class BasePrim(Serializable, Recreatable, ABC):
         return self._state_size
 
     @property
+    def relative_prim_path(self):
+        """
+        Returns:
+            str: scene-relative prim path (e.g. /robot_0/base_link), identical across all scenes
+                in a VectorEnvironment.
+        """
+        return self._relative_prim_path
+
+    @property
     def prim_path(self):
         """
         Returns:
@@ -228,19 +240,19 @@ class BasePrim(Serializable, Recreatable, ABC):
         Args:
             visible (bool): flag to set the visibility of the usd prim in stage.
         """
-        imageable = lazy.pxr.UsdGeom.Imageable(self.prim)
-        if visible:
-            imageable.MakeVisible()
-        else:
-            imageable.MakeInvisible()
-        return
+        with og.sim.editing_usd():
+            imageable = lazy.pxr.UsdGeom.Imageable(self.prim)
+            if visible:
+                imageable.MakeVisible()
+            else:
+                imageable.MakeInvisible()
 
     def is_valid(self):
         """
         Returns:
             bool: True is the current prim path corresponds to a valid prim in stage. False otherwise.
         """
-        return lazy.isaacsim.core.utils.prims.is_prim_path_valid(self.prim_path)
+        return is_prim_path_valid(self.prim_path)
 
     def is_attribute_valid(self, attr):
         """
@@ -261,7 +273,8 @@ class BasePrim(Serializable, Recreatable, ABC):
         Returns:
             any: value of the requested @attribute
         """
-        return self._prim.GetAttribute(attr).Get()
+        attribute = self._prim.GetAttribute(attr)
+        return attribute.Get() if attribute.IsValid() else None
 
     def set_attribute(self, attr, val):
         """
@@ -271,7 +284,11 @@ class BasePrim(Serializable, Recreatable, ABC):
             attr (str): Attribute to set
             val (any): Value to set for the attribute. This should be the valid type for that attribute.
         """
-        self._prim.GetAttribute(attr).Set(val)
+        with og.sim.editing_usd():
+            attribute = self._prim.GetAttribute(attr)
+            if not attribute.IsValid():
+                attribute = self._prim.CreateAttribute(attr, get_sdf_value_type_name(val))
+            attribute.Set(val)
 
     def create_attribute(self, attr, val):
         """
@@ -281,7 +298,8 @@ class BasePrim(Serializable, Recreatable, ABC):
             attr (str): Attribute to create
             val (any): Value to set for the attribute. This should be the valid type for that attribute.
         """
-        self._prim.CreateAttribute(attr, get_sdf_value_type_name(val))
+        with og.sim.editing_usd():
+            self._prim.CreateAttribute(attr, get_sdf_value_type_name(val))
 
     def get_property(self, prop):
         """
@@ -313,22 +331,3 @@ class BasePrim(Serializable, Recreatable, ABC):
             dict: Dictionary of any custom information
         """
         return self._prim.GetCustomData()
-
-    def _create_prim_with_same_kwargs(self, relative_prim_path, name, load_config):
-        """
-        Generates a new instance of this prim's class with specified @relative_prim_path, @name, and @load_config, but otherwise
-        all other kwargs should be identical to this instance's values.
-
-        Args:
-            relative_prim_path (str): Scene-local prim path of the Prim to encapsulate or create.
-            name (str): Name for the newly created prim
-            load_config (dict): Keyword-mapped kwargs to use to set specific attributes for the created prim's instance
-
-        Returns:
-            BasePrim: Generated prim object (not loaded, and not initialized!)
-        """
-        return self.__class__(
-            relative_prim_path=relative_prim_path,
-            name=name,
-            load_config=load_config,
-        )

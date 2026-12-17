@@ -3,27 +3,21 @@ Helper classes and functions for streamlining user interactions
 """
 
 import contextlib
-import datetime
 import logging
-import math
 import random
-from pathlib import Path
+import sys
 
-import imageio
 import matplotlib.path as mpath
 import torch as th
 from IPython import embed
 from matplotlib.text import TextPath
-from PIL import Image
-from scipy.integrate import quad
-from scipy.interpolate import CubicSpline
 from scipy.spatial.transform import Rotation as R
 from termcolor import colored
 
 import omnigibson as og
 import omnigibson.lazy as lazy
-import omnigibson.utils.transform_utils as T
 from omnigibson.macros import gm
+from omnigibson.controllers import ControllerView
 
 
 def print_icon():
@@ -53,10 +47,10 @@ def print_icon():
 def print_logo():
     raw_texts = [
         ("       ___                  _", "  ____ _ _                     "),
-        ("      / _ \ _ __ ___  _ __ (_)", "/ ___(_) |__  ___  ___  _ __  "),
-        ("     | | | | '_ ` _ \| '_ \| |", " |  _| | '_ \/ __|/ _ \| '_ \ "),
-        ("     | |_| | | | | | | | | | |", " |_| | | |_) \__ \ (_) | | | |"),
-        ("      \___/|_| |_| |_|_| |_|_|", "\____|_|_.__/|___/\___/|_| |_|"),
+        (r"      / _ \ _ __ ___  _ __ (_)", r"/ ___(_) |__  ___  ___  _ __  "),
+        (r"     | | | | '_ ` _ \| '_ \| |", r" |  _| | '_ \/ __|/ _ \| '_ \ "),
+        (r"     | |_| | | | | | | | | | |", r" |_| | | |_) \__ \ (_) | | | |"),
+        (r"      \___/|_| |_| |_|_| |_|_|", r"\____|_|_.__/|___/\___/|_| |_|"),
     ]
     for grey_text, red_text in raw_texts:
         grey_text = colored(grey_text, "light_grey", attrs=["bold", "dark"])
@@ -169,6 +163,70 @@ class KeyboardEventHandler:
         cls.KEYBOARD_CALLBACKS.get(f"{controller}_{button}", lambda: None)()
 
 
+class PygletKeyboard:
+    """
+    Translate Pyglet window events into OmniGibson keyboard events.
+
+    The Warp, OpenGL, and OVRTX viewers use this adapter to pass keyboard input
+    to KeyboardRobotController for robot teleoperation.
+
+    The callback receives an event type and key name and returns True to consume the event.
+    Escape sets exit_requested so the viewer can close after dispatching events.
+    """
+
+    _KEY_NAMES = {
+        **{f"_{i}": f"KEY_{i}" for i in range(10)},
+        "BRACKETLEFT": "LEFT_BRACKET",
+        "BRACKETRIGHT": "RIGHT_BRACKET",
+    }
+
+    def __init__(self):
+        self.window = None
+        self.callback = None
+        self.exit_requested = False
+        self._pressed = {}
+
+    def bind(self, window):
+        """Move the handlers to a new window, or detach them when passed None."""
+        if window is self.window:
+            return
+        self.on_deactivate()
+        if self.window is not None:
+            self.window.remove_handlers(self)
+        self.window = window
+        self.exit_requested = False
+        if window is not None:
+            window.push_handlers(self)
+
+    def on_key_press(self, symbol, modifiers):
+        """Forward a press or repeat and track keys consumed by the callback."""
+        key = lazy.pyglet.window.key
+        if symbol == key.ESCAPE:
+            self.exit_requested = True
+            return lazy.pyglet.event.EVENT_HANDLED
+        name = key.symbol_string(symbol)
+        name = self._KEY_NAMES.get(name, name)
+        event_type = "KEY_REPEAT" if symbol in self._pressed else "KEY_PRESS"
+        if self.callback is not None and self.callback(event_type, name):
+            self._pressed.pop(symbol, None)
+            self._pressed[symbol] = name
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_key_release(self, symbol, modifiers):
+        """Forward the release of a key previously consumed by the callback."""
+        name = self._pressed.pop(symbol, None)
+        if name is not None and self.callback is not None:
+            self.callback("KEY_RELEASE", name)
+            return lazy.pyglet.event.EVENT_HANDLED
+
+    def on_deactivate(self):
+        """Release held keys when the window loses focus or is detached."""
+        if self.callback is not None:
+            for name in self._pressed.values():
+                self.callback("KEY_RELEASE", name)
+        self._pressed.clear()
+
+
 @contextlib.contextmanager
 def suppress_omni_log(channels):
     """
@@ -177,37 +235,17 @@ def suppress_omni_log(channels):
     Args:
         channels (None or list of str): Logging channel(s) to suppress. If None, will globally disable logger
     """
-    # Record the state to restore to after the context exists
-    log = lazy.omni.log.get_log()
-
-    if gm.DEBUG:
-        # Do nothing
-        pass
-    elif channels is None:
-        # Globally disable log
-        log.enabled = False
+    # Whether there is an application log to suppress at all is the render backend's business. Before
+    # og.sim exists this is only ever reached from the Kit launch sequence itself (which is, by
+    # construction, launching Kit), so go straight to Kit's own implementation there.
+    if og.sim is not None:
+        ctx = og.sim.render_backend.suppress_log(channels)
     else:
-        # For some reason, all enabled states always return False even if the logging is clearly enabled for the
-        # given channel, so we assume all channels are enabled
-        # We do, however, check what behavior was assigned to this channel, since we force an override during this context
-        channel_behavior = {channel: log.get_channel_enabled(channel)[2] for channel in channels}
+        from omnigibson.render_backends.kit_backend import suppress_kit_log
 
-        # Suppress the channels
-        for channel in channels:
-            log.set_channel_enabled(channel, False, lazy.omni.log.SettingBehavior.OVERRIDE)
-
-    yield
-
-    if gm.DEBUG:
-        # Do nothing
-        pass
-    elif channels is None:
-        # Globally re-enable log
-        log.enabled = True
-    else:
-        # Unsuppress the channels
-        for channel in channels:
-            log.set_channel_enabled(channel, True, channel_behavior[channel])
+        ctx = suppress_kit_log(channels)
+    with ctx:
+        yield
 
 
 @contextlib.contextmanager
@@ -269,7 +307,7 @@ def debug_breakpoint(msg):
     embed()
 
 
-def choose_from_options(options, name, random_selection=False):
+def choose_from_options(options, name, random_selection=False, selected_option=None):
     """
     Prints out options from a list, and returns the requested option.
 
@@ -278,6 +316,7 @@ def choose_from_options(options, name, random_selection=False):
             explaining the individual options
         name (str): name of the options
         random_selection (bool): if the selection is random (for automatic demo execution). Default False
+        selected_option (str or None): if specified, directly return this option without prompting. Default None
 
     Returns:
         str: Requested option
@@ -290,7 +329,10 @@ def choose_from_options(options, name, random_selection=False):
         print("[{}] {}{}".format(k + 1, option, docstring))
     print()
 
-    if not random_selection:
+    if selected_option is not None:
+        assert selected_option in options, "selected_option '{}' is not a valid {}.".format(selected_option, name)
+        return selected_option
+    elif not random_selection:
         try:
             s = input("Choose a {} (enter a number from 1 to {}): ".format(name, len(options)))
             # parse input into a number within range
@@ -299,281 +341,15 @@ def choose_from_options(options, name, random_selection=False):
             k = 0
             print("Input is not valid. Use {} by default.".format(list(options)[k]))
     else:
-        k = random.choice(range(len(options)))
+        if "pytest" in sys.modules:
+            local_rng = random.Random(0)
+            k = local_rng.choice(range(len(options)))
+        else:
+            k = random.choice(range(len(options)))
+        print("Choosing {}: {} randomly".format(k, list(options)[k]))
 
     # Return requested option
     return list(options)[k]
-
-
-class CameraMover:
-    """
-    A helper class for manipulating a camera via the keyboard. Utilizes carb keyboard callbacks to move
-    the camera around.
-
-    Args:
-        cam (VisionSensor): The camera vision sensor to manipulate via the keyboard
-        delta (float): Change (m) per keypress when moving the camera
-        save_dir (str): Absolute path to where recorded images should be stored. Default is <OMNIGIBSON_PATH>/imgs
-    """
-
-    def __init__(self, cam, delta=0.25, save_dir=None):
-        if save_dir is None:
-            save_dir = f"{og.root_path}/../images"
-
-        self.cam = cam
-        self.delta = delta
-        self.light_val = gm.FORCE_LIGHT_INTENSITY
-        self.save_dir = save_dir
-
-        self._appwindow = lazy.omni.appwindow.get_default_app_window()
-        self._input = lazy.carb.input.acquire_input_interface()
-        self._keyboard = self._appwindow.get_keyboard()
-        self._sub_keyboard = self._input.subscribe_to_keyboard_events(self._keyboard, self._sub_keyboard_event)
-
-    def clear(self):
-        """
-        Clears this camera mover. After this is called, the camera mover cannot be used.
-        """
-        self._input.unsubscribe_to_keyboard_events(self._keyboard, self._sub_keyboard)
-
-    def set_save_dir(self, save_dir):
-        """
-        Sets the absolute path corresponding to the image directory where recorded images from this CameraMover
-        should be saved
-
-        Args:
-            save_dir (str): Absolute path to where recorded images should be stored
-        """
-        self.save_dir = save_dir
-
-    def change_light(self, delta):
-        self.light_val += delta
-        self.set_lights(self.light_val)
-
-    def set_lights(self, intensity):
-        world = lazy.isaacsim.core.utils.prims.get_prim_at_path("/World")
-        for prim in world.GetChildren():
-            for prim_child in prim.GetChildren():
-                for prim_child_child in prim_child.GetChildren():
-                    if "Light" in prim_child_child.GetPrimTypeInfo().GetTypeName():
-                        prim_child_child.GetAttribute("inputs:intensity").Set(intensity)
-
-    def print_info(self):
-        """
-        Prints keyboard command info out to the user
-        """
-        print("*" * 40)
-        print("CameraMover! Commands:")
-        print()
-        print("\t Right Click + Drag: Rotate camera")
-        print("\t W / S : Move camera forward / backward")
-        print("\t A / D : Move camera left / right")
-        print("\t T / G : Move camera up / down")
-        print("\t 9 / 0 : Increase / decrease the lights")
-        print("\t P : Print current camera pose")
-        print("\t O: Save the current camera view as an image")
-
-    def print_cam_pose(self):
-        """
-        Prints out the camera pose as (position, quaternion) in the world frame
-        """
-        print(f"cam pose: {self.cam.get_position_orientation()}")
-
-    def get_image(self):
-        """
-        Helper function for quickly grabbing the currently viewed RGB image
-
-        Returns:
-            th.tensor: (H, W, 3) sized RGB image array
-        """
-        return self.cam.get_obs()[0]["rgb"][:, :, :-1]
-
-    def record_image(self, fpath=None):
-        """
-        Saves the currently viewed image and writes it to disk
-
-        Args:
-            fpath (None or str): If specified, the absolute fpath to the image save location. Default is located in
-                self.save_dir
-        """
-        og.log.info("Recording image...")
-
-        # Use default fpath if not specified
-        if fpath is None:
-            timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            fpath = f"{self.save_dir}/og_{timestamp}.png"
-
-        # Make sure save path directory exists, and then save the image to that location
-        Path(Path(fpath).parent).mkdir(parents=True, exist_ok=True)
-        Image.fromarray(self.get_image()).save(fpath)
-        og.log.info(f"Saved current viewer camera image to {fpath}.")
-
-    def record_trajectory(self, poses, fps, steps_per_frame=1, fpath=None):
-        """
-        Moves the viewer camera through the poses specified by @poses and records the resulting trajectory to an mp4
-        video file on disk.
-
-        Args:
-            poses (list of 2-tuple): List of global (position, quaternion) values to set the viewer camera to defining
-                this trajectory
-            fps (int): Frames per second when recording this video
-            steps_per_frame (int): How many sim steps should occur between each frame being recorded. Minimum and
-                default is 1.
-            fpath (None or str): If specified, the absolute fpath to the video save location. Default is located in
-                self.save_dir
-        """
-        og.log.info("Recording trajectory...")
-
-        # Use default fpath if not specified
-        if fpath is None:
-            timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            fpath = f"{self.save_dir}/og_{timestamp}.mp4"
-
-        # Make sure save path directory exists, and then create the video writer
-        Path(Path(fpath).parent).mkdir(parents=True, exist_ok=True)
-        video_writer = imageio.get_writer(fpath, fps=fps)
-
-        # Iterate through all desired poses, and record the trajectory
-        for i, (pos, quat) in enumerate(poses):
-            self.cam.set_position_orientation(position=pos, orientation=quat)
-            og.sim.step()
-            if i % steps_per_frame == 0:
-                video_writer.append_data(self.get_image())
-
-        # Close writer
-        video_writer.close()
-        og.log.info(f"Saved camera trajectory video to {fpath}.")
-
-    def record_trajectory_from_waypoints(self, waypoints, per_step_distance, fps, steps_per_frame=1, fpath=None):
-        """
-        Moves the viewer camera through the waypoints specified by @waypoints and records the resulting trajectory to
-        an mp4 video file on disk.
-
-        Args:
-            waypoints (th.tensor): (n, 3) global position waypoint values to set the viewer camera to defining this trajectory
-            per_step_distance (float): How much distance (in m) should be approximately covered per trajectory step.
-                This will determine the path length between individual waypoints
-            fps (int): Frames per second when recording this video
-            steps_per_frame (int): How many sim steps should occur between each frame being recorded. Minimum and
-                default is 1.
-            fpath (None or str): If specified, the absolute fpath to the video save location. Default is located in
-                self.save_dir
-        """
-        # Create splines and their derivatives
-        n_waypoints = len(waypoints)
-        if n_waypoints < 3:
-            og.log.error("Cannot generate trajectory from waypoints with less than 3 waypoints!")
-            return
-
-        splines = [CubicSpline(range(n_waypoints), waypoints[:, i], bc_type="clamped") for i in range(3)]
-        dsplines = [spline.derivative() for spline in splines]
-
-        # Function help get arc derivative
-        def arc_derivative(u):
-            return th.sqrt(th.sum([dspline(u) ** 2 for dspline in dsplines]))
-
-        # Function to help get interpolated positions
-        def get_interpolated_positions(step):
-            assert step < n_waypoints - 1
-            dist = quad(func=arc_derivative, a=step, b=step + 1)[0]
-            path_length = int(dist / per_step_distance)
-            interpolated_points = th.zeros((path_length, 3))
-            for i in range(path_length):
-                curr_step = step + (i / path_length)
-                interpolated_points[i, :] = th.tensor([spline(curr_step) for spline in splines])
-            return interpolated_points
-
-        # Iterate over all waypoints and infer the resulting trajectory, recording the resulting poses
-        poses = []
-        for i in range(n_waypoints - 1):
-            positions = get_interpolated_positions(step=i)
-            for j in range(len(positions) - 1):
-                # Get direction vector from the current to the following point
-                direction = positions[j + 1] - positions[j]
-                direction = direction / th.norm(direction)
-                # Infer tilt and pan angles from this direction
-                xy_direction = direction[:2] / th.norm(direction[:2])
-                z = direction[2]
-                pan_angle = th.arctan2(-xy_direction[0], xy_direction[1])
-                tilt_angle = th.arcsin(z)
-                # Infer global quat orientation from these angles
-                quat = T.euler2quat([math.pi / 2 + tilt_angle, 0.0, pan_angle])
-                poses.append([positions[j], quat])
-
-        # Record the generated trajectory
-        self.record_trajectory(poses=poses, fps=fps, steps_per_frame=steps_per_frame, fpath=fpath)
-
-    def set_delta(self, delta):
-        """
-        Sets the delta value (how much the camera moves with each keypress) for this CameraMover
-
-        Args:
-            delta (float): Change (m) per keypress when moving the camera
-        """
-        self.delta = delta
-
-    def set_cam(self, cam):
-        """
-        Sets the active camera sensor for this CameraMover
-
-        Args:
-            cam (VisionSensor): The camera vision sensor to manipulate via the keyboard
-        """
-        self.cam = cam
-
-    @property
-    def input_to_function(self):
-        """
-        Returns:
-            dict: Mapping from relevant keypresses to corresponding function call to use
-        """
-        return {
-            lazy.carb.input.KeyboardInput.O: lambda: self.record_image(fpath=None),
-            lazy.carb.input.KeyboardInput.P: lambda: self.print_cam_pose(),
-            lazy.carb.input.KeyboardInput.KEY_9: lambda: self.change_light(delta=-2e4),
-            lazy.carb.input.KeyboardInput.KEY_0: lambda: self.change_light(delta=2e4),
-        }
-
-    @property
-    def input_to_command(self):
-        """
-        Returns:
-            dict: Mapping from relevant keypresses to corresponding delta command to apply to the camera pose
-        """
-        return {
-            lazy.carb.input.KeyboardInput.D: th.tensor([self.delta, 0, 0]),
-            lazy.carb.input.KeyboardInput.A: th.tensor([-self.delta, 0, 0]),
-            lazy.carb.input.KeyboardInput.W: th.tensor([0, 0, -self.delta]),
-            lazy.carb.input.KeyboardInput.S: th.tensor([0, 0, self.delta]),
-            lazy.carb.input.KeyboardInput.T: th.tensor([0, self.delta, 0]),
-            lazy.carb.input.KeyboardInput.G: th.tensor([0, -self.delta, 0]),
-        }
-
-    def _sub_keyboard_event(self, event, *args, **kwargs):
-        """
-        Handle keyboard events. Note: The signature is pulled directly from omni.
-
-        Args:
-            event (int): keyboard event type
-        """
-        if (
-            event.type == lazy.carb.input.KeyboardEventType.KEY_PRESS
-            or event.type == lazy.carb.input.KeyboardEventType.KEY_REPEAT
-        ):
-            if event.type == lazy.carb.input.KeyboardEventType.KEY_PRESS and event.input in self.input_to_function:
-                self.input_to_function[event.input]()
-
-            else:
-                command = self.input_to_command.get(event.input, None)
-
-                if command is not None:
-                    # Convert to world frame to move the camera
-                    pos, orn = self.cam.get_position_orientation()
-                    transform = T.quat2mat(orn)
-                    delta_pos_global = transform @ command
-                    self.cam.set_position_orientation(position=pos + delta_pos_global)
-
-        return True
 
 
 class KeyboardRobotController:
@@ -590,18 +366,19 @@ class KeyboardRobotController:
         self.robot = robot
         self.action_dim = robot.action_dim
         self.controller_info = dict()
-        self.joint_idx_to_controller = dict()
+        self.joint_idx_to_group_key = dict()
         idx = 0
-        for name, controller in robot._controllers.items():
+
+        for name, (group_key, _) in robot.controllers.items():
             self.controller_info[name] = {
-                "name": type(controller).__name__,
+                "name": ControllerView.get_controller_type_str(group_key),
                 "start_idx": idx,
-                "dofs": controller.dof_idx,
-                "command_dim": controller.command_dim,
+                "dofs": ControllerView.get_dof_idx(group_key),
+                "command_dim": ControllerView.get_command_dim(group_key),
             }
-            idx += controller.command_dim
-            for i in controller.dof_idx.tolist():
-                self.joint_idx_to_controller[i] = controller
+            idx += ControllerView.get_command_dim(group_key)
+            for i in ControllerView.get_dof_idx(group_key).tolist():
+                self.joint_idx_to_group_key[i] = group_key
 
         # Other persistent variables we need to keep track of
         self.joint_names = [name for name in robot.joints.keys()]  # Ordered list of joint names belonging to the robot
@@ -621,9 +398,10 @@ class KeyboardRobotController:
             None  # Persistent gripper commands, per arm controlled by multi-finger binary control
         )
         # i.e.: if using binary gripper control and when no keypress is active, the gripper action should still the last executed gripper action
-        self.keypress_mapping = None  # Maps omni keybindings to information for controlling various parts of the robot
+        self.keypress_mapping = None  # Maps key names (carb.input.KeyboardInput names) to robot control information
         self.current_keypress = None  # Current key that is being pressed
         self.active_action = None  # Current action information based on the current keypress
+        self._pending_release_key = None  # Which key has a pending release (to handle batched events)
         self.toggling_gripper = False  # Whether we should toggle the gripper during the next action
         self.custom_keymapping = None  # Dictionary mapping custom keys to custom callback functions / info
 
@@ -631,16 +409,7 @@ class KeyboardRobotController:
         self.populate_keypress_mapping()
 
         # Register the keyboard callback function
-        self.register_keyboard_handler()
-
-    def register_keyboard_handler(self):
-        """
-        Sets up the keyboard callback functionality with omniverse
-        """
-        appwindow = lazy.omni.appwindow.get_default_app_window()
-        input_interface = lazy.carb.input.acquire_input_interface()
-        keyboard = appwindow.get_keyboard()
-        input_interface.subscribe_to_keyboard_events(keyboard, self.keyboard_event_handler)
+        og.sim.render_backend.set_keyboard_callback(self.keyboard_event_handler)
 
     def register_custom_keymapping(self, key, description, callback_fn):
         """
@@ -648,12 +417,14 @@ class KeyboardRobotController:
         Note that this will automatically override any pre-existing callback that existed for that key.
 
         Args:
-            key (carb.input.KeyboardInput): Key to map to callback function
+            key (str or carb.input.KeyboardInput): Key (or carb.input.KeyboardInput name, e.g. "R") to map to callback
+                function
             description (str): Description for the callback function
-            callback_fn (function): Callback function, should have signature:
+            callback_fn (function): Callback run when the key is pressed, with signature:
 
                 callback_fn() -> None
         """
+        key = key if isinstance(key, str) else str(key).split(".")[-1]
         self.custom_keymapping[key] = {"description": description, "callback": callback_fn}
 
     def generate_ik_keypress_mapping(self, controller_info):
@@ -669,18 +440,18 @@ class KeyboardRobotController:
         """
         mapping = {}
 
-        mapping[lazy.carb.input.KeyboardInput.UP] = {"idx": controller_info["start_idx"] + 0, "val": 0.1}
-        mapping[lazy.carb.input.KeyboardInput.DOWN] = {"idx": controller_info["start_idx"] + 0, "val": -0.1}
-        mapping[lazy.carb.input.KeyboardInput.RIGHT] = {"idx": controller_info["start_idx"] + 1, "val": -0.1}
-        mapping[lazy.carb.input.KeyboardInput.LEFT] = {"idx": controller_info["start_idx"] + 1, "val": 0.1}
-        mapping[lazy.carb.input.KeyboardInput.P] = {"idx": controller_info["start_idx"] + 2, "val": 0.1}
-        mapping[lazy.carb.input.KeyboardInput.SEMICOLON] = {"idx": controller_info["start_idx"] + 2, "val": -0.1}
-        mapping[lazy.carb.input.KeyboardInput.N] = {"idx": controller_info["start_idx"] + 3, "val": 0.1}
-        mapping[lazy.carb.input.KeyboardInput.B] = {"idx": controller_info["start_idx"] + 3, "val": -0.1}
-        mapping[lazy.carb.input.KeyboardInput.O] = {"idx": controller_info["start_idx"] + 4, "val": 0.1}
-        mapping[lazy.carb.input.KeyboardInput.U] = {"idx": controller_info["start_idx"] + 4, "val": -0.1}
-        mapping[lazy.carb.input.KeyboardInput.V] = {"idx": controller_info["start_idx"] + 5, "val": 0.1}
-        mapping[lazy.carb.input.KeyboardInput.C] = {"idx": controller_info["start_idx"] + 5, "val": -0.1}
+        mapping["UP"] = {"idx": controller_info["start_idx"] + 0, "val": 0.1}
+        mapping["DOWN"] = {"idx": controller_info["start_idx"] + 0, "val": -0.1}
+        mapping["RIGHT"] = {"idx": controller_info["start_idx"] + 1, "val": -0.1}
+        mapping["LEFT"] = {"idx": controller_info["start_idx"] + 1, "val": 0.1}
+        mapping["P"] = {"idx": controller_info["start_idx"] + 2, "val": 0.1}
+        mapping["SEMICOLON"] = {"idx": controller_info["start_idx"] + 2, "val": -0.1}
+        mapping["N"] = {"idx": controller_info["start_idx"] + 3, "val": 0.1}
+        mapping["B"] = {"idx": controller_info["start_idx"] + 3, "val": -0.1}
+        mapping["O"] = {"idx": controller_info["start_idx"] + 4, "val": 0.1}
+        mapping["U"] = {"idx": controller_info["start_idx"] + 4, "val": -0.1}
+        mapping["V"] = {"idx": controller_info["start_idx"] + 5, "val": 0.1}
+        mapping["C"] = {"idx": controller_info["start_idx"] + 5, "val": -0.1}
 
         return mapping
 
@@ -697,18 +468,18 @@ class KeyboardRobotController:
         """
         mapping = {}
 
-        mapping[lazy.carb.input.KeyboardInput.UP] = {"idx": controller_info["start_idx"] + 0, "val": 0.25}
-        mapping[lazy.carb.input.KeyboardInput.DOWN] = {"idx": controller_info["start_idx"] + 0, "val": -0.25}
-        mapping[lazy.carb.input.KeyboardInput.RIGHT] = {"idx": controller_info["start_idx"] + 1, "val": -0.25}
-        mapping[lazy.carb.input.KeyboardInput.LEFT] = {"idx": controller_info["start_idx"] + 1, "val": 0.25}
-        mapping[lazy.carb.input.KeyboardInput.P] = {"idx": controller_info["start_idx"] + 2, "val": 0.25}
-        mapping[lazy.carb.input.KeyboardInput.SEMICOLON] = {"idx": controller_info["start_idx"] + 2, "val": -0.25}
-        mapping[lazy.carb.input.KeyboardInput.N] = {"idx": controller_info["start_idx"] + 3, "val": 0.25}
-        mapping[lazy.carb.input.KeyboardInput.B] = {"idx": controller_info["start_idx"] + 3, "val": -0.25}
-        mapping[lazy.carb.input.KeyboardInput.O] = {"idx": controller_info["start_idx"] + 4, "val": 0.25}
-        mapping[lazy.carb.input.KeyboardInput.U] = {"idx": controller_info["start_idx"] + 4, "val": -0.25}
-        mapping[lazy.carb.input.KeyboardInput.V] = {"idx": controller_info["start_idx"] + 5, "val": 0.25}
-        mapping[lazy.carb.input.KeyboardInput.C] = {"idx": controller_info["start_idx"] + 5, "val": -0.25}
+        mapping["UP"] = {"idx": controller_info["start_idx"] + 0, "val": 0.25}
+        mapping["DOWN"] = {"idx": controller_info["start_idx"] + 0, "val": -0.25}
+        mapping["RIGHT"] = {"idx": controller_info["start_idx"] + 1, "val": -0.25}
+        mapping["LEFT"] = {"idx": controller_info["start_idx"] + 1, "val": 0.25}
+        mapping["P"] = {"idx": controller_info["start_idx"] + 2, "val": 0.25}
+        mapping["SEMICOLON"] = {"idx": controller_info["start_idx"] + 2, "val": -0.25}
+        mapping["N"] = {"idx": controller_info["start_idx"] + 3, "val": 0.25}
+        mapping["B"] = {"idx": controller_info["start_idx"] + 3, "val": -0.25}
+        mapping["O"] = {"idx": controller_info["start_idx"] + 4, "val": 0.25}
+        mapping["U"] = {"idx": controller_info["start_idx"] + 4, "val": -0.25}
+        mapping["V"] = {"idx": controller_info["start_idx"] + 5, "val": 0.25}
+        mapping["C"] = {"idx": controller_info["start_idx"] + 5, "val": -0.25}
 
         return mapping
 
@@ -728,8 +499,8 @@ class KeyboardRobotController:
         self.custom_keymapping = {}
 
         # Add mapping for joint control directions (no index because these are inferred at runtime)
-        self.keypress_mapping[lazy.carb.input.KeyboardInput.RIGHT_BRACKET] = {"idx": None, "val": 0.1}
-        self.keypress_mapping[lazy.carb.input.KeyboardInput.LEFT_BRACKET] = {"idx": None, "val": -0.1}
+        self.keypress_mapping["RIGHT_BRACKET"] = {"idx": None, "val": 0.1}
+        self.keypress_mapping["LEFT_BRACKET"] = {"idx": None, "val": -0.1}
 
         # Iterate over all controller info and populate mapping
         for component, info in self.controller_info.items():
@@ -739,10 +510,10 @@ class KeyboardRobotController:
                     self.joint_command_idx.append(cmd_idx)
                 self.joint_control_idx += info["dofs"].tolist()
             elif info["name"] == "DifferentialDriveController":
-                self.keypress_mapping[lazy.carb.input.KeyboardInput.I] = {"idx": info["start_idx"] + 0, "val": 0.4}
-                self.keypress_mapping[lazy.carb.input.KeyboardInput.K] = {"idx": info["start_idx"] + 0, "val": -0.4}
-                self.keypress_mapping[lazy.carb.input.KeyboardInput.L] = {"idx": info["start_idx"] + 1, "val": -0.2}
-                self.keypress_mapping[lazy.carb.input.KeyboardInput.J] = {"idx": info["start_idx"] + 1, "val": 0.2}
+                self.keypress_mapping["I"] = {"idx": info["start_idx"] + 0, "val": 0.4}
+                self.keypress_mapping["K"] = {"idx": info["start_idx"] + 0, "val": -0.4}
+                self.keypress_mapping["L"] = {"idx": info["start_idx"] + 1, "val": -0.2}
+                self.keypress_mapping["J"] = {"idx": info["start_idx"] + 1, "val": 0.2}
             elif info["name"] == "InverseKinematicsController":
                 self.ik_arms.append(component)
                 self.keypress_mapping.update(self.generate_ik_keypress_mapping(controller_info=info))
@@ -756,94 +527,94 @@ class KeyboardRobotController:
                         self.joint_command_idx.append(cmd_idx)
                     self.joint_control_idx += info["dofs"].tolist()
                 else:
-                    self.keypress_mapping[lazy.carb.input.KeyboardInput.T] = {"idx": info["start_idx"], "val": 1.0}
+                    self.keypress_mapping["T"] = {"idx": info["start_idx"], "val": 1.0}
                     self.gripper_direction[component] = 1.0
                     self.persistent_gripper_action[component] = 1.0
                     self.binary_grippers.append(component)
             elif info["name"] == "NullJointController":
                 # We won't send actions if using a null gripper controller
-                self.keypress_mapping[lazy.carb.input.KeyboardInput.T] = {"idx": None, "val": None}
+                self.keypress_mapping["T"] = {"idx": None, "val": None}
             else:
                 raise ValueError("Unknown controller name received: {}".format(info["name"]))
 
-    def keyboard_event_handler(self, event, *args, **kwargs):
-        # Check if we've received a key press or repeat
+    def keyboard_event_handler(self, event_type, key):
         if (
-            event.type == lazy.carb.input.KeyboardEventType.KEY_PRESS
-            or event.type == lazy.carb.input.KeyboardEventType.KEY_REPEAT
+            key in self.keypress_mapping
+            or key in self.custom_keymapping
+            or key in {"KEY_1", "KEY_2", "KEY_3", "KEY_4", "KEY_5", "KEY_6", "M", "ESCAPE"}
         ):
+            self.handle_key_event(event_type, key)
+            return True
+        return False
+
+    def handle_key_event(self, event_type, key):
+        """
+        Processes a single keyboard event
+
+        Args:
+            event_type (str): One of "KEY_PRESS", "KEY_REPEAT", or "KEY_RELEASE"
+            key (str): carb.input.KeyboardInput name of the key, e.g. "UP" or "KEY_1"
+        """
+        # Check if we've received a key press or repeat
+        if event_type in {"KEY_PRESS", "KEY_REPEAT"}:
             # Handle special cases
-            if (
-                event.input in {lazy.carb.input.KeyboardInput.KEY_1, lazy.carb.input.KeyboardInput.KEY_2}
-                and len(self.joint_control_idx) > 1
-            ):
+            if key in {"KEY_1", "KEY_2"} and len(self.joint_control_idx) > 1:
                 # Update joint and print out new joint being controlled
                 self.active_joint_command_idx_idx = (
                     max(0, self.active_joint_command_idx_idx - 1)
-                    if event.input == lazy.carb.input.KeyboardInput.KEY_1
+                    if key == "KEY_1"
                     else min(len(self.joint_control_idx) - 1, self.active_joint_command_idx_idx + 1)
                 )
                 print(
                     f"Now controlling joint {self.joint_names[self.joint_control_idx[self.active_joint_command_idx_idx]]}"
                 )
 
-            elif (
-                event.input in {lazy.carb.input.KeyboardInput.KEY_3, lazy.carb.input.KeyboardInput.KEY_4}
-                and len(self.ik_arms) > 1
-            ):
+            elif key in {"KEY_3", "KEY_4"} and len(self.ik_arms) > 1:
                 # Update arm, update keypress mapping, and print out new arm being controlled
                 self.active_arm_idx = (
                     max(0, self.active_arm_idx - 1)
-                    if event.input == lazy.carb.input.KeyboardInput.KEY_3
+                    if key == "KEY_3"
                     else min(len(self.ik_arms) - 1, self.active_arm_idx + 1)
                 )
                 new_arm = self.ik_arms[self.active_arm_idx]
                 self.keypress_mapping.update(self.generate_ik_keypress_mapping(self.controller_info[new_arm]))
                 print(f"Now controlling arm {new_arm} EEF")
 
-            elif (
-                event.input in {lazy.carb.input.KeyboardInput.KEY_5, lazy.carb.input.KeyboardInput.KEY_6}
-                and len(self.binary_grippers) > 1
-            ):
+            elif key in {"KEY_5", "KEY_6"} and len(self.binary_grippers) > 1:
                 # Update gripper, update keypress mapping, and print out new gripper being controlled
                 self.active_gripper_idx = (
                     max(0, self.active_gripper_idx - 1)
-                    if event.input == lazy.carb.input.KeyboardInput.KEY_5
+                    if key == "KEY_5"
                     else min(len(self.binary_grippers) - 1, self.active_gripper_idx + 1)
                 )
                 print(f"Now controlling gripper {self.binary_grippers[self.active_gripper_idx]} with binary toggling")
 
-            elif event.input == lazy.carb.input.KeyboardInput.M:
+            elif key == "M":
                 # Render the sensor modalities from the robot's camera and lidar
                 self.robot.visualize_sensors()
 
-            elif event.input in self.custom_keymapping:
-                # Run custom press
-                self.custom_keymapping[event.input]["callback"]()
+            elif key in self.custom_keymapping:
+                self.custom_keymapping[key]["callback"]()
 
-            elif event.input == lazy.carb.input.KeyboardInput.ESCAPE:
+            elif key == "ESCAPE":
                 # Terminate immediately
                 og.shutdown()
 
             else:
                 # Handle all other actions and update accordingly
-                self.active_action = self.keypress_mapping.get(event.input, None)
+                self.active_action = self.keypress_mapping.get(key, None)
 
-            if event.type == lazy.carb.input.KeyboardEventType.KEY_PRESS:
+            if event_type == "KEY_PRESS":
                 # Store the current keypress
-                self.current_keypress = event.input
+                self.current_keypress = key
 
                 # Also store whether we pressed the key for toggling gripper actions
-                if event.input == lazy.carb.input.KeyboardInput.T:
+                if key == "T":
                     self.toggling_gripper = True
 
-        # If we release a key, clear the active action and keypress
-        elif event.type == lazy.carb.input.KeyboardEventType.KEY_RELEASE:
-            self.active_action = None
-            self.current_keypress = None
-
-        # Callback always needs to return True
-        return True
+        # If we release a key, mark release as pending (don't clear immediately to handle batched events)
+        elif event_type == "KEY_RELEASE":
+            self._pending_release_key = key
 
     def get_random_action(self):
         """
@@ -851,14 +622,14 @@ class KeyboardRobotController:
             n-array: Generated random action vector (normalized)
         """
         action_lo, action_hi = -1, 1
-        return th.rand(self.action_dim) * (action_hi - action_lo) + action_lo
+        return th.rand(self.action_dim, device=og.sim.device) * (action_hi - action_lo) + action_lo
 
     def get_teleop_action(self):
         """
         Returns:
             n-array: Generated action vector based on received user inputs from the keyboard
         """
-        action = th.zeros(self.action_dim)
+        action = th.zeros(self.action_dim, device=og.sim.device)
 
         # Handle the action if any key is actively being pressed
         if self.active_action is not None:
@@ -877,11 +648,11 @@ class KeyboardRobotController:
                     # Import here to avoid circular imports
                     from omnigibson.utils.constants import JointType
 
-                    controller = self.joint_idx_to_controller[joint_idx]
+                    gk = self.joint_idx_to_group_key[joint_idx]
                     if (
                         self.joint_types[joint_idx] == JointType.JOINT_PRISMATIC
-                        and controller.use_delta_commands
-                        and controller.motor_type == "position"
+                        and ControllerView.get_use_delta_commands(gk)
+                        and ControllerView.get_motor_type(gk) == "position"
                     ):
                         val *= 0.2
 
@@ -890,7 +661,7 @@ class KeyboardRobotController:
                     action[idx] = val
 
         # Possibly set the persistent gripper action
-        if len(self.binary_grippers) > 0 and self.keypress_mapping[lazy.carb.input.KeyboardInput.T]["val"] is not None:
+        if len(self.binary_grippers) > 0 and self.keypress_mapping["T"]["val"] is not None:
             for i, binary_gripper in enumerate(self.binary_grippers):
                 # Possibly update the stored value if the toggle gripper key has been pressed and
                 # it's the active gripper being controlled
@@ -898,8 +669,7 @@ class KeyboardRobotController:
                     # We toggle the gripper direction or this gripper
                     self.gripper_direction[binary_gripper] *= -1.0
                     self.persistent_gripper_action[binary_gripper] = (
-                        self.keypress_mapping[lazy.carb.input.KeyboardInput.T]["val"]
-                        * self.gripper_direction[binary_gripper]
+                        self.keypress_mapping["T"]["val"] * self.gripper_direction[binary_gripper]
                     )
 
                     # Clear the toggling gripper flag
@@ -916,6 +686,12 @@ class KeyboardRobotController:
         # keypress_str = self.current_keypress.__str__().split(".")[-1]
         # print("Pressed {}. Action: {}".format(keypress_str, action.tolist()))
         # sys.stdout.write("\033[F")
+
+        # Clear action after consuming if a key release was pending for the current key
+        if self._pending_release_key is not None and self._pending_release_key == self.current_keypress:
+            self.active_action = None
+            self.current_keypress = None
+        self._pending_release_key = None
 
         # Return action
         return action
@@ -939,8 +715,8 @@ class KeyboardRobotController:
         print_command("[, ]", "move the joint backwards, forwards, respectively")
         print()
         print("Differential Drive Control")
-        print_command("i, k", "turn left, right")
-        print_command("l, j", "move forward, backwards")
+        print_command("j, l", "turn left, right")
+        print_command("i, k", "move forward, backwards")
         print()
         print("Inverse Kinematics Control")
         print_command("3, 4", "toggle between the different arm(s) to control")

@@ -7,7 +7,6 @@ from omnigibson.utils.constants import STRUCTURE_CATEGORIES
 
 # Configure macros for maximum performance
 gm.USE_GPU_DYNAMICS = True
-gm.ENABLE_FLATCACHE = True
 gm.ENABLE_OBJECT_STATES = False
 gm.ENABLE_TRANSITION_RULES = False
 
@@ -40,10 +39,6 @@ def main(random_selection=False, headless=False, short_exec=False):
 
     # Load the environment
     env = og.Environment(configs=cfg)
-
-    # Allow user to move camera more easily
-    if not gm.HEADLESS:
-        og.sim.enable_viewer_camera_teleoperation()
 
     KeyboardEventHandler.add_keyboard_callback(
         key=lazy.carb.input.KeyboardInput.ESCAPE,

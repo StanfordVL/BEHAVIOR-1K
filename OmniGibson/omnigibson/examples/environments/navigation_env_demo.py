@@ -32,9 +32,6 @@ def main(random_selection=False, headless=False, short_exec=False):
     # Load the environment
     env = og.Environment(configs=config)
 
-    # Allow user to move camera more easily
-    og.sim.enable_viewer_camera_teleoperation()
-
     # Run a simple loop and reset periodically
     max_iterations = 10 if not short_exec else 1
     for j in range(max_iterations):

@@ -1,5 +1,5 @@
-import math
 from functools import cached_property
+import math
 from typing import Literal
 
 import networkx as nx
@@ -15,8 +15,14 @@ from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
 from omnigibson.prims.rigid_kinematic_prim import RigidKinematicPrim
 from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.constants import JointAxis, JointType, PrimType
-from omnigibson.utils.render_utils import force_pbr_material_for_link
-from omnigibson.utils.usd_utils import PoseAPI, absolute_prim_path_to_scene_relative
+from omnigibson.utils.usd_utils import (
+    RigidBodyViewAPI,
+    absolute_prim_path_to_scene_relative,
+    count_joints,
+    find_joint_prims,
+    get_prim_property,
+    set_prim_property,
+)
 
 # Create settings for this module
 m = create_module_macros(module_path=__file__)
@@ -57,9 +63,8 @@ class EntityPrim(XFormPrim):
         self._joints = None
         self._materials = None
         self._visual_only = None
-        self._articulated = None
         self._articulation_tree = None
-        self._articulation_view_direct = None
+        self._articulation_view = None
 
         # This needs to be initialized to be used for _load() of PrimitiveObject
         self._prim_type = (
@@ -89,6 +94,11 @@ class EntityPrim(XFormPrim):
         # Update joint information
         self.update_joints()
 
+        # Re-apply entity scale after physics initialization. Isaac Sim's articulation warmup can reset
+        # xformOp:scale on physics bodies with no collision geometry (e.g. meta links), so we enforce
+        # consistency here by writing the scale back from the root link's current state.
+        self.scale = self.scale
+
     def _load(self):
         # By default, this prim cannot be instantiated from scratch!
         raise NotImplementedError("By default, an entity prim cannot be created from scratch.")
@@ -103,12 +113,12 @@ class EntityPrim(XFormPrim):
                 if prim.GetPrimTypeInfo().GetTypeName() == "Xform":
                     assert old_link_prim is None, "Found multiple XForm links for a Cloth entity prim! Expected: 1"
                     old_link_prim = prim
-                    for child in prim.GetChildren():
-                        if child.GetPrimTypeInfo().GetTypeName() == "Mesh" and not child.HasAPI(
+                    for descendant in lazy.pxr.Usd.PrimRange(prim):
+                        if descendant.GetPrimTypeInfo().GetTypeName() == "Mesh" and not descendant.HasAPI(
                             lazy.pxr.UsdPhysics.CollisionAPI
                         ):
                             assert cloth_mesh_prim is None, "Found multiple meshes for a Cloth entity prim! Expected: 1"
-                            cloth_mesh_prim = child
+                            cloth_mesh_prim = descendant
 
             # Move mesh prim one level up via copy, then delete the original link
             # NOTE: We copy because we cannot directly move the prim because it is ancestral
@@ -117,18 +127,19 @@ class EntityPrim(XFormPrim):
             # tracked by omni, so we have to utilize a new unique prim path for the copied cloth mesh
             # See omni.kit.context_menu module for reference
             new_path = f"{self.prim_path}/{old_link_prim.GetName()}_cloth"
-            lazy.omni.kit.commands.execute("CopyPrim", path_from=cloth_mesh_prim.GetPath(), path_to=new_path)
-            lazy.omni.kit.commands.execute("DeletePrims", paths=[old_link_prim.GetPath()], destructive=False)
+            with og.sim.editing_usd():
+                og.sim.render_backend.copy_mesh_prim(cloth_mesh_prim.GetPath().pathString, new_path)
+                og.sim.render_backend.deactivate_prim(old_link_prim)
 
         self.update_links()
         self._compute_articulation_tree()
 
         # Prepare the articulation view.
-        if self.n_joints > 0:
-            # Import now to avoid too-eager load of Omni classes due to inheritance
-            from omnigibson.utils.deprecated_utils import ArticulationView
-
-            self._articulation_view_direct = ArticulationView(f"{self.prim_path}/{self.root_link_name}")
+        if self.articulated:
+            with og.sim.editing_usd():
+                self._articulation_view = og.sim.physics_backend.create_articulation_view(
+                    f"{self.prim_path}/{self.root_link_name}"
+                )
 
         # Set visual only flag
         # This automatically handles setting collisions / gravity appropriately per-link
@@ -141,8 +152,6 @@ class EntityPrim(XFormPrim):
         if self._prim_type == PrimType.CLOTH:
             assert not self._visual_only, "Cloth cannot be visual-only."
             assert len(self._links) == 1, f"Cloth entity prim can only have one link; got: {len(self._links)}"
-            if gm.AG_CLOTH:
-                self.create_attachment_point_link()
 
         # Globally disable any requested collision links
         for link_name in self.disabled_collision_link_names:
@@ -161,19 +170,17 @@ class EntityPrim(XFormPrim):
         # Cache material information
         materials = set()
         material_paths = set()
-        for link in self._links.values():
-            xforms = [link] + list(link.visual_meshes.values()) if self.prim_type == PrimType.RIGID else [link]
-            for xform in xforms:
-                if xform.has_material():
-                    mat_path = xform.material.prim_path
-                    if mat_path not in material_paths:
-                        materials.add(xform.material)
-                        material_paths.add(mat_path)
+        if og.sim.render_backend.supports_materials:
+            for link in self._links.values():
+                xforms = [link] + list(link.visual_meshes.values()) if self.prim_type == PrimType.RIGID else [link]
+                for xform in xforms:
+                    if xform.has_material():
+                        mat_path = xform.material.prim_path
+                        if mat_path not in material_paths:
+                            materials.add(xform.material)
+                            material_paths.add(mat_path)
 
         self._materials = materials
-
-        # Cache weather we are articulated or not
-        self._articulated = self.articulation_root_path is not None
 
     def remove(self):
         # First remove all joints
@@ -196,7 +203,6 @@ class EntityPrim(XFormPrim):
         """
         # We iterate over all children of this object's prim,
         # and grab any that are presumed to be rigid bodies (i.e.: other Xforms)
-        joint_children = set()
         # Keep track of all the links we will create. We can't create that just yet because we need to find
         # the base link first.
         links_to_create = {}
@@ -210,19 +216,19 @@ class EntityPrim(XFormPrim):
                 # Mark this as a link to create (we'll determine exact class later)
                 links_to_create[link_name] = (PrimType.RIGID, prim)
 
-                # Also iterate through all children to infer joints and determine the children of those joints
-                # We will use this info to infer which link is the base link!
-                for child_prim in prim.GetChildren():
-                    if "joint" in child_prim.GetPrimTypeInfo().GetTypeName().lower():
-                        # Store the child target of this joint
-                        relationships = {r.GetName(): r for r in child_prim.GetRelationships()}
-                        # Only record if this is NOT a fixed link tying us to the world (i.e.: no target for body0)
-                        if len(relationships["physics:body0"].GetTargets()) > 0:
-                            joint_children.add(relationships["physics:body1"].GetTargets()[0].pathString.split("/")[-1])
-
             elif self._prim_type == PrimType.CLOTH and prim_type_name == "Mesh":
                 # For cloth objects, process Meshes as cloth links
                 links_to_create[link_name] = (PrimType.CLOTH, prim)
+
+        # Find the children of all joints so we can determine which link is the root.
+        # Joints can live anywhere under self._prim (recent Isaac Sim exports place them in a flat
+        # /joints scope rather than under their body0 link), so traverse the full subtree.
+        joint_children = set()
+        for joint_prim in find_joint_prims(self._prim):
+            relationships = {r.GetName(): r for r in joint_prim.GetRelationships()}
+            # Only record if this is NOT a fixed link tying us to the world (i.e.: no target for body0)
+            if len(relationships["physics:body0"].GetTargets()) > 0:
+                joint_children.add(relationships["physics:body1"].GetTargets()[0].pathString.split("/")[-1])
 
         # Infer the correct root link name -- this corresponds to whatever link does not have any joint existing
         # in the children joints
@@ -249,6 +255,7 @@ class EntityPrim(XFormPrim):
                 "remesh": self._load_config.get("remesh", True),
                 "xform_props_pre_loaded": self._load_config.get("xform_props_pre_loaded", False),
                 "scale": self._load_config.get("scale", None),
+                "visual_only": self._load_config.get("visual_only", False),
             }
 
             # Determine the correct class based on link type and kinematic property
@@ -256,10 +263,6 @@ class EntityPrim(XFormPrim):
                 link_cls = RigidKinematicPrim if is_kinematic else RigidDynamicPrim
             else:  # link_type == PrimType.CLOTH
                 link_cls = ClothPrim
-
-            # Apply the V-Ray to PBR material change if request by the macro
-            if gm.USE_PBR_MATERIALS:
-                force_pbr_material_for_link(self._prim, link_name)
 
             # Create and load the link
             self._links[link_name] = link_cls(
@@ -284,17 +287,17 @@ class EntityPrim(XFormPrim):
 
             # Additionally grab DOF info if we have non-fixed joints
             if self._n_dof > 0:
-                for i in range(self._articulation_view._metadata.joint_count):
+                for i in range(self._articulation_view.joint_count):
                     # Only add the joint if it's not fixed (i.e.: it has DOFs > 0)
-                    if self._articulation_view._metadata.joint_dof_counts[i] > 0:
-                        joint_name = self._articulation_view._metadata.joint_names[i]
-                        joint_dof_offset = self._articulation_view._metadata.joint_dof_offsets[i]
-                        joint_path = self._articulation_view._dof_paths[0][joint_dof_offset]
+                    if self._articulation_view.joint_dof_counts[i] > 0:
+                        joint_name = self._articulation_view.joint_names[i]
+                        joint_dof_offset = self._articulation_view.joint_dof_offsets[i]
+                        joint_path = self._articulation_view.dof_path(joint_dof_offset)
                         joint = JointPrim(
                             relative_prim_path=absolute_prim_path_to_scene_relative(self.scene, joint_path),
                             name=f"{self._name}:joint_{joint_name}",
                             load_config={"driven": self.is_driven},
-                            articulation_view=self._articulation_view_direct,
+                            articulation_view=self._articulation_view,
                         )
                         joint.load(self.scene)
                         joint.initialize()
@@ -316,7 +319,7 @@ class EntityPrim(XFormPrim):
         Helper function to update internal joint limits for prismatic joints based on the object's scale
         """
         # If the scale is [1, 1, 1], we can skip this step
-        if th.allclose(self.scale, th.ones(3)):
+        if th.allclose(self.scale, th.ones(3, device=self.scale.device)):
             return
 
         prismatic_joints = {
@@ -333,9 +336,9 @@ class EntityPrim(XFormPrim):
             if uniform_scale:
                 scale_along_axis = self.scale[0]
             else:
-                assert (
-                    not self.initialized
-                ), "Cannot update joint limits for a non-uniformly scaled object when already initialized."
+                assert not self.initialized, (
+                    "Cannot update joint limits for a non-uniformly scaled object when already initialized."
+                )
                 for link in self.links.values():
                     if joint.body0 == link.prim_path:
                         # Find the parent link frame orientation in the object frame. Note that we
@@ -343,12 +346,13 @@ class EntityPrim(XFormPrim):
                         # the object frame, notwithstanding the physics.
                         _, link_local_orn = XFormPrim.get_position_orientation(link, frame="parent")
 
-                        # Find the joint frame orientation in the parent link frame
+                        # Find the joint frame orientation in the parent link frame. Pure-pxr (no Isaac
+                        # Core dependency needed -- Gf.Quat already exposes its own real/imaginary parts).
+                        local_rot0 = joint.get_attribute("physics:localRot0")
                         joint_local_orn = th.tensor(
-                            lazy.isaacsim.core.utils.rotations.gf_quat_to_np_array(
-                                joint.get_attribute("physics:localRot0")
-                            )[[1, 2, 3, 0]],
+                            [*local_rot0.GetImaginary(), local_rot0.GetReal()],
                             dtype=th.float32,
+                            device=link_local_orn.device,
                         )
 
                         # Compute the joint frame orientation in the object frame
@@ -359,7 +363,7 @@ class EntityPrim(XFormPrim):
                         #     f"are factors of 90 degrees! Got orn: {joint_orn} for object {self.name}"
 
                         # Find the joint axis unit vector (e.g. [1, 0, 0] for "X", [0, 1, 0] for "Y", etc.)
-                        axis_in_joint_frame = th.zeros(3)
+                        axis_in_joint_frame = th.zeros(3, device=link_local_orn.device)
                         axis_in_joint_frame[JointAxis.index(joint.axis)] = 1.0
 
                         # Compute the joint axis unit vector in the object frame
@@ -380,19 +384,6 @@ class EntityPrim(XFormPrim):
         return False
 
     @property
-    def _articulation_view(self):
-        if self._articulation_view_direct is None:
-            return None
-
-        # Validate that the articulation view is initialized and that if physics is running, the
-        # view is valid.
-        if og.sim.is_playing() and self.initialized:
-            if not self._articulation_view_direct.is_physics_handle_valid():
-                og.sim.update_handles()
-
-        return self._articulation_view_direct
-
-    @property
     def prim_type(self):
         """
         Returns:
@@ -406,19 +397,7 @@ class EntityPrim(XFormPrim):
         Returns:
              bool: Whether this prim is articulated or not
         """
-        # Note that this is not equivalent to self.n_joints > 0 because articulation root path is
-        # overridden by the object classes
-        assert self._articulated is not None, "Articulation state not initialized!"
-        return self._articulated
-
-    @property
-    def articulation_root_path(self):
-        """
-        Returns:
-            None or str: Absolute USD path to the expected prim that represents the articulation root, if it exists. By default,
-                this corresponds to self.prim_path
-        """
-        return self.prim_path if self.n_joints > 0 else None
+        return self.articulation_root_path is not None
 
     @property
     def root_link_name(self):
@@ -462,15 +441,7 @@ class EntityPrim(XFormPrim):
         if self.initialized:
             num = len(self._joints)
         else:
-            # Manually iterate over all links and check for any joints that are not fixed joints!
-            num = 0
-            children = list(self.prim.GetChildren())
-            while children:
-                child_prim = children.pop()
-                children.extend(child_prim.GetChildren())
-                prim_type = child_prim.GetPrimTypeInfo().GetTypeName().lower()
-                if "joint" in prim_type and "fixed" not in prim_type:
-                    num += 1
+            num, _, _ = count_joints(self.prim)
         return num
 
     @cached_property
@@ -480,19 +451,10 @@ class EntityPrim(XFormPrim):
         int: Number of fixed joints owned by this articulation
         """
         # If the articulation view is available, use it.
-        if self._articulation_view and self._articulation_view._metadata:
-            return sum(1 for joint_dof in self._articulation_view._metadata.joint_dof_counts if joint_dof == 0)
+        if self._articulation_view and self._articulation_view.has_dof_metadata:
+            return sum(1 for joint_dof in self._articulation_view.joint_dof_counts if joint_dof == 0)
 
-        # Manually iterate over all links and check for any joints that are not fixed joints!
-        num = 0
-        children = list(self.prim.GetChildren())
-        while children:
-            child_prim = children.pop()
-            children.extend(child_prim.GetChildren())
-            prim_type = child_prim.GetPrimTypeInfo().GetTypeName().lower()
-            if "joint" in prim_type and "fixed" in prim_type:
-                num += 1
-
+        _, num, _ = count_joints(self.prim)
         return num
 
     @property
@@ -529,13 +491,8 @@ class EntityPrim(XFormPrim):
         Returns:
             bool: Whether this object has any attachment points
         """
-        children = list(self.prim.GetChildren())
-        while children:
-            child_prim = children.pop()
-            children.extend(child_prim.GetChildren())
-            if "attachment" in child_prim.GetName():
-                return True
-        return False
+        _, _, has_attachment = count_joints(self.prim)
+        return has_attachment
 
     def _compute_articulation_tree(self):
         """
@@ -585,9 +542,9 @@ class EntityPrim(XFormPrim):
         # Assert all nodes have in-degree of 1 except root
         in_degrees = {node: G.in_degree(node) for node in G.nodes}
         assert in_degrees[self.root_link_name] == 0, "Root link should have in-degree of 0!"
-        assert all(
-            [in_degrees[node] == 1 for node in G.nodes if node != self.root_link_name]
-        ), "All non-root links should have in-degree of 1!"
+        assert all([in_degrees[node] == 1 for node in G.nodes if node != self.root_link_name]), (
+            "All non-root links should have in-degree of 1!"
+        )
 
         self._articulation_tree = G
 
@@ -628,7 +585,7 @@ class EntityPrim(XFormPrim):
     @visual_only.setter
     def visual_only(self, val):
         """
-        Sets the visaul only state of this link
+        Sets the visual only state of this link
 
         Args:
             val (bool): Whether this link should be a visual-only link (i.e.: no gravity or collisions applied)
@@ -639,20 +596,6 @@ class EntityPrim(XFormPrim):
 
         # Also set the internal value
         self._visual_only = val
-
-    def contact_list(self):
-        """
-        Get list of all current contacts with this object prim
-        NOTE: This method is slow and uncached, but it works even for sleeping objects.
-        For frequent contact checks, consider using RigidContactAPI for performance.
-
-        Returns:
-            list of CsRawData: raw contact info for this rigid body
-        """
-        contacts = []
-        for link in self._links.values():
-            contacts.extend(link.contact_list())
-        return contacts
 
     def enable_gravity(self) -> None:
         """
@@ -713,10 +656,19 @@ class EntityPrim(XFormPrim):
 
         # Set the DOF states
         if drive:
-            self._articulation_view.set_joint_position_targets(positions, joint_indices=indices)
+            with og.sim.editing_usd():
+                self._articulation_view.set_joint_position_targets(positions, joint_indices=indices)
         else:
-            self._articulation_view.set_joint_positions(positions, joint_indices=indices)
-            PoseAPI.invalidate()
+            with og.sim.editing_usd():
+                self._articulation_view.set_joint_positions(positions, joint_indices=indices)
+            og.sim.sync_physx_to_fabric()
+
+        # Tensorized state caches (AABB / Touching / Adjacency / ...) read from pose tensors
+        # that are now one frame behind. Flag them as stale so the next state read forces a
+        # refresh via the lazy-refresh gate in TensorizedState._get_value.
+        from omnigibson.object_states.tensorized_state import TensorizedState
+
+        TensorizedState.caches_dirty = True
 
     def set_joint_velocities(self, velocities, indices=None, normalized=False, drive=False):
         """
@@ -744,9 +696,11 @@ class EntityPrim(XFormPrim):
 
         # Set the DOF states
         if drive:
-            self._articulation_view.set_joint_velocity_targets(velocities, joint_indices=indices)
+            with og.sim.editing_usd():
+                self._articulation_view.set_joint_velocity_targets(velocities, joint_indices=indices)
         else:
-            self._articulation_view.set_joint_velocities(velocities, joint_indices=indices)
+            with og.sim.editing_usd():
+                self._articulation_view.set_joint_velocities(velocities, joint_indices=indices)
 
     def set_joint_efforts(self, efforts, indices=None, normalized=False):
         """
@@ -770,7 +724,8 @@ class EntityPrim(XFormPrim):
             efforts = self._denormalize_efforts(efforts=efforts, indices=indices)
 
         # Set the DOF states
-        self._articulation_view.set_joint_efforts(efforts, joint_indices=indices)
+        with og.sim.editing_usd():
+            self._articulation_view.set_joint_efforts(efforts, joint_indices=indices)
 
     def _normalize_positions(self, positions, indices=None):
         """
@@ -889,8 +844,8 @@ class EntityPrim(XFormPrim):
         assert og.sim.is_playing(), "Simulator must be playing if updating handles!"
 
         # Reinitialize the articulation view
-        if self._articulation_view_direct is not None:
-            self._articulation_view_direct.initialize(og.sim.physics_sim_view)
+        if self._articulation_view is not None:
+            self._articulation_view.initialize(og.sim.physics_backend.physics_sim_view)
 
         # Update all links and joints as well
         for link in self._links.values():
@@ -920,6 +875,20 @@ class EntityPrim(XFormPrim):
 
         # Possibly normalize values when returning
         return self._normalize_positions(positions=joint_positions) if normalized else joint_positions
+
+    def get_joint_dof_types(self):
+        """
+        Per-DOF type mask for this articulation's joints.
+
+        Each articulation view reports this itself, so that whatever engine-specific DOF-type
+        representation it has (PhysX's `omni.physics.tensors.DofType` enum, which is not even
+        importable without Kit) never leaves the backend. The resulting boolean tensor can be used
+        directly with ``th.where`` to pick per-DOF-type values (e.g. degree-vs-meter thresholds).
+
+        Returns:
+            th.Tensor: (n_dof,) boolean tensor. True for rotational DOFs, False for translational.
+        """
+        return th.as_tensor(self._articulation_view.get_dof_is_rotational(), device=og.sim.device)
 
     def get_joint_velocities(self, normalized=False):
         """
@@ -1054,47 +1023,67 @@ class EntityPrim(XFormPrim):
         """
         assert frame in ["world", "scene"], f"Invalid frame '{frame}'. Must be 'world', or 'scene'."
 
-        # If kinematic only, clear cache for the root link
-        if self.kinematic_only:
-            self.root_link.clear_kinematic_only_cache()
-
-        # If the simulation isn't running, we should set this prim's XForm (object-level) properties directly
+        # If the simulation is stopped, we can just move the entity prim directly. This is appropriate because
+        # it's the only numerically stable way to move the root link and all of the child links together.
+        # It does create a dual path for places where the transform might end up being set, but is a necessary evil.
+        # In this case, we also want to make sure that the root link does not have a relative pose to the entity prim.
         if og.sim.is_stopped():
-            return XFormPrim.set_position_orientation(self, position=position, orientation=orientation, frame=frame)
+            this_position, this_orientation = XFormPrim.get_position_orientation(self, frame=frame)
+            root_link_position, root_link_orientation = self.root_link.get_position_orientation(frame=frame)
+            assert th.allclose(this_position, root_link_position, atol=1e-2), (
+                "Position mismatch between entity prim and root link"
+            )
+            assert th.allclose(this_orientation, root_link_orientation, atol=1e-2), (
+                "Orientation mismatch between entity prim and root link"
+            )
+            XFormPrim.set_position_orientation(self, position=position, orientation=orientation, frame=frame)
+            if self.kinematic_only:
+                RigidBodyViewAPI.invalidate_kinematic(
+                    [link for link in self._links.values() if isinstance(link, RigidKinematicPrim)]
+                )
+        else:
+            # Otherwise, we simply move the object in PhysX and force it to update Fabric, too.
+            if self.articulated:
+                # If no position or no orientation are given, get the current position and orientation of the object
+                if position is None or orientation is None:
+                    current_position, current_orientation = self.get_position_orientation(frame=frame)
+                position = current_position if position is None else position
+                orientation = current_orientation if orientation is None else orientation
 
-        # Otherwise, we need to set our pose through PhysX.
-        # If we are not articulated, we can use the RigidPrim API.
-        if self._articulation_view is None:
-            return self.root_link.set_position_orientation(position=position, orientation=orientation, frame=frame)
+                # Convert to th.Tensor if necessary. Must land on og.sim.device explicitly -- see
+                # XFormPrim.set_position_orientation()'s equivalent comment for why.
+                position = th.as_tensor(position, dtype=th.float32, device=og.sim.device)
+                orientation = th.as_tensor(orientation, dtype=th.float32, device=og.sim.device)
 
-        # Otherwise, we use the articulation view.
-        # If no position or no orientation are given, get the current position and orientation of the object
-        if position is None or orientation is None:
-            current_position, current_orientation = self.get_position_orientation(frame=frame)
-        position = current_position if position is None else position
-        orientation = current_orientation if orientation is None else orientation
+                # Assert validity of the orientation
+                assert math.isclose(th.norm(orientation).item(), 1, abs_tol=1e-3), (
+                    f"{self.prim_path} desired orientation {orientation} is not a unit quaternion."
+                )
 
-        # Convert to th.Tensor if necessary
-        position = th.as_tensor(position, dtype=th.float32)
-        orientation = th.as_tensor(orientation, dtype=th.float32)
+                # Convert to from scene-relative to world if necessary
+                if frame == "scene":
+                    assert self.scene is not None, (
+                        "cannot set position and orientation relative to scene without a scene"
+                    )
+                    position, orientation = self.scene.convert_scene_relative_pose_to_world(position, orientation)
 
-        # Convert to from scene-relative to world if necessary
-        if frame == "scene":
-            assert self.scene is not None, "cannot set position and orientation relative to scene without a scene"
-            position, orientation = self.scene.convert_scene_relative_pose_to_world(position, orientation)
+                # Check that the articulation view is valid and can write directly to PhysX
+                assert self._articulation_view.is_physics_handle_valid(), (
+                    "Unexpected: articulation view is not valid while simulation is playing."
+                )
+                self._articulation_view.set_world_poses(
+                    positions=position[None, :], orientations=orientation[None, [3, 0, 1, 2]]
+                )
+                og.sim.sync_physx_to_fabric()
 
-        # Assert validity of the orientation
-        assert math.isclose(
-            th.norm(orientation).item(), 1, abs_tol=1e-3
-        ), f"{self.prim_path} desired orientation {orientation} is not a unit quaternion."
+                # Tensorized state caches (AABB / Touching / Adjacency / ...) read from pose tensors
+                # that are now one frame behind. Flag them as stale so the next state read forces a
+                # refresh via the lazy-refresh gate in TensorizedState._get_value.
+                from omnigibson.object_states.tensorized_state import TensorizedState
 
-        # Actually set the pose.
-        self._articulation_view.set_world_poses(
-            positions=position[None, :], orientations=orientation[None, [3, 0, 1, 2]]
-        )
-
-        # Invalidate the pose cache.
-        PoseAPI.invalidate()
+                TensorizedState.caches_dirty = True
+            else:
+                self.root_link.set_position_orientation(position=position, orientation=orientation, frame=frame)
 
     def get_position_orientation(self, frame: Literal["world", "scene"] = "world", clone=True):
         """
@@ -1112,30 +1101,7 @@ class EntityPrim(XFormPrim):
         """
         assert frame in ["world", "scene"], f"Invalid frame '{frame}'. Must be 'world' or 'scene'."
 
-        # If the simulation isn't running, we should read from this prim's XForm (object-level) properties directly
-        if og.sim.is_stopped():
-            return XFormPrim.get_position_orientation(self, frame=frame, clone=clone)
-
-        # Delegate to RigidPrim if we are not articulated
-        if self._articulation_view is None:
-            return self.root_link.get_position_orientation(frame=frame, clone=clone)
-
-        # Otherwise, get the pose from the articulation view and convert to our format
-        positions, orientations = self._articulation_view.get_world_poses(clone=clone)
-        position = positions[0]
-        orientation = orientations[0][[1, 2, 3, 0]]
-
-        # Assert that the orientation is a unit quaternion
-        assert math.isclose(
-            th.norm(orientations).item(), 1, abs_tol=1e-3
-        ), f"{self.prim_path} orientation {orientations} is not a unit quaternion."
-
-        # If requested, compute the scene-local transform
-        if frame == "scene":
-            assert self.scene is not None, "Cannot get position and orientation relative to scene without a scene"
-            position, orientation = self.scene.convert_world_pose_to_scene_relative(position, orientation)
-
-        return position, orientation
+        return self.root_link.get_position_orientation(frame=frame, clone=clone)
 
     # TODO: Is the omni joint damping (used for driving motors) same as dissipative joint damping (what we had in pb)?
     @property
@@ -1154,7 +1120,7 @@ class EntityPrim(XFormPrim):
             n-array: minimum values for this robot's joints. If joint does not have a range, returns -1000
                 for that joint
         """
-        return th.tensor([joint.lower_limit for joint in self._joints.values()])
+        return th.tensor([joint.lower_limit for joint in self._joints.values()], device=og.sim.device)
 
     # TODO: These are cached, but they are not updated when the joint limit is changed
     @cached_property
@@ -1164,7 +1130,7 @@ class EntityPrim(XFormPrim):
             n-array: maximum values for this robot's joints. If joint does not have a range, returns 1000
                 for that joint
         """
-        return th.tensor([joint.upper_limit for joint in self._joints.values()])
+        return th.tensor([joint.upper_limit for joint in self._joints.values()], device=og.sim.device)
 
     @property
     def joint_range(self):
@@ -1180,7 +1146,7 @@ class EntityPrim(XFormPrim):
         Returns:
             n-array: maximum velocities for this robot's joints
         """
-        return th.tensor([joint.max_velocity for joint in self._joints.values()])
+        return th.tensor([joint.max_velocity for joint in self._joints.values()], device=og.sim.device)
 
     @property
     def max_joint_efforts(self):
@@ -1188,7 +1154,7 @@ class EntityPrim(XFormPrim):
         Returns:
             n-array: maximum efforts for this robot's joints
         """
-        return th.tensor([joint.max_effort for joint in self._joints.values()])
+        return th.tensor([joint.max_effort for joint in self._joints.values()], device=og.sim.device)
 
     @property
     def joint_position_limits(self):
@@ -1235,7 +1201,7 @@ class EntityPrim(XFormPrim):
         Returns:
             n-array: n-DOF length array specifying whether joint has a limit or not
         """
-        return th.tensor([j.has_limit for j in self._joints.values()])
+        return th.tensor([j.has_limit for j in self._joints.values()], device=og.sim.device)
 
     @property
     def disabled_collision_link_names(self):
@@ -1277,9 +1243,7 @@ class EntityPrim(XFormPrim):
             int: How many position iterations to take per physics step by the physx solver
         """
         return (
-            lazy.isaacsim.core.utils.prims.get_prim_property(
-                self.articulation_root_path, "physxArticulation:solverPositionIterationCount"
-            )
+            get_prim_property(self.articulation_root_path, "physxArticulation:solverPositionIterationCount")
             if self.articulated
             else self.root_link.solver_position_iteration_count
         )
@@ -1293,9 +1257,8 @@ class EntityPrim(XFormPrim):
             count (int): How many position iterations to take per physics step by the physx solver
         """
         if self.articulated:
-            lazy.isaacsim.core.utils.prims.set_prim_property(
-                self.articulation_root_path, "physxArticulation:solverPositionIterationCount", count
-            )
+            with og.sim.editing_usd():
+                set_prim_property(self.articulation_root_path, "physxArticulation:solverPositionIterationCount", count)
         else:
             for link in self._links.values():
                 link.solver_position_iteration_count = count
@@ -1307,9 +1270,7 @@ class EntityPrim(XFormPrim):
             int: How many velocity iterations to take per physics step by the physx solver
         """
         return (
-            lazy.isaacsim.core.utils.prims.get_prim_property(
-                self.articulation_root_path, "physxArticulation:solverVelocityIterationCount"
-            )
+            get_prim_property(self.articulation_root_path, "physxArticulation:solverVelocityIterationCount")
             if self.articulated
             else self.root_link.solver_velocity_iteration_count
         )
@@ -1323,9 +1284,8 @@ class EntityPrim(XFormPrim):
             count (int): How many velocity iterations to take per physics step by the physx solver
         """
         if self.articulated:
-            lazy.isaacsim.core.utils.prims.set_prim_property(
-                self.articulation_root_path, "physxArticulation:solverVelocityIterationCount", count
-            )
+            with og.sim.editing_usd():
+                set_prim_property(self.articulation_root_path, "physxArticulation:solverVelocityIterationCount", count)
         else:
             for link in self._links.values():
                 link.solver_velocity_iteration_count = count
@@ -1337,9 +1297,7 @@ class EntityPrim(XFormPrim):
             float: threshold for stabilizing this articulation
         """
         return (
-            lazy.isaacsim.core.utils.prims.get_prim_property(
-                self.articulation_root_path, "physxArticulation:stabilizationThreshold"
-            )
+            get_prim_property(self.articulation_root_path, "physxArticulation:stabilizationThreshold")
             if self.articulated
             else self.root_link.stabilization_threshold
         )
@@ -1353,9 +1311,7 @@ class EntityPrim(XFormPrim):
             threshold (float): Stabilization threshold
         """
         if self.articulated:
-            lazy.isaacsim.core.utils.prims.set_prim_property(
-                self.articulation_root_path, "physxArticulation:stabilizationThreshold", threshold
-            )
+            set_prim_property(self.articulation_root_path, "physxArticulation:stabilizationThreshold", threshold)
         else:
             for link in self._links.values():
                 link.stabilization_threshold = threshold
@@ -1371,9 +1327,7 @@ class EntityPrim(XFormPrim):
             return False
         else:
             return (
-                og.sim.psi.is_sleeping(
-                    og.sim.stage_id, lazy.pxr.PhysicsSchemaTools.sdfPathToInt(self.articulation_root_path)
-                )
+                og.sim.physics_backend.is_asleep(self.articulation_root_path)
                 if self.articulated
                 else self.root_link.is_asleep
             )
@@ -1385,9 +1339,7 @@ class EntityPrim(XFormPrim):
             float: threshold for sleeping this articulation
         """
         return (
-            lazy.isaacsim.core.utils.prims.get_prim_property(
-                self.articulation_root_path, "physxArticulation:sleepThreshold"
-            )
+            get_prim_property(self.articulation_root_path, "physxArticulation:sleepThreshold")
             if self.articulated
             else self.root_link.sleep_threshold
         )
@@ -1401,9 +1353,8 @@ class EntityPrim(XFormPrim):
             threshold (float): Sleeping threshold
         """
         if self.articulated:
-            lazy.isaacsim.core.utils.prims.set_prim_property(
-                self.articulation_root_path, "physxArticulation:sleepThreshold", threshold
-            )
+            with og.sim.editing_usd():
+                set_prim_property(self.articulation_root_path, "physxArticulation:sleepThreshold", threshold)
         else:
             for link in self._links.values():
                 link.sleep_threshold = threshold
@@ -1414,21 +1365,7 @@ class EntityPrim(XFormPrim):
         Returns:
             bool: Whether self-collisions are enabled for this prim or not
         """
-        return lazy.isaacsim.core.utils.prims.get_prim_property(
-            self.articulation_root_path, "physxArticulation:enabledSelfCollisions"
-        )
-
-    @self_collisions.setter
-    def self_collisions(self, flag):
-        """
-        Sets whether self-collisions are enabled for this prim or not
-
-        Args:
-            flag (bool): Whether self collisions are enabled for this prim or not
-        """
-        lazy.isaacsim.core.utils.prims.set_prim_property(
-            self.articulation_root_path, "physxArticulation:enabledSelfCollisions", flag
-        )
+        return get_prim_property(self.articulation_root_path, "physxArticulation:enabledSelfCollisions")
 
     @cached_property
     def kinematic_only(self):
@@ -1548,7 +1485,7 @@ class EntityPrim(XFormPrim):
         """
         jac = self.get_jacobian(clone=clone)
         ori_t = T.quat2mat(self.get_position_orientation()[1]).T
-        tf = th.zeros((1, 6, 6), dtype=th.float32)
+        tf = th.zeros((1, 6, 6), dtype=th.float32, device=ori_t.device)
         tf[:, :3, :3] = ori_t
         tf[:, 3:, 3:] = ori_t
         return tf @ jac
@@ -1558,8 +1495,7 @@ class EntityPrim(XFormPrim):
         Enable physics for this articulation
         """
         if self.articulated:
-            prim_id = lazy.pxr.PhysicsSchemaTools.sdfPathToInt(self.articulation_root_path)
-            og.sim.psi.wake_up(og.sim.stage_id, prim_id)
+            og.sim.physics_backend.wake(self.articulation_root_path)
         else:
             for link in self._links.values():
                 if isinstance(link, RigidDynamicPrim):
@@ -1570,8 +1506,7 @@ class EntityPrim(XFormPrim):
         Disable physics for this articulation
         """
         if self.articulated:
-            prim_id = lazy.pxr.PhysicsSchemaTools.sdfPathToInt(self.articulation_root_path)
-            og.sim.psi.put_to_sleep(og.sim.stage_id, prim_id)
+            og.sim.physics_backend.sleep(self.articulation_root_path)
         else:
             for link in self._links.values():
                 if isinstance(link, RigidDynamicPrim):
@@ -1583,72 +1518,13 @@ class EntityPrim(XFormPrim):
         """
         if self.kinematic_only:
             return
-        self.set_linear_velocity(velocity=th.zeros(3))
-        self.set_angular_velocity(velocity=th.zeros(3))
+        self.set_linear_velocity(velocity=th.zeros(3, device=og.sim.device))
+        self.set_angular_velocity(velocity=th.zeros(3, device=og.sim.device))
         if self.initialized:
             for joint in self._joints.values():
                 joint.keep_still()
         # Make sure object is awake
         self.wake()
-
-    def create_attachment_point_link(self):
-        """
-        Create a collision-free, invisible attachment point link for the cloth object, and create an attachment between
-        the ClothPrim and this attachment point link (RigidPrim).
-
-        One use case for this is that we can create a fixed joint between this link and the world to enable AG fo cloth.
-        During simulation, this joint will move and match the robot gripper frame, which will then drive the cloth.
-        """
-
-        assert self._prim_type == PrimType.CLOTH, "create_attachment_point_link should only be called for Cloth"
-        link_name = "attachment_point"
-        stage = lazy.isaacsim.core.utils.stage.get_current_stage()
-        link_prim = stage.DefinePrim(f"{self.prim_path}/{link_name}", "Xform")
-        vis_prim = lazy.pxr.UsdGeom.Sphere.Define(stage, f"{self.prim_path}/{link_name}/visuals").GetPrim()
-        col_prim = lazy.pxr.UsdGeom.Sphere.Define(stage, f"{self.prim_path}/{link_name}/collisions").GetPrim()
-
-        # Set the radius to be 0.03m. In theory, we want this radius to be as small as possible. Otherwise, the cloth
-        # dynamics will be unrealistic. However, in practice, if the radius is too small, the attachment becomes very
-        # unstable. Empirically 0.03m works reasonably well.
-        vis_prim.GetAttribute("radius").Set(0.03)
-        col_prim.GetAttribute("radius").Set(0.03)
-
-        # Need to sync the extents
-        extent = vis_prim.GetAttribute("extent").Get()
-        extent[0] = lazy.pxr.Gf.Vec3f(-0.03, -0.03, -0.03)
-        extent[1] = lazy.pxr.Gf.Vec3f(0.03, 0.03, 0.03)
-        vis_prim.GetAttribute("extent").Set(extent)
-        col_prim.GetAttribute("extent").Set(extent)
-
-        # Add collision API to collision geom
-        lazy.pxr.UsdPhysics.CollisionAPI.Apply(col_prim)
-        lazy.pxr.UsdPhysics.MeshCollisionAPI.Apply(col_prim)
-        lazy.pxr.PhysxSchema.PhysxCollisionAPI.Apply(col_prim)
-
-        # Create a attachment point link
-        link = RigidDynamicPrim(
-            relative_prim_path=absolute_prim_path_to_scene_relative(self.scene, link_prim.GetPrimPath().pathString),
-            name=f"{self._name}:{link_name}",
-        )
-        link.load(self.scene)
-        link.disable_collisions()
-        # TODO (eric): Should we disable gravity for this link?
-        # link.disable_gravity()
-        link.visible = False
-        # Set a very small mass
-        link.mass = 1e-6
-        link.density = 0.0
-
-        self._links[link_name] = link
-
-        # Create an attachment between the root link (ClothPrim) and the newly created attachment point link (RigidDynamicPrim)
-        attachment_path = self.root_link.prim.GetPath().AppendElementString("attachment")
-        lazy.omni.kit.commands.execute(
-            "CreatePhysicsAttachment",
-            target_attachment_path=attachment_path,
-            actor0_path=self.root_link.prim.GetPath(),
-            actor1_path=link.prim.GetPath(),
-        )
 
     def _dump_state(self):
         # We don't call super, instead, this state is simply the root link state and all joint states
@@ -1668,6 +1544,13 @@ class EntityPrim(XFormPrim):
         return state
 
     def _load_state(self, state):
+        recorded_sleep = state.get("is_asleep", False)
+        if recorded_sleep:
+            pos, orn = state["root_link"]["pos"], state["root_link"]["ori"]
+            cur_pos, cur_orn = self.get_position_orientation()
+            same_pos = bool(th.allclose(cur_pos, pos, rtol=0.0, atol=1e-7))
+            same_orn = bool((1.0 - th.abs(th.dot(cur_orn, orn))) < 1e-7)
+
         # Load base link state and joint states
         self.root_link._load_state(state=state["root_link"])
 
@@ -1680,14 +1563,23 @@ class EntityPrim(XFormPrim):
             self.set_joint_positions(state["joint_pos"])
             self.set_joint_velocities(state["joint_vel"])
 
-        # Make sure this object is awake if it was not asleep during setting
-        # TODO: Remove backwards compatibility once we re-sample scenes
-        self.sleep() if state.get("is_asleep", False) else self.wake()
+        if recorded_sleep and same_pos and same_orn:
+            self.sleep()
+        else:
+            self.wake()
 
     def serialize(self, state):
         # We serialize by first flattening the root link state and then iterating over all joints and
         # adding them to the a flattened array
-        state_flat = [th.tensor([state["is_asleep"]], dtype=th.int), self.root_link.serialize(state=state["root_link"])]
+        root_link_state = self.root_link.serialize(state=state["root_link"])
+        # is_asleep is a plain bool (not already a device-tagged tensor coming from physics state), so
+        # it must be placed on whatever device the rest of this object's state lives on explicitly --
+        # th.tensor(...) with no device defaults to CPU, which silently breaks th.cat below whenever
+        # physics state lives on CUDA (e.g. USE_GPU_DYNAMICS=True).
+        state_flat = [
+            th.tensor([state["is_asleep"]], dtype=th.int, device=root_link_state.device),
+            root_link_state,
+        ]
         if self.n_joints > 0:
             state_flat += [
                 state["joint_pos"],
@@ -1710,10 +1602,3 @@ class EntityPrim(XFormPrim):
                 idx += self.n_joints
 
         return state_dict, idx
-
-    def _create_prim_with_same_kwargs(self, relative_prim_path, name, load_config):
-        # Subclass must implement this method for duplication functionality
-        raise NotImplementedError(
-            "Subclass must implement _create_prim_with_same_kwargs() to enable duplication "
-            "functionality for EntityPrim!"
-        )

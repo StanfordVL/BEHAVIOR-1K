@@ -4,10 +4,11 @@ Example script demo'ing robot control.
 Options for random actions, as well as selection of robot action space
 """
 
+import argparse
+
 import torch as th
 
 import omnigibson as og
-import omnigibson.lazy as lazy
 from omnigibson.macros import gm
 from omnigibson.robots import REGISTERED_ROBOTS
 from omnigibson.utils.ui_utils import KeyboardRobotController, choose_from_options
@@ -22,9 +23,8 @@ SCENES = dict(
     empty="Empty environment with no objects",
 )
 
-# Don't use GPU dynamics and use flatcache for performance boost
+# Don't use GPU dynamics for performance boost
 gm.USE_GPU_DYNAMICS = False
-gm.ENABLE_FLATCACHE = True
 
 
 def choose_controllers(robot, random_selection=False):
@@ -61,12 +61,19 @@ def choose_controllers(robot, random_selection=False):
     return controller_choices
 
 
-def main(random_selection=False, headless=False, short_exec=False, quickstart=False):
-    """
-    Robot control demo with selection
-    Queries the user to select a robot, the controllers, a scene and a type of input (random actions or teleop)
+def main(
+    random_selection=False,
+    headless=False,
+    short_exec=False,
+    quickstart=False,
+):
+    """Choose a robot, controllers, and scene for keyboard control or random actions.
+
+    Headless runs use random actions.
     """
     og.log.info(f"Demo {__file__}\n    " + "*" * 80 + "\n    Description:\n" + main.__doc__ + "*" * 80)
+
+    headless = headless or gm.HEADLESS
 
     # Choose scene to load
     scene_model = "Rs_int"
@@ -74,10 +81,10 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
         scene_model = choose_from_options(options=SCENES, name="scene", random_selection=random_selection)
 
     # Choose robot to create
-    robot_name = "Fetch"
+    robot_name = "fetch"
     if not quickstart:
         robot_name = choose_from_options(
-            options=list(sorted(REGISTERED_ROBOTS.keys())), name="robot", random_selection=random_selection
+            options=list(sorted(REGISTERED_ROBOTS)), name="robot", random_selection=random_selection
         )
 
     scene_cfg = dict()
@@ -89,19 +96,21 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
 
     # Add the robot we want to load
     robot0_cfg = dict()
-    robot0_cfg["type"] = robot_name
+    robot0_cfg["model"] = robot_name
     robot0_cfg["obs_modalities"] = ["rgb"]
     robot0_cfg["action_type"] = "continuous"
     robot0_cfg["action_normalize"] = True
 
     # Compile config
     cfg = dict(scene=scene_cfg, robots=[robot0_cfg])
+    if gm.PHYSICS_BACKEND == "newton":
+        cfg["env"] = {"device": "cuda:0"}
 
     # Create the environment
     env = og.Environment(configs=cfg)
 
     # Choose robot controller to use
-    robot = env.robots[0]
+    robot = env.scene.robots[0]
     controller_choices = {
         "base": "DifferentialDriveController",
         "arm_0": "InverseKinematicsController",
@@ -111,15 +120,7 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
     if not quickstart:
         controller_choices = choose_controllers(robot=robot, random_selection=random_selection)
 
-    # Choose control mode
-    if random_selection:
-        control_mode = "random"
-    elif quickstart:
-        control_mode = "teleop"
-    else:
-        control_mode = choose_from_options(options=CONTROL_MODES, name="control mode")
-
-    # Update the control mode of the robot
+    # Update the robot's controllers
     controller_config = {component: {"name": name} for component, name in controller_choices.items()}
     robot.reload_controllers(controller_config=controller_config)
 
@@ -127,25 +128,30 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
     # is preserved
     env.scene.update_initial_file()
 
-    # Update the simulator's viewer camera's pose so it points towards the robot
-    og.sim.viewer_camera.set_position_orientation(
-        position=th.tensor([1.46949, -3.97358, 2.21529]),
-        orientation=th.tensor([0.56829048, 0.09569975, 0.13571846, 0.80589577]),
-    )
+    # Update the simulator's viewer camera's pose so it points towards the robot.
+    if og.sim.viewer_camera is not None:
+        og.sim.viewer_camera.set_position_orientation(
+            position=th.tensor([1.46949, -3.97358, 2.21529]),
+            orientation=th.tensor([0.56829048, 0.09569975, 0.13571846, 0.80589577]),
+        )
 
     # Reset environment and robot
     env.reset()
     robot.reset()
 
-    # Create teleop controller
-    action_generator = KeyboardRobotController(robot=robot)
+    action_generator = None
+    if not headless:
+        action_generator = KeyboardRobotController(robot=robot)
+        # Reset immediately for interactive use.
+        # The current step can still advance the episode counter to 1 but it's safe to ignore.
+        action_generator.register_custom_keymapping(key="R", description="Reset the robot", callback_fn=env.reset)
 
-    # Register custom binding to reset the environment
-    action_generator.register_custom_keymapping(
-        key=lazy.carb.input.KeyboardInput.R,
-        description="Reset the robot",
-        callback_fn=lambda: env.reset(),
-    )
+    if action_generator is None or random_selection:
+        control_mode = "random"
+    elif quickstart:
+        control_mode = "teleop"
+    else:
+        control_mode = choose_from_options(options=CONTROL_MODES, name="control mode")
 
     # Print out relevant keyboard info if using keyboard teleop
     if control_mode == "teleop":
@@ -153,7 +159,8 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
 
     # Other helpful user info
     print("Running demo.")
-    print("Press ESC to quit")
+    if action_generator is not None:
+        print("Press ESC to quit")
 
     # Loop control until user quits
     max_steps = -1 if not short_exec else 100
@@ -164,10 +171,11 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
         if control_mode == "random":
             # Sample new random action every 30 steps
             if step % 30 == 0:
-                random_action = action_generator.get_random_action() * 0.05
+                random_action = (th.rand(robot.action_dim, device=og.sim.device) * 2 - 1) * 0.05
             action = random_action
         else:
             action = action_generator.get_teleop_action()
+
         env.step(action=action)
         step += 1
 
@@ -176,8 +184,6 @@ def main(random_selection=False, headless=False, short_exec=False, quickstart=Fa
 
 
 if __name__ == "__main__":
-    import argparse
-
     parser = argparse.ArgumentParser(description="Teleoperate a robot in a BEHAVIOR scene.")
 
     parser.add_argument(

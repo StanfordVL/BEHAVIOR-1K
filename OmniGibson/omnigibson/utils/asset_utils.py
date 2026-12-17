@@ -11,11 +11,11 @@ import subprocess
 import tempfile
 from collections import defaultdict
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 from urllib.request import urlretrieve
 import zipfile
 
-import bddl
 from huggingface_hub import hf_hub_download
 from cryptography.fernet import Fernet
 
@@ -28,6 +28,14 @@ if os.getenv("OMNIGIBSON_NO_OMNIVERSE", default=0) != "1":
 
 # Create module logger
 log = create_module_logger(module_name=__name__)
+
+# The latest version of the dataset that should be downloaded
+BEHAVIOR_1K_ASSET_VERSION = "3.9.0"
+OMNIGIBSON_ROBOT_ASSETS_VERSION = "3.8.2"
+# The minimum compatible version of the dataset that should be used.
+MINIMUM_ROBOT_ASSETS_VERSION = "3.8.2"
+# Marks a partial behavior-1k-assets install from download_behavior_1k_task_assets()
+PARTIAL_DOWNLOAD_MARKER = ".partial_download"
 
 
 def is_dot_file(p):
@@ -117,23 +125,28 @@ def get_scene_path(scene_name, dataset_name="behavior-1k-assets"):
     return os.path.join(scenes_path, scene_name)
 
 
-def get_task_instance_path(scene_name):
+def get_task_instance_path(scene_name, instance_name, mode="train"):
     """
     Get task instance path
 
     Args:
         scene_name (str): scene name, e.g., "Rs_int"
+        instance_name (str): instance name, e.g., "house_double_floor_lower_task_turning_on_radio_0_0_template"
+        mode (str): Instance split to load. One of "train", "public_test", or "hidden_test".
 
     Returns:
         str: file path to the scene name
     """
-    task_instances_path = os.path.join(gm.DATA_PATH, "2025-challenge-task-instances")
-    scenes_path = os.path.join(task_instances_path, "scenes")
-    log.info("Scene name: {}".format(scene_name))
-    if scene_name in os.listdir(scenes_path):
-        return os.path.join(scenes_path, scene_name)
-    else:
-        return None
+    mode_to_dir = {
+        "train": "scenes",
+        "public_test": os.path.join("scene_test", "public"),
+        "hidden_test": os.path.join("scene_test", "private"),
+    }
+    assert mode in mode_to_dir, f"Invalid task instance mode: {mode}"
+    task_instances_path_2026 = os.path.join(
+        gm.DATA_PATH, "2026-challenge-task-instances", mode_to_dir[mode], scene_name, "json", f"{instance_name}.json"
+    )
+    return task_instances_path_2026 if os.path.exists(task_instances_path_2026) else None
 
 
 def get_category_path(category_name, dataset_name="behavior-1k-assets"):
@@ -170,6 +183,14 @@ def get_model_path(category_name, model_name, dataset_name="behavior-1k-assets")
     return os.path.join(category_path, model_name)
 
 
+@lru_cache(maxsize=8)
+def _list_system_categories(categories_path, mtime_ns, include_cloth):
+    categories = [f for f in os.listdir(categories_path) if not is_dot_file(f)]
+    if include_cloth:
+        categories.append("cloth")
+    return tuple(sorted(categories))
+
+
 def get_all_system_categories(include_cloth=False):
     """
     Get OmniGibson all system categories
@@ -183,10 +204,8 @@ def get_all_system_categories(include_cloth=False):
     behavior_1k_assets_path = get_dataset_path("behavior-1k-assets")
     categories_path = os.path.join(behavior_1k_assets_path, "systems")
 
-    categories = [f for f in os.listdir(categories_path) if not is_dot_file(f)]
-    if include_cloth:
-        categories.append("cloth")
-    return sorted(categories)
+    # Called once per system at scene load (thousands of times with many envs); list the directory only when it changed
+    return list(_list_system_categories(categories_path, os.stat(categories_path).st_mtime_ns, include_cloth))
 
 
 def get_all_object_categories():
@@ -241,16 +260,19 @@ def get_all_object_category_models_with_abilities(category, abilities):
             to support the requested list of @abilities
     """
     # Avoid circular imports
-    from omnigibson.object_states.factory import get_requirements_for_ability, get_states_for_ability
+    from omnigibson.object_states.factory import get_requirements_for_ability, get_states_and_params_for_ability
     from omnigibson.objects.dataset_object import DatasetObject
 
     # Get all valid models
     all_models = get_all_object_category_models(category=category)
 
-    # Generate all object states required per object given the requested set of abilities
+    # Generate all object states required per object given the requested set of abilities. We must
+    # apply the same per-(ability, state) param transform that object hydration uses (via the shared
+    # get_states_and_params_for_ability helper), otherwise a state's asset compatibility is checked
+    # with the wrong kwargs -- e.g. flammable's HeatSourceOrSink would be validated with
+    # requires_on_fire=False and wrongly demand a heatsource meta link.
     abilities_info = {
-        ability: [(state_type, params) for state_type in get_states_for_ability(ability)]
-        for ability, params in abilities.items()
+        ability: get_states_and_params_for_ability(ability, params) for ability, params in abilities.items()
     }
 
     # Get mapping for class init kwargs
@@ -329,22 +351,6 @@ def get_attachment_meta_links(category, model):
         return attachment_meta_links
 
 
-def get_omnigibson_robot_asset_git_hash():
-    """
-    Returns:
-        str: OmniGibson asset commit hash
-    """
-    try:
-        git_hash = subprocess.check_output(
-            ["git", "-C", get_dataset_path("omnigibson-robot-assets"), "rev-parse", "HEAD"],
-            shell=False,
-            stderr=subprocess.DEVNULL,
-        )
-        return git_hash.decode("utf-8").strip()
-    except subprocess.CalledProcessError:
-        return None
-
-
 def get_omnigibson_robot_asset_version():
     """
     Returns:
@@ -372,20 +378,6 @@ def get_omnigibson_git_hash():
 
 def get_omnigibson_version():
     return og.__version__
-
-
-def get_bddl_git_hash():
-    """
-    Returns:
-        str: bddl asset commit hash
-    """
-    try:
-        git_hash = subprocess.check_output(
-            ["git", "-C", Path(bddl.__file__).parent, "rev-parse", "HEAD"], shell=False, stderr=subprocess.DEVNULL
-        )
-        return git_hash.decode("utf-8").strip()
-    except subprocess.CalledProcessError:
-        return None
 
 
 def get_bddl_version():
@@ -440,16 +432,14 @@ def get_texture_file(mesh_file):
 
 
 def download_and_unpack_zipped_dataset(dataset_name):
-    # The current version of the dataset that should be downloaded
-    BEHAVIOR_1K_DATASET_VERSION = "3.7.2rc1"
-
     tempdir = tempfile.mkdtemp()
     real_target = get_dataset_path(dataset_name)
-    online_filename = (
-        f"behavior-1k-assets-{BEHAVIOR_1K_DATASET_VERSION}.zip"
-        if dataset_name == "behavior-1k-assets"
-        else f"{dataset_name}.zip"
-    )
+    if dataset_name == "behavior-1k-assets":
+        online_filename = f"behavior-1k-assets-{BEHAVIOR_1K_ASSET_VERSION}.zip"
+    elif dataset_name == "omnigibson-robot-assets":
+        online_filename = f"omnigibson-robot-assets-{OMNIGIBSON_ROBOT_ASSETS_VERSION}.zip"
+    else:
+        online_filename = f"{dataset_name}.zip"
     local_path = hf_hub_download(
         repo_id="behavior-1k/zipped-datasets",
         filename=online_filename,
@@ -461,14 +451,40 @@ def download_and_unpack_zipped_dataset(dataset_name):
     shutil.rmtree(tempdir)
 
 
-def download_omnigibson_robot_assets():
+def ensure_omnigibson_robot_assets_version():
+    current_version = get_omnigibson_robot_asset_version()
+    if current_version is None or Version(current_version) < Version(MINIMUM_ROBOT_ASSETS_VERSION):
+        raise RuntimeError(
+            f"OmniGibson robot assets version {current_version} is older than the minimum compatible version "
+            f"{MINIMUM_ROBOT_ASSETS_VERSION}. Please run `python -m omnigibson.utils.asset_utils --update_omnigibson_robot_assets` to remove the existing installation and redownload."
+        )
+
+
+def download_omnigibson_robot_assets(upgrade: bool = False):
     """
-    Download OmniGibson assets
+    Download OmniGibson robot assets
+
+    Args:
+        upgrade (bool): If True, remove existing installation and redownload if no version or older version
     """
-    if os.path.exists(get_dataset_path("omnigibson-robot-assets")):
-        print("Assets already downloaded.")
+    dataset_path = get_dataset_path("omnigibson-robot-assets")
+    current_version = get_omnigibson_robot_asset_version()
+    needs_upgrade = current_version is None or Version(current_version) < Version(MINIMUM_ROBOT_ASSETS_VERSION)
+    upgraded = False
+    if os.path.exists(dataset_path):
+        if upgrade and needs_upgrade:
+            print(f"Removing existing omnigibson-robot-assets (version: {current_version}) to upgrade...")
+            shutil.rmtree(dataset_path)
+            download_and_unpack_zipped_dataset("omnigibson-robot-assets")
+            upgraded = True
+        else:
+            print(f"OmniGibson robot assets already downloaded (version: {current_version}).")
     else:
         download_and_unpack_zipped_dataset("omnigibson-robot-assets")
+        upgraded = True
+    if upgraded:
+        new_version = get_omnigibson_robot_asset_version()
+        print(f"Successfully downloaded OmniGibson robot assets version {new_version}.")
 
 
 def print_user_agreement():
@@ -574,23 +590,121 @@ def download_behavior_1k_assets(accept_license=False):
 
         download_key()
 
-    if os.path.exists(get_dataset_path("behavior-1k-assets")):
+    dataset_path = get_dataset_path("behavior-1k-assets")
+    partial_marker = os.path.join(dataset_path, PARTIAL_DOWNLOAD_MARKER)
+    if os.path.exists(dataset_path) and not os.path.exists(partial_marker):
         print("BEHAVIOR-1K dataset already installed.")
     else:
         download_and_unpack_zipped_dataset("behavior-1k-assets")
+        if os.path.exists(partial_marker):
+            os.remove(partial_marker)
+
+
+def _get_scene_json_model_dirs(json_path):
+    """Returns the "objects/<category>/<model>/" archive prefixes used by a scene or task instance json"""
+    with open(json_path, "r") as f:
+        init_info = json.load(f)["objects_info"]["init_info"]
+    # Robots have no category and live in omnigibson-robot-assets
+    return {
+        f"objects/{info['args']['category']}/{info['args']['model']}/"
+        for info in init_info.values()
+        if "category" in info["args"] and "model" in info["args"]
+    }
+
+
+def download_behavior_1k_task_assets(scenes_or_jsons, accept_license=False, num_workers=8):
+    """
+    Download only the BEHAVIOR-1K assets needed by the given scenes / task instances, reading individual files out
+    of the remote dataset zip. Can be called repeatedly to add more; existing files are skipped.
+
+    Only the object models listed in each json are fetched, so online task sampling or transition rules that spawn
+    other objects may still need the full dataset from download_behavior_1k_assets().
+
+    Args:
+        scenes_or_jsons (list of str): Scene names (resolved to their _best.json) and / or scene or task instance
+            json paths
+        accept_license (bool): Whether to pre-accept the BEHAVIOR-1K dataset license
+        num_workers (int): Number of parallel download threads
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from huggingface_hub import HfFileSystem
+
+    if not os.path.exists(get_key_path()):
+        if not accept_license:
+            print("\n")
+            print_user_agreement()
+            while input("Do you agree to the above terms for using BEHAVIOR-1K dataset? [y/n]") != "y":
+                print("You need to agree to the terms for using BEHAVIOR-1K dataset.")
+        download_key()
+
+    dataset_path = get_dataset_path("behavior-1k-assets")
+    if os.path.exists(dataset_path) and not os.path.exists(os.path.join(dataset_path, PARTIAL_DOWNLOAD_MARKER)):
+        print("Full BEHAVIOR-1K dataset already installed, nothing to download.")
+        return
+    os.makedirs(dataset_path, exist_ok=True)
+    pathlib.Path(dataset_path, PARTIAL_DOWNLOAD_MARKER).touch()
+
+    fs = HfFileSystem()
+    remote_path = f"datasets/behavior-1k/zipped-datasets/behavior-1k-assets-{BEHAVIOR_1K_ASSET_VERSION}.zip"
+    # One file handle per thread; the readahead block lets a model's files share range requests
+    local = threading.local()
+
+    def get_zip():
+        if not hasattr(local, "zip"):
+            local.zip = zipfile.ZipFile(fs.open(remote_path, "rb", block_size=16 * 2**20))
+        return local.zip
+
+    def extract(infos):
+        z = get_zip()
+        n_bytes = 0
+        for info in sorted(infos, key=lambda i: i.header_offset):
+            target = os.path.join(dataset_path, info.filename)
+            if info.is_dir() or (os.path.exists(target) and os.path.getsize(target) == info.file_size):
+                continue
+            z.extract(info, dataset_path)
+            n_bytes += info.file_size
+        return n_bytes
+
+    print(f"Reading index of {remote_path}...")
+    infos = get_zip().infolist()
+
+    model_dirs = set()
+    for scene_or_json in scenes_or_jsons:
+        json_path = scene_or_json
+        if not scene_or_json.endswith(".json"):
+            json_path = os.path.join(dataset_path, "scenes", scene_or_json, "json", f"{scene_or_json}_best.json")
+        assert os.path.exists(json_path), f"Could not find scene or task instance json {json_path}"
+        model_dirs |= _get_scene_json_model_dirs(json_path)
+
+    # Metadata, scenes (~35MB) and systems (~850MB) are always fetched in full; objects only if used
+    groups = defaultdict(list)
+    for info in infos:
+        parts = info.filename.split("/")
+        if parts[0] != "objects":
+            groups["/".join(parts[:2])].append(info)
+        elif len(parts) > 3 and "/".join(parts[:3]) + "/" in model_dirs:
+            groups["/".join(parts[:3])].append(info)
+    missing = model_dirs - {g + "/" for g in groups}
+    assert not missing, f"Models not found in the dataset archive: {sorted(missing)}"
+
+    print(f"Downloading {len(model_dirs)} object models and all systems...")
+    with ThreadPoolExecutor(max_workers=num_workers) as executor:
+        n_bytes = sum(executor.map(extract, groups.values()))
+    print(f"Downloaded {n_bytes / 1e9:.2f}GB of BEHAVIOR-1K assets to {dataset_path}.")
+
+
+def download_2026_challenge_task_instances():
+    if not os.path.exists(get_dataset_path("2026-challenge-task-instances")):
+        download_and_unpack_zipped_dataset("2026-challenge-task-instances")
+    print("2026 BEHAVIOR Challenge Task Instances updated.")
 
 
 def download_2025_challenge_task_instances():
-    if os.path.exists(get_dataset_path("2025-challenge-task-instances")):
-        # cd and git pull
-        subprocess.run(
-            ["git", "-C", get_dataset_path("2025-challenge-task-instances"), "pull"],
-            shell=False,
-            check=True,
-        )
-        print("2025 BEHAVIOR Challenge Tasks Instances updated.")
-    else:
+    if not os.path.exists(get_dataset_path("2025-challenge-task-instances")):
         download_and_unpack_zipped_dataset("2025-challenge-task-instances")
+    print("2025 BEHAVIOR Challenge Tasks Instances updated.")
 
 
 def decrypt_file(encrypted_filename, decrypted_filename):
@@ -639,20 +753,38 @@ def decrypted(encrypted_filename):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--download_omnigibson_robot_assets", action="store_true", help="download assets file")
+    parser.add_argument("--update_omnigibson_robot_assets", action="store_true", help="update assets file")
     parser.add_argument("--download_behavior_1k_assets", action="store_true", help="download BEHAVIOR-1K Dataset")
     parser.add_argument(
         "--download_2025_challenge_task_instances",
         action="store_true",
         help="download 2025 BEHAVIOR Challenge Tasks dataset",
     )
+    parser.add_argument(
+        "--download_2026_challenge_task_instances",
+        action="store_true",
+        help="download 2026 BEHAVIOR Challenge Tasks dataset",
+    )
+    parser.add_argument(
+        "--download_task_assets",
+        nargs="+",
+        metavar="SCENE_OR_JSON",
+        help="download only the BEHAVIOR-1K assets needed by these scene names or scene / task instance json files",
+    )
     parser.add_argument("--accept_license", action="store_true", help="pre-accept the BEHAVIOR-1K dataset license")
     args = parser.parse_args()
 
     if args.download_omnigibson_robot_assets:
         download_omnigibson_robot_assets()
+    if args.update_omnigibson_robot_assets:
+        download_omnigibson_robot_assets(upgrade=True)
     if args.download_behavior_1k_assets:
         download_behavior_1k_assets(accept_license=args.accept_license)
+    if args.download_task_assets:
+        download_behavior_1k_task_assets(args.download_task_assets, accept_license=args.accept_license)
     if args.download_2025_challenge_task_instances:
         download_2025_challenge_task_instances()
+    if args.download_2026_challenge_task_instances:
+        download_2026_challenge_task_instances()
 
     og.shutdown()

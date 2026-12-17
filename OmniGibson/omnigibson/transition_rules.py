@@ -1,13 +1,10 @@
-import json
 import math
 import operator
-import os
 import random
 from abc import ABCMeta, abstractmethod
 from collections import defaultdict, namedtuple
 from copy import copy
 
-import bddl
 import networkx as nx
 import torch as th
 
@@ -33,7 +30,12 @@ from omnigibson.object_states import (
 )
 from omnigibson.objects.dataset_object import DatasetObject
 from omnigibson.utils.asset_utils import get_all_object_category_models
-from omnigibson.utils.bddl_utils import translate_bddl_recipe_to_og_recipe, translate_bddl_washer_rule_to_og_washer_rule
+from bddl.knowledge_base import CookingRecipe, MachineRecipe, MixingRecipe, SubstanceCookingRecipe
+from omnigibson.utils.bddl_utils import (
+    get_knowledge_base,
+    translate_bddl_recipe_to_og_recipe,
+    translate_bddl_washer_rule_to_og_washer_rule,
+)
 from omnigibson.utils.python_utils import Registerable, classproperty, torch_delete
 from omnigibson.utils.registry_utils import Registry
 from omnigibson.utils.ui_utils import create_module_logger
@@ -63,15 +65,6 @@ ObjectAttrs = namedtuple("ObjectAttrs", _attrs_fields, defaults=(None,) * len(_a
 # Tuple of lists of objects to be added or removed returned from transitions, if not None
 TransitionResults = namedtuple("TransitionResults", ["add", "remove"], defaults=(None, None))
 
-# Mapping from transition rule json files to rule classe names
-_JSON_FILES_TO_RULES = {
-    "heat_cook.json": ["CookingObjectRule", "CookingSystemRule"],
-    "mixing_stick.json": ["MixingToolRule"],
-    "single_toggleable_machine.json": ["ToggleableMachineRule"],
-    "substance_cooking.json": ["CookingPhysicalParticleRule"],
-    "substance_watercooking.json": ["CookingPhysicalParticleRule"],
-    "washer.json": ["WasherRule"],
-}
 # Global dicts that will contain mappings
 REGISTERED_RULES = dict()
 
@@ -82,12 +75,15 @@ class TransitionRuleAPI:
     """
 
     def __init__(self, scene):
+        # Recipes and washer conditions come from the knowledge base; load once on first API use (not at import time).
+        import_recipes()
+
         self.scene = scene
 
         # Set of active rules
         self.active_rules = set()
 
-        # Maps BaseObject instances to dictionary with the following keys:
+        # Maps USDObject instances to dictionary with the following keys:
         # "states": None or dict mapping object states to arguments to set for that state when the object is initialized
         # "callback": None or function to execute when the object is initialized
         self.obj_init_info = dict()
@@ -100,7 +96,7 @@ class TransitionRuleAPI:
 
         Args:
             rule (BaseTransitionRule): Transition rule whose candidates should be computed
-            objects (list of BaseObject): List of objects that will be used to compute object candidates
+            objects (list of USDObject): List of objects that will be used to compute object candidates
 
         Returns:
             None or dict: None if no valid candidates are found, otherwise mapping from filter key to list of object
@@ -161,6 +157,11 @@ class TransitionRuleAPI:
         """
         Steps all active transition rules, checking if any are satisfied, and if so, executing their transition
         """
+        result = self.get_transition_results()
+        self.execute_transition(added_obj_attrs=result.add, removed_objs=result.remove)
+
+    def get_transition_results(self):
+        """Evaluate this scene's rules without adding or removing objects."""
         # First apply any transition object init states from before, and then clear the dictionary
         for obj, info in self.obj_init_info.items():
             if info["states"] is not None:
@@ -181,14 +182,14 @@ class TransitionRuleAPI:
                 added_obj_attrs += output.add
                 removed_objs += output.remove
 
-        self.execute_transition(added_obj_attrs=added_obj_attrs, removed_objs=removed_objs)
+        return TransitionResults(add=added_obj_attrs, remove=removed_objs)
 
     def execute_transition(self, added_obj_attrs, removed_objs):
         """
         Executes the transition for the given added and removed objects.
 
         :param added_obj_attrs: List of ObjectAttrs instances to add to the scene
-        :param removed_objs: List of BaseObject instances to remove from the scene
+        :param removed_objs: List of USDObject instances to remove from the scene
         """
         # Process all transition results
         if len(removed_objs) > 0:
@@ -363,9 +364,9 @@ class TouchingAnyCondition(RuleCondition):
     Rule condition that prunes object candidates from @filter_1_name, only keeping any that are touching any object
     from @filter_2_name
 
-    Note that this condition uses the RigidContactAPI for contact checking. This is not a persistent contact check,
-    meaning that if objects get in contact for some time and both fall asleep, the contact will not be detected.
-    To get persistent contact checking, please use contact_sensor.
+    Note that this condition uses the RigidContactAPI for contact checking, which persists contact state
+    across physics steps even when both bodies fall asleep (current_only=False queries the "recent"
+    contact matrix that retains the last observed value for sleeping pairs).
     """
 
     def __init__(self, filter_1_name, filter_2_name):
@@ -379,44 +380,24 @@ class TouchingAnyCondition(RuleCondition):
         self._filter_1_name = filter_1_name
         self._filter_2_name = filter_2_name
 
-        # Will be filled in during self.initialize
-        # Maps object to the list of rigid body idxs in the global contact matrix corresponding to filter 1
-        self._filter_1_idxs = None
-
-        # If optimized, filter_2_idxs will be used, otherwise filter_2_bodies will be used!
-        # Maps object to the list of rigid body idxs in the global contact matrix corresponding to filter 2
-        self._filter_2_idxs = None
-
-    def refresh(self, object_candidates):
-        # Register idx mappings
-        self._filter_1_idxs = {
-            obj: [RigidContactAPI.get_body_row_idx(link.prim_path)[1] for link in obj.links.values()]
-            for obj in object_candidates[self._filter_1_name]
-        }
-        self._filter_2_idxs = {
-            obj: th.tensor(
-                [RigidContactAPI.get_body_col_idx(link.prim_path)[1] for link in obj.links.values()],
-                dtype=th.float32,
-            )
-            for obj in object_candidates[self._filter_2_name]
-        }
-
     def __call__(self, object_candidates):
         # Keep any object that has non-zero impulses between itself and any of the @filter_2_name's objects
         objs = []
 
+        with_set_by_scene = defaultdict(list)
+        for obj in object_candidates[self._filter_2_name]:
+            with_set_by_scene[obj.scene].append(obj)
+
         # Batch check for each object
         for obj in object_candidates[self._filter_1_name]:
-            # Get all impulses between @obj and any object in @filter_2_name that are in the same scene
-            idxs_to_check = th.cat(
-                [
-                    self._filter_2_idxs[obj2]
-                    for obj2 in object_candidates[self._filter_2_name]
-                    if obj2.scene == obj.scene
-                ]
-            )
-            if th.any(
-                RigidContactAPI.get_all_impulses(obj.scene.idx)[self._filter_1_idxs[obj]][:, idxs_to_check.tolist()]
+            if obj.scene not in with_set_by_scene:
+                continue
+            if RigidContactAPI.is_in_contact(
+                scene_idx=obj.scene.idx,
+                query_set=[obj],
+                with_set=with_set_by_scene[obj.scene],
+                ignore_set=None,
+                current_only=False,
             ):
                 objs.append(obj)
 
@@ -626,9 +607,9 @@ class BaseTransitionRule(Registerable):
         if cls.__name__ not in cls._do_not_register_classes:
             global RULES_REGISTRY
             RULES_REGISTRY.add(obj=cls)
-            assert (
-                len(cls.candidate_filters) > 0
-            ), "At least one of individual_filters or group_filters must be specified!"
+            assert len(cls.candidate_filters) > 0, (
+                "At least one of individual_filters or group_filters must be specified!"
+            )
 
     def __init__(self, scene):
         self.scene = scene
@@ -675,7 +656,7 @@ class BaseTransitionRule(Registerable):
         this TransitionRule
 
         Args:
-            objects (list of BaseObject): Objects to filter for valid transition rule candidates
+            objects (list of USDObject): Objects to filter for valid transition rule candidates
 
         Returns:
             dict: Maps filter name to valid object(s) that satisfy that filter
@@ -975,8 +956,8 @@ class SlicingRule(BaseTransitionRule):
                 # List of dicts gets replaced by {'0':dict, '1':dict, ...}
 
                 # Get bounding box info
-                part_bb_pos = th.tensor(part["bb_pos"], dtype=th.float32)
-                part_bb_orn = th.tensor(part["bb_orn"], dtype=th.float32)
+                part_bb_pos = th.tensor(part["bb_pos"], dtype=th.float32, device=pos.device)
+                part_bb_orn = th.tensor(part["bb_orn"], dtype=th.float32, device=pos.device)
 
                 # Scale the offset accordingly.
                 # If the scale of the sliceable object is uniform, we can just take its scale
@@ -986,9 +967,9 @@ class SlicingRule(BaseTransitionRule):
                     # Determine the relative scale to apply to the object part from the original object
                     # Note that proper (rotated) scaling can only be applied when the relative orientation of
                     # the object part is a multiple of 90 degrees wrt the parent object, so we assert that here
-                    assert T.check_quat_right_angle(
-                        part_bb_orn
-                    ), "Sliceable objects should only have relative object part orientations that are factors of 90 degrees!"
+                    assert T.check_quat_right_angle(part_bb_orn), (
+                        "Sliceable objects should only have relative object part orientations that are factors of 90 degrees!"
+                    )
                     scale = th.abs(T.quat2mat(part_bb_orn) @ sliceable_obj.scale)
 
                 # Calculate global part bounding box pose.
@@ -999,7 +980,7 @@ class SlicingRule(BaseTransitionRule):
                     name=part_obj_name,
                     category=part["category"],
                     model=part["model"],
-                    bounding_box=th.tensor(part["bb_size"], dtype=th.float32)
+                    bounding_box=th.tensor(part["bb_size"], dtype=th.float32, device=pos.device)
                     * scale,  # equiv. to scale=(part["bb_size"] / self.native_bbox) * (scale)
                 )
 
@@ -1172,9 +1153,9 @@ class RecipeRule(BaseTransitionRule):
                 assert nx.is_tree(input_object_tree), f"Input object tree must be a tree! Now: {input_object_tree}."
                 root_nodes = [node for node in input_object_tree.nodes() if input_object_tree.in_degree(node) == 0]
                 assert len(root_nodes) == 1, f"Input object tree must have exactly one root node! Now: {root_nodes}."
-                assert (
-                    input_objects[root_nodes[0]] == 1
-                ), f"Input object tree root node must have exactly one instance! Now: {cls._recipes[name]['input_objects'][root_nodes[0]]}."
+                assert input_objects[root_nodes[0]] == 1, (
+                    f"Input object tree root node must have exactly one instance! Now: {cls._recipes[name]['input_objects'][root_nodes[0]]}."
+                )
 
         # Store information for this recipe
         cls._recipes[name] = {
@@ -1211,7 +1192,7 @@ class RecipeRule(BaseTransitionRule):
 
         Args:
             recipe (dict): Recipe whose systems should be checked
-            container (BaseObject): Container object that should contain all of @recipe's input systems
+            container (USDObject): Container object that should contain all of @recipe's input systems
 
         Returns:
             bool: True if all the input systems are contained
@@ -1228,7 +1209,7 @@ class RecipeRule(BaseTransitionRule):
 
         Args:
             recipe (dict): Recipe whose systems should be checked
-            container (BaseObject): Container object that should contain all of @recipe's input systems
+            container (USDObject): Container object that should contain all of @recipe's input systems
 
         Returns:
             bool: True if none of the non-relevant systems are contained
@@ -1305,7 +1286,7 @@ class RecipeRule(BaseTransitionRule):
 
                 # Convert to numpy array for faster indexing
                 category_to_valid_indices[obj_category] = th.tensor(
-                    category_to_valid_indices[obj_category], dtype=th.int32
+                    category_to_valid_indices[obj_category], dtype=th.int32, device=og.sim.device
                 )
         return category_to_valid_indices
 
@@ -1336,7 +1317,7 @@ class RecipeRule(BaseTransitionRule):
             Return True/False, and a set of objects that belong to the subtree rooted at the current node
 
             Args:
-                obj (BaseObject): Subtree root node to check
+                obj (USDObject): Subtree root node to check
                 should_check_in_volume (bool): Whether to check if the object is in the volume or not
             Returns:
                 bool: True if the subtree rooted at the current node is satisfied
@@ -1355,9 +1336,9 @@ class RecipeRule(BaseTransitionRule):
 
             all_subtree_objs = set()
             for child_cat in children_categories:
-                assert (
-                    len(input_states[child_cat]["binary_object"]) == 1
-                ), "Each child node should have exactly one binary object state, i.e. one parent in the input_object_tree"
+                assert len(input_states[child_cat]["binary_object"]) == 1, (
+                    "Each child node should have exactly one binary object state, i.e. one parent in the input_object_tree"
+                )
                 state_class, _, state_value = input_states[child_cat]["binary_object"][0]
                 num_valid_children = 0
                 children_objs = [self._objects[i] for i in category_to_valid_indices[child_cat]]
@@ -1626,7 +1607,7 @@ class RecipeRule(BaseTransitionRule):
         # We check for either the object AABB being contained OR the object being on top of the container, in the
         # case that the container is too flat for the volume to contain the object
         in_volume = container.states[ContainedParticles].link.check_points_in_volume(obj_positions) | th.tensor(
-            [obj.states[OnTop].get_value(container) for obj in self._objects]
+            [obj.states[OnTop].get_value(container) for obj in self._objects], device=obj_positions.device
         )
 
         # Container itself is never within its own volume
@@ -1660,7 +1641,7 @@ class RecipeRule(BaseTransitionRule):
         for category, objects in objects_by_category.items():
             # Exclude fixed base objects for performance
             objects = [obj for obj in objects if not obj.fixed_base]
-            self._category_idxs[category] = i + th.arange(len(objects))
+            self._category_idxs[category] = i + th.arange(len(objects), device=og.sim.device)
             self._objects += list(objects)
             for obj in objects:
                 self._objects_to_idx[obj] = i
@@ -1736,7 +1717,7 @@ class RecipeRule(BaseTransitionRule):
         proportional to the number of items transformed.
 
         Args:
-            container (BaseObject): Container object which will have its contained elements transformed into
+            container (USDObject): Container object which will have its contained elements transformed into
                 @output_system
             recipe (dict): Recipe to execute. Should include, at the minimum, "input_objects", "input_systems",
                 "output_objects", and "output_systems" keys
@@ -1775,7 +1756,7 @@ class RecipeRule(BaseTransitionRule):
             for system_name, particle_idxs in execution_info["relevant_systems"].items():
                 system = self.scene.get_system(system_name)
                 volume += len(particle_idxs) * math.pi * (system.particle_radius**3) * 4 / 3
-                system.remove_particles(idxs=th.tensor(list(particle_idxs)))
+                system.remove_particles(idxs=th.tensor(list(particle_idxs), device=og.sim.device))
 
         if not self.is_multi_instance:
             # Remove either all objects or only the ones specified in the input objects of the recipe
@@ -1813,8 +1794,10 @@ class RecipeRule(BaseTransitionRule):
                 log.warning(
                     f"Failed to spawn object {obj.name} in container {container.name}! Directly placing on top instead."
                 )
-                pos = th.tensor(container.aabb_center, dtype=th.float32) + th.tensor(
-                    [0, 0, container.aabb_extent[2] / 2.0 + obj.aabb_extent[2] / 2.0], dtype=th.float32
+                pos = container.aabb_center + th.tensor(
+                    [0, 0, container.aabb_extent[2] / 2.0 + obj.aabb_extent[2] / 2.0],
+                    dtype=th.float32,
+                    device=container.aabb_center.device,
                 )
                 obj.set_bbox_center_position_orientation(position=pos)
 
@@ -1963,16 +1946,16 @@ class CookingPhysicalParticleRule(RecipeRule):
         assert len(input_objects) == 0, f"No input objects can be specified for {cls.__name__}, recipe: {name}!"
         assert len(output_objects) == 0, f"No output objects can be specified for {cls.__name__}, recipe: {name}!"
 
-        assert (
-            len(input_systems) == 1 or len(input_systems) == 2
-        ), f"Only one or two input systems can be specified for {cls.__name__}, recipe: {name}!"
+        assert len(input_systems) == 1 or len(input_systems) == 2, (
+            f"Only one or two input systems can be specified for {cls.__name__}, recipe: {name}!"
+        )
         if len(input_systems) == 2:
-            assert (
-                input_systems[1] == "cooked__water"
-            ), f"Second input system must be cooked__water for {cls.__name__}, recipe: {name}!"
-        assert (
-            len(output_systems) == 1
-        ), f"Exactly one output system needs to be specified for {cls.__name__}, recipe: {name}!"
+            assert input_systems[1] == "cooked__water", (
+                f"Second input system must be cooked__water for {cls.__name__}, recipe: {name}!"
+            )
+        assert len(output_systems) == 1, (
+            f"Exactly one output system needs to be specified for {cls.__name__}, recipe: {name}!"
+        )
 
         super().add_recipe(
             name=name,
@@ -2029,8 +2012,8 @@ class CookingPhysicalParticleRule(RecipeRule):
 
         # Stabilize generated particles
         if isinstance(cooked_system, MacroPhysicalParticleSystem):
-            new_particle_indices = th.arange(pre_gen_count, cooked_system.n_particles)
             lin_vel, ang_vel = cooked_system.get_particles_velocities()
+            new_particle_indices = th.arange(pre_gen_count, cooked_system.n_particles, device=lin_vel.device)
             lin_vel[new_particle_indices] = 0
             ang_vel[new_particle_indices] = 0
             cooked_system.set_particles_velocities(lin_vels=lin_vel, ang_vels=ang_vel)
@@ -2083,12 +2066,12 @@ class ToggleableMachineRule(RecipeRule):
                 for this recipe. If None, any fillable is allowed
         """
         if len(output_objects) > 0:
-            assert (
-                len(output_objects) == 1
-            ), f"Only one category of output object can be specified for {cls.__name__}, recipe: {name}!"
-            assert (
-                output_objects[list(output_objects.keys())[0]] == 1
-            ), f"Only one instance of output object can be specified for {cls.__name__}, recipe: {name}!"
+            assert len(output_objects) == 1, (
+                f"Only one category of output object can be specified for {cls.__name__}, recipe: {name}!"
+            )
+            assert output_objects[list(output_objects.keys())[0]] == 1, (
+                f"Only one instance of output object can be specified for {cls.__name__}, recipe: {name}!"
+            )
 
         super().add_recipe(
             name=name,
@@ -2181,9 +2164,9 @@ class MixingToolRule(RecipeRule):
         """
         assert len(output_objects) == 0, f"No output objects can be specified for {cls.__name__}, recipe: {name}!"
         assert len(input_systems) > 0, f"Some input systems need to be specified for {cls.__name__}, recipe: {name}!"
-        assert (
-            len(output_systems) == 1
-        ), f"Exactly one output system needs to be specified for {cls.__name__}, recipe: {name}!"
+        assert len(output_systems) == 1, (
+            f"Exactly one output system needs to be specified for {cls.__name__}, recipe: {name}!"
+        )
 
         super().add_recipe(
             name=name,
@@ -2601,44 +2584,37 @@ class CookingSystemRule(CookingRule):
         return False
 
 
+_RECIPES_IMPORTED = False
+
+
 def import_recipes():
-    for json_file, rule_names in _JSON_FILES_TO_RULES.items():
-        recipe_fpath = os.path.join(
-            os.path.dirname(bddl.__file__), "generated_data", "transition_map", "tm_jsons", json_file
+    global _RECIPES_IMPORTED
+    if _RECIPES_IMPORTED:
+        return
+
+    # Import all recipes from the shared KnowledgeBase
+    for tr in get_knowledge_base().all_transition_rules():
+        if tr.recipe is None:
+            continue
+        og_recipe = translate_bddl_recipe_to_og_recipe(tr.recipe)
+
+        if isinstance(tr.recipe, CookingRecipe):
+            has_output_system = len(og_recipe["output_systems"]) > 0
+            if has_output_system:
+                CookingSystemRule.add_recipe(**og_recipe)
+            else:
+                CookingObjectRule.add_recipe(**og_recipe)
+        elif isinstance(tr.recipe, MixingRecipe):
+            MixingToolRule.add_recipe(**og_recipe)
+        elif isinstance(tr.recipe, MachineRecipe):
+            ToggleableMachineRule.add_recipe(**og_recipe)
+        elif isinstance(tr.recipe, SubstanceCookingRecipe):
+            CookingPhysicalParticleRule.add_recipe(**og_recipe)
+
+    # Washer rule
+    if get_knowledge_base().washer_rule is not None:
+        WasherRule.register_cleaning_conditions(
+            translate_bddl_washer_rule_to_og_washer_rule(get_knowledge_base().washer_rule)
         )
-        if not os.path.exists(recipe_fpath):
-            log.warning(f"Cannot find recipe file at {recipe_fpath}. Skipping importing recipes.")
 
-        with open(recipe_fpath, "r") as f:
-            rule_recipes = json.load(f)
-
-        for rule_name in rule_names:
-            rule = REGISTERED_RULES[rule_name]
-            if rule == WasherRule:
-                rule.register_cleaning_conditions(translate_bddl_washer_rule_to_og_washer_rule(rule_recipes))
-            elif issubclass(rule, RecipeRule):
-                log.info(f"Adding recipes of rule {rule_name}...")
-                for recipe in rule_recipes:
-                    if "rule_name" in recipe:
-                        recipe["name"] = recipe.pop("rule_name")
-                    if "container" in recipe:
-                        recipe["fillable_synsets"] = set(recipe.pop("container").keys())
-                    if "heat_source" in recipe:
-                        recipe["heatsource_synsets"] = set(recipe.pop("heat_source").keys())
-                    if "machine" in recipe:
-                        recipe["fillable_synsets"] = set(recipe.pop("machine").keys())
-
-                    # Route the recipe to the correct rule: CookingObjectRule or CookingSystemRule
-                    satisfied = True
-                    og_recipe = translate_bddl_recipe_to_og_recipe(**recipe)
-                    has_output_system = len(og_recipe["output_systems"]) > 0
-                    if (rule == CookingObjectRule and has_output_system) or (
-                        rule == CookingSystemRule and not has_output_system
-                    ):
-                        satisfied = False
-                    if satisfied:
-                        rule.add_recipe(**og_recipe)
-                log.info(f"All recipes of rule {rule_name} imported successfully.")
-
-
-import_recipes()
+    _RECIPES_IMPORTED = True

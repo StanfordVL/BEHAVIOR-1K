@@ -106,6 +106,7 @@ def main(random_selection=False, headless=False, short_exec=False):
     # Create the scene config to load -- empty scene with a light and table
     cfg = {
         "env": {
+            "action_frequency": 60,
             "rendering_frequency": 60,  # for HQ rendering
         },
         "scene": {
@@ -146,9 +147,6 @@ def main(random_selection=False, headless=False, short_exec=False):
     # If the particle remover/applier is projection type, set the turn on shaker
     if method_type == "Projection":
         tool.states[ToggledOn].set_value(True)
-
-    # Enable camera teleoperation for convenience
-    og.sim.enable_viewer_camera_teleoperation()
 
     tool.keep_still()
 
