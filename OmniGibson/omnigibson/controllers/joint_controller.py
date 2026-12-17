@@ -128,9 +128,9 @@ class JointController(LocomotionController, ManipulationController, GripperContr
             pos_damping_ratio = m.DEFAULT_JOINT_POS_DAMPING_RATIO if pos_damping_ratio is None else pos_damping_ratio
         elif self._motor_type == "velocity":
             vel_kp = m.DEFAULT_JOINT_VEL_KP if vel_kp is None else vel_kp
-            assert (
-                pos_damping_ratio is None
-            ), "Cannot set pos_damping_ratio for JointController with motor_type=velocity!"
+            assert pos_damping_ratio is None, (
+                "Cannot set pos_damping_ratio for JointController with motor_type=velocity!"
+            )
         else:  # effort
             assert pos_kp is None, "Cannot set pos_kp for JointController with motor_type=effort!"
             assert pos_damping_ratio is None, "Cannot set pos_damping_ratio for JointController with motor_type=effort!"
@@ -220,9 +220,9 @@ class JointController(LocomotionController, ManipulationController, GripperContr
     def serialize(self, state, controller_idx):
         state_flat = super().serialize(state=state, controller_idx=controller_idx)
         filter_part = (
-            th.tensor([])
+            th.tensor([], device=state_flat.device)
             if self._control_filter is None or state.get("control_filter") is None
-            else self._control_filter.serialize(state["control_filter"], controller_idx)
+            else self._control_filter.serialize(state["control_filter"], controller_idx).to(state_flat.device)
         )
         return th.cat([state_flat, filter_part])
 

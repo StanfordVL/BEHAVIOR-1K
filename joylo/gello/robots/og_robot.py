@@ -7,6 +7,7 @@ import json
 import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.envs import HDF5CollectionWrapper
+from omnigibson.macros import macros
 from omnigibson.robots import Robot, REGISTERED_ROBOTS
 from omnigibson.tasks import BehaviorTask
 from omnigibson.systems.system_base import BaseSystem
@@ -15,6 +16,7 @@ from omnigibson.object_states import Filled
 from omnigibson.prims.xform_prim import XFormPrim
 from omnigibson.utils.usd_utils import RigidContactAPI, ControllableObjectViewAPI
 import omnigibson.utils.transform_utils as T
+from omnigibson.controllers import ControllerView
 from omnigibson.utils.config_utils import parse_config
 from omnigibson.utils.python_utils import recursively_convert_to_torch
 from omnigibson.utils.asset_utils import get_task_instance_path
@@ -37,6 +39,7 @@ class OGRobotServer:
         partial_load: bool = True,
         instance_id: Optional[int] = None,
         ghosting: bool = True,
+        attachment_joint_visuals: Optional[bool] = None,
     ):
         if task_name is not None:
             available_tasks = utils.load_available_tasks()
@@ -51,9 +54,6 @@ class OGRobotServer:
             ]  # Regardless of whether we have multiple instances, we always load the seed instance by default; we will handle randomization for different instances during reset
             # Case 1: Both task name and instance id are provided; this is for formal data collection with domain randomization
             if instance_id is not None:
-                assert task_name in VALIDATED_TASKS, (
-                    f"Task {task_name} is not in the list of validated tasks: {VALIDATED_TASKS}"
-                )
                 # Initialize instance ID, decrementing by 1 to ensure proper increment during the first reset
                 self.instance_id = instance_id - 1
             # Case 2: Only task name is provided; this is for task validation and testing with the seed instance
@@ -64,6 +64,14 @@ class OGRobotServer:
             self.task_name = None
             self.task_cfg = None
             self.instance_id = None
+
+        enable_attachment_joint_visuals = (
+            utils.task_requires_attached_state(self.task_name)
+            if attachment_joint_visuals is None
+            else attachment_joint_visuals
+        )
+        with macros.unlocked():
+            macros.object_states.attached_to.ENABLE_ATTACHMENT_JOINT_VISUALS = enable_attachment_joint_visuals
 
         utils.apply_omnigibson_macros()
 
@@ -107,7 +115,9 @@ class OGRobotServer:
             cfg["scene"]["load_room_types"] = relevant_rooms
 
         self.env = og.Environment(configs=cfg)
-        self.robot = self.env.robots[0]
+        # The vectorized Environment exposes robots as a per-scene list of lists
+        # (env.robots[scene_idx] -> list of robots). JoyLo drives a single scene/robot.
+        self.robot = self.env.robots[0][0]
 
         assert self.robot.is_manipulation, (
             f"Robot {robot} is not a manipulation robot! Cannot use GELLO"
@@ -219,36 +229,39 @@ class OGRobotServer:
                 "upper": qpos_max[self.robot.arm_control_idx[arm]],
             }
 
-        with og.sim.stopped():
-            # # Set lower position iteration count for faster sim speed
-            # og.sim._physics_context._physx_scene_api.GetMaxPositionIterationCountAttr().Set(8)
-            # og.sim._physics_context._physx_scene_api.GetMaxVelocityIterationCountAttr().Set(1)
-            isregistry = lazy.carb.settings.acquire_settings_interface()
-            isregistry.set_int(lazy.omni.physx.bindings._physx.SETTING_NUM_THREADS, 0)
-            # isregistry.set_int(lazy.omni.physx.bindings._physx.SETTING_MIN_FRAME_RATE, int(1 / og.sim.get_physics_dt()))
-            # isregistry.set_int(lazy.omni.physx.bindings._physx.SETTING_MIN_FRAME_RATE, 30)
+        og.sim.stop()
 
-            # Enable CCD for all task-relevant objects
-            if isinstance(self.env.task, BehaviorTask):
-                from omnigibson.systems.system_base import BaseSystem
+        # # Set lower position iteration count for faster sim speed
+        # og.sim._physics_context._physx_scene_api.GetMaxPositionIterationCountAttr().Set(8)
+        # og.sim._physics_context._physx_scene_api.GetMaxVelocityIterationCountAttr().Set(1)
+        isregistry = lazy.carb.settings.acquire_settings_interface()
+        isregistry.set_int(lazy.omni.physx.bindings._physx.SETTING_NUM_THREADS, 0)
+        # isregistry.set_int(lazy.omni.physx.bindings._physx.SETTING_MIN_FRAME_RATE, int(1 / og.sim.get_physics_dt()))
+        # isregistry.set_int(lazy.omni.physx.bindings._physx.SETTING_MIN_FRAME_RATE, 30)
 
-                for bddl_obj in self.env.task.object_scope.values():
-                    if bddl_obj is not None and not isinstance(bddl_obj, BaseSystem):
-                        for link in bddl_obj.links.values():
-                            link.ccd_enabled = True
-            # Postprocessing robot and objects
-            for obj in self.env.scene.objects:
-                if obj != self.robot:
-                    if obj.category in VISUAL_ONLY_CATEGORIES:
-                        obj.visual_only = True
-                else:
-                    if isinstance(obj, Robot) and obj.model in ("r1", "r1pro"):
-                        obj.base_footprint_link.mass = 250.0
+        # Enable CCD for all task-relevant objects
+        if isinstance(self.env.task, BehaviorTask):
+            from omnigibson.systems.system_base import BaseSystem
 
-            # Update ghost robot's masses to be uniform to avoid orthonormal errors
-            if self.ghosting:
-                for link in self.ghost.links.values():
-                    link.mass = 0.1
+            for bddl_obj in self.env.task.object_scopes[0].values():
+                if bddl_obj is not None and not isinstance(bddl_obj, BaseSystem):
+                    for link in bddl_obj.links.values():
+                        link.ccd_enabled = True
+        # Postprocessing robot and objects
+        for obj in self.env.scene.objects:
+            if obj != self.robot:
+                if obj.category in VISUAL_ONLY_CATEGORIES:
+                    obj.visual_only = True
+            else:
+                if isinstance(obj, Robot) and obj.model in ("r1", "r1pro"):
+                    obj.base_footprint_link.mass = 250.0
+
+        # Update ghost robot's masses to be uniform to avoid orthonormal errors
+        if self.ghosting:
+            for link in self.ghost.links.values():
+                link.mass = 0.1
+
+        og.sim.play()
 
         # Make sure robot fingers are extra grippy
         if APPLY_EXTRA_GRIP:
@@ -268,11 +281,13 @@ class OGRobotServer:
         utils.optimize_sim_settings(vr_mode=(VIEWING_MODE == ViewingMode.VR))
 
         # Reset environment to initialize
+        self._needs_initial_file_update = True
         self.reset()
 
         # Take a single step
         action = self.get_action()
         self.env.step(action)
+        self.robot.keep_still()
 
         # Set up keyboard handlers
         self._setup_keyboard_handlers()
@@ -286,8 +301,8 @@ class OGRobotServer:
 
         for obj in self.env.scene.objects:
             if ToggledOn in obj.states:
-                scale = obj.states[ToggledOn].visual_marker.scale
-                obj.states[ToggledOn].visual_marker.scale = scale
+                scale = obj.states[ToggledOn].marker.scale
+                obj.states[ToggledOn].marker.scale = scale
 
         # Create ZMQ server for communication
         self._zmq_server = ZMQRobotServer(
@@ -299,7 +314,7 @@ class OGRobotServer:
         """Set up cameras, visualizations, UI elements"""
         # Setup cameras
         self.camera_paths, self.viewports = utils.setup_cameras(
-            self.robot, self.env.external_sensors, RESOLUTION, self._teleop_config
+            self.robot, self.env.external_sensors[0], RESOLUTION, self._teleop_config
         )
         self.active_camera_id = 0
 
@@ -337,7 +352,7 @@ class OGRobotServer:
             }
 
             # Get task-relevant objects
-            task_objects = [obj for obj in self.env.task.object_scope.values() if obj is not None]
+            task_objects = [obj for obj in self.env.task.object_scopes[0].values() if obj is not None]
 
             self.task_relevant_objects = [
                 obj
@@ -346,16 +361,15 @@ class OGRobotServer:
                 and obj.category != "agent"
                 and obj.category not in EXTRA_TASK_RELEVANT_CATEGORIES
             ]
-            
+
             # Setup object beacons
             self.object_beacons = utils.setup_object_beacons(
                 self.task_relevant_objects, self.env.scene
             )
 
-            # Setup task-specific visualizers
-            self.task_visualizers = utils.setup_task_visualizers(
-                self.task_relevant_objects, self.env.scene
-            )
+            # Attachment guides are owned by the AttachedTo object state. Keep this as a placeholder for future
+            # JoyLo-specific task visualizers.
+            self.task_visualizers = {}
 
             # Get task-irrelevant objects
             self.task_irrelevant_objects = [
@@ -372,6 +386,7 @@ class OGRobotServer:
             self.task_relevant_objects = []
             self.task_irrelevant_objects = []
             self.object_beacons = {}
+            self.task_visualizers = {}
 
     def _setup_keyboard_handlers(self):
         """Set up keyboard event handlers"""
@@ -627,7 +642,11 @@ class OGRobotServer:
             else:
                 # Generate action and deploy
                 action = self.get_action()
+                # The raw vectorized Environment returns per-env lists; the single-env
+                # HDF5CollectionWrapper (used when recording) already unwraps to a dict.
                 _, _, _, _, info = self.env.step(action)
+                if isinstance(info, (list, tuple)):
+                    info = info[0]
 
                 # Update checkpoint if queued
                 if self._should_update_checkpoint:
@@ -677,10 +696,10 @@ class OGRobotServer:
                             self.robot.trunk_control_idx
                         ]
                         self._current_trunk_translate = (
-                            utils.infer_trunk_translate_from_torso_qpos(trunk_qpos)
+                            utils.infer_trunk_translate_from_torso_qpos(trunk_qpos, self._teleop_config)
                         )
                         base_trunk_pos = utils.infer_torso_qpos_from_trunk_translate(
-                            self._current_trunk_translate
+                            self._current_trunk_translate, self._teleop_config
                         )
                         self._current_trunk_tilt_offset = float(
                             trunk_qpos[2] - base_trunk_pos[2]
@@ -688,8 +707,9 @@ class OGRobotServer:
 
                         # Handle gripper actions
                         for arm in self.robot.arm_names:
+                            group_key, ctrl_idx = self.robot.controllers[f"gripper_{arm}"]
                             gripper_goal = float(
-                                self.robot.controllers[f"gripper_{arm}"].goal["target"]
+                                ControllerView.get_goal(group_key, ctrl_idx)["target"]
                             )
                             checkpoint_gripper_action = 1 if gripper_goal > 0 else -1
                             self._grasp_action[arm] = checkpoint_gripper_action
@@ -744,7 +764,7 @@ class OGRobotServer:
         if button_a_state and not self._button_toggled_state["a"]:
             for obj in self.task_irrelevant_objects:
                 obj.visible = not obj.visible
-            task_objects = [obj for obj in self.env.task.object_scope.values() if obj is not None]
+            task_objects = [obj for obj in self.env.task.object_scopes[0].values() if obj is not None]
             current_task_relevant_objects = [
                 obj
                 for obj in task_objects
@@ -753,7 +773,7 @@ class OGRobotServer:
                 and obj.category not in EXTRA_TASK_RELEVANT_CATEGORIES
             ]
             should_highlight = not any(self.object_beacons[key].visible for key in current_task_relevant_objects if key in self.object_beacons)
-            for entity in self.env.task.object_scope.values():
+            for entity in self.env.task.object_scopes[0].values():
                 if entity is None:
                     continue
 
@@ -1048,10 +1068,12 @@ class OGRobotServer:
         self._joint_cmd["button_home"] = th.zeros(1)
         self._joint_cmd["button_left"] = th.zeros(1)
         self._joint_cmd["button_right"] = th.zeros(1)
+        should_update_initial_file = self._needs_initial_file_update
 
         # Update the instance id / initial state if the instance ID is specified
         # We will manually update the task relevant objects (TRO) state
         if self.instance_id is not None and increment_instance:
+            should_update_initial_file = True
             self.instance_id += 1
             scene_model = self.env.task.scene_name
             tro_filename = self.env.task.get_cached_activity_scene_filename(
@@ -1095,26 +1117,34 @@ class OGRobotServer:
                     # Write robot poses to scene metadata
                     self.env.scene.write_task_metadata(key=tro_key, data=tro_state)
                 else:
-                    self.env.task.object_scope[tro_key].load_state(
+                    self.env.task.object_scopes[0][tro_key].load_state(
                         tro_state, serialized=False
                     )
 
-            # Try to ensure that all task-relevant objects are stable
-            # They should already be stable from the sampled instance, but there is some issue where loading the state
-            # causes some jitter (maybe for small mass / thin objects?)
-            for _ in range(25):
-                og.sim.step_physics()
-                for entity in self.env.task.object_scope.values():
-                    if entity is not None and not isinstance(entity, BaseSystem):
-                        entity.keep_still()
-            self.env.scene.update_initial_file()
             print(
                 f"\nLoading task {self.env.task.activity_name} instance id: {self.instance_id}\n"
             )
             utils.update_instance_id_label(self.instance_id_label, self.instance_id)
 
+
+        if should_update_initial_file:
+            # Try to ensure that all task-relevant objects are stable before caching a reset baseline.
+            # They should already be stable from the sampled instance, but loading the state can cause jitter.
+            has_task_scope = isinstance(self.env.task, BehaviorTask)
+            for _ in range(25):
+                og.sim.step_physics()
+                self.robot.keep_still()
+                if has_task_scope:
+                    for entity in self.env.task.object_scopes[0].values():
+                        if entity is not None and not isinstance(entity, BaseSystem):
+                            entity.keep_still()
+            self.robot.keep_still()
+            self.env.scene.update_initial_file()
+            self._needs_initial_file_update = False
+
         # Reset env
         self.env.reset()
+        self.robot.keep_still()
 
         # If we're recording, record the retroactively record the instance ID from the previous episode
         if (

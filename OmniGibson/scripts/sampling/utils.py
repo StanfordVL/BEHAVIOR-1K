@@ -20,6 +20,21 @@ SCENE_INFO_FPATH = os.path.join(folder_path, "BEHAVIOR-1K Scenes.csv")
 UNSUPPORTED_PREDICATES = {"broken", "assembled"}
 
 
+def get_scene_model(activity_entry):
+    """Return the scene model name from a task_custom_lists activity entry."""
+    return next(k for k in activity_entry if k != "room_types")
+
+
+def resolve_scene_model(scene_model, scenes_dir):
+    """Return the actual directory name for scene_model, resolving case mismatches (e.g. rs_int → Rs_int)."""
+    if os.path.isdir(os.path.join(scenes_dir, scene_model)):
+        return scene_model
+    for entry in os.listdir(scenes_dir):
+        if entry.lower() == scene_model.lower() and os.path.isdir(os.path.join(scenes_dir, entry)):
+            return entry
+    return scene_model
+
+
 def prune_unevaluatable_predicates(init_conditions):
     pruned_conditions = []
     for condition in init_conditions:
@@ -102,10 +117,11 @@ def get_all_lights(prim):
 
 
 def hide_all_lights():
-    lights = get_all_lights(prim=og.sim.world_prim)
-    for light in lights:
-        imageable = lazy.pxr.UsdGeom.Imageable(light)
-        imageable.MakeInvisible()
+    with og.sim.editing_usd():
+        lights = get_all_lights(prim=og.sim.world_prim)
+        for light in lights:
+            imageable = lazy.pxr.UsdGeom.Imageable(light)
+            imageable.MakeInvisible()
 
 
 def parse_task_mapping_new():
@@ -196,16 +212,27 @@ def create_stable_scene_json(scene_model):
     og.clear()
 
 
-def validate_task(task, task_scene_dict, default_scene_dict):
+def validate_task(task, task_scene_dict, default_scene_dict, active_room_instances=None):
     assert og.sim.is_playing()
 
-    conditions = task._base_conditions
-    relevant_rooms = set(get_rooms(conditions.parsed_initial_conditions))
+    if active_room_instances is None:
+        conditions = task._base_conditions
+        relevant_rooms = set(get_rooms(conditions.parsed_initial_conditions))
+        relevant_room_instances = None
+    else:
+        relevant_rooms = None
+        relevant_room_instances = set(active_room_instances)
     active_obj_names = set()
     for obj in og.sim.scenes[0].objects:
         if isinstance(obj, DatasetObject):
-            obj_rooms = {"_".join(room.split("_")[:-1]) for room in obj.in_rooms}
-            active = len(relevant_rooms.intersection(obj_rooms)) > 0 or obj.category in {"floors", "walls"}
+            if relevant_room_instances is None:
+                obj_rooms = {"_".join(room.split("_")[:-1]) for room in obj.in_rooms}
+                active = len(relevant_rooms.intersection(obj_rooms)) > 0 or obj.category in {"floors", "walls"}
+            else:
+                active = len(relevant_room_instances.intersection(obj.in_rooms)) > 0 or obj.category in {
+                    "floors",
+                    "walls",
+                }
             if active:
                 active_obj_names.add(obj.name)
 
@@ -358,8 +385,8 @@ def validate_task(task, task_scene_dict, default_scene_dict):
                         dim=0,
                     )
                 else:
-                    particle_positions = th.tensor(system_state["positions"])
-                    current_particle_positions = th.tensor(current_system_state["positions"])
+                    particle_positions = system_state["positions"].detach().clone()
+                    current_particle_positions = current_system_state["positions"].detach().clone()
                 pos_min, pos_max = th.min(particle_positions, dim=0).values, th.max(particle_positions, dim=0).values
                 curr_pos_min, curr_pos_max = (
                     th.min(current_particle_positions, dim=0).values,

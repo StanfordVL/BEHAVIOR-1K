@@ -255,6 +255,11 @@ class ControllerView:
         return cb.to_torch(isaac_kd)
 
     @classmethod
+    def isaac_gains_are_default(cls, group_key: str) -> bool:
+        controller = cls._controller_groups[group_key]
+        return controller.isaac_kp_is_default and controller.isaac_kd_is_default
+
+    @classmethod
     def get_command_input_limits(cls, group_key: str):
         limits = cls._controller_groups[group_key].command_input_limits
         if limits is None:
@@ -265,9 +270,9 @@ class ControllerView:
     @classmethod
     def get_motor_type(cls, group_key: str) -> str:
         controller = cls._controller_groups[group_key]
-        assert hasattr(
-            controller, "motor_type"
-        ), f"Controller {type(controller).__name__} does not have a 'motor_type' attribute"
+        assert hasattr(controller, "motor_type"), (
+            f"Controller {type(controller).__name__} does not have a 'motor_type' attribute"
+        )
         return controller.motor_type
 
     @classmethod

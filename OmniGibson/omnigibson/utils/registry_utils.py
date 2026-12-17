@@ -7,6 +7,7 @@ from inspect import isclass
 
 import torch as th
 
+import omnigibson as og
 from omnigibson.macros import create_module_macros
 from omnigibson.utils.python_utils import Serializable, SerializableNonInstance, get_uuid
 from omnigibson.utils.ui_utils import create_module_logger
@@ -118,9 +119,9 @@ class Registry:
             obj (any): Instance to add to this registry
         """
         # Make sure that obj is of the correct class type
-        assert any(
-            [isinstance(obj, class_type) or issubclass(obj, class_type) for class_type in self.class_types]
-        ), f"Added object must be either an instance or subclass of one of the following classes: {self.class_types}!"
+        assert any([isinstance(obj, class_type) or issubclass(obj, class_type) for class_type in self.class_types]), (
+            f"Added object must be either an instance or subclass of one of the following classes: {self.class_types}!"
+        )
         self._add(obj=obj, keys=self.all_keys)
 
     def _add(self, obj, keys=None):
@@ -387,9 +388,9 @@ class SerializableRegistry(Registry, Serializable):
     def add(self, obj):
         # In addition to any other class types, we make sure that the object is a serializable instance / class
         validate_class = issubclass if isclass(obj) else isinstance
-        assert any(
-            [validate_class(obj, class_type) for class_type in (Serializable, SerializableNonInstance)]
-        ), "Added object must be either an instance or subclass of Serializable or SerializableNonInstance!"
+        assert any([validate_class(obj, class_type) for class_type in (Serializable, SerializableNonInstance)]), (
+            "Added object must be either an instance or subclass of Serializable or SerializableNonInstance!"
+        )
         # Run super like normal
         super().add(obj=obj)
 
@@ -461,17 +462,21 @@ class SerializableRegistry(Registry, Serializable):
 
                 # Handle the case where serialize returns an empty tensor
                 if serialized.numel() == 0:
-                    hash_key_tensor = th.tensor([getattr(obj, self.hash_key)], dtype=th.float32)
+                    hash_key_tensor = th.tensor(
+                        [getattr(obj, self.hash_key)], dtype=th.float32, device=serialized.device
+                    )
                     state_flat.append(hash_key_tensor)
                 else:
-                    hash_key_tensor = th.tensor([getattr(obj, self.hash_key)], dtype=serialized.dtype)
+                    hash_key_tensor = th.tensor(
+                        [getattr(obj, self.hash_key)], dtype=serialized.dtype, device=serialized.device
+                    )
                     state_flat.append(th.cat([hash_key_tensor, serialized.flatten()]))
 
             state_flat = th.cat(state_flat)
         else:
-            state_flat = th.tensor([])
+            state_flat = th.tensor([], device=og.sim.device)
 
-        return th.cat([th.tensor([n_objs], dtype=th.float32), state_flat])
+        return th.cat([th.tensor([n_objs], dtype=th.float32, device=og.sim.device), state_flat])
 
     def deserialize(self, state):
         state_dict = dict()
@@ -482,9 +487,9 @@ class SerializableRegistry(Registry, Serializable):
         for _ in range(n_objects):
             # Infer obj based on UUID
             obj = self(self.hash_key, int(state[idx]))
-            assert (
-                obj is not None
-            ), f"Could not find object while deserializing with hash_key {self.hash_key}: {int(state[idx])}"
+            assert obj is not None, (
+                f"Could not find object while deserializing with hash_key {self.hash_key}: {int(state[idx])}"
+            )
             idx += 1
             log.debug(f"obj: {obj.name}, idx: {idx}, passing in state length: {len(state[idx:])}")
             # We pass in the entire remaining state vector, assuming the object only parses the relevant states

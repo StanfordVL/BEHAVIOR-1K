@@ -4,11 +4,16 @@ import json
 import os
 import sys
 import omnigibson as og
+import torch as th
 from pathlib import Path
 from typing import Dict, List
 from omnigibson.macros import gm
 from omnigibson.objects.primitive_object import PrimitiveObject
+from constants import DATASET_2026_PATH, TASK_CUSTOM_LIST_PATH
+from gello.utils.og_teleop_utils import generate_robot_config
+from utils import get_scene_model, resolve_scene_model
 from omnigibson.object_states import OnTop
+import omnigibson.utils.transform_utils as T
 from omnigibson.utils.bddl_utils import is_system_bddl_inst
 from omnigibson.utils.python_utils import recursively_convert_to_torch
 
@@ -23,7 +28,6 @@ parser.add_argument(
     required=True,
     help="Activity to be sampled",
 )
-parser.add_argument("-s", "--scene_model", type=str, default=None, required=True, help="Scene model to sample tasks in")
 parser.add_argument(
     "-o",
     "--output_dir",
@@ -33,6 +37,7 @@ parser.add_argument(
 )
 # Constants
 MAX_ATTEMPTS = 10
+MAX_UPRIGHT_TILT = 0.1
 
 gm.ENABLE_TRANSITION_RULES = False
 
@@ -71,6 +76,18 @@ def find_given_tasks(data_dir, activities: List[str] = []) -> List[Dict]:
     return tasks
 
 
+def is_robot_pose_upright(quat):
+    """
+    Test if the given quaternion orientation is approximately upright (i.e. z-axis aligned) within a certain tilt threshold.
+    """
+    z_angle = T.z_angle_from_quat(quat)
+    upright_euler = th.stack([quat.new_tensor(0.0), quat.new_tensor(0.0), z_angle])
+    upright_quat = T.euler2quat(upright_euler)
+    tilt_quat = T.quat_distance(quat, upright_quat)
+    tilt_angle = 2.0 * th.atan2(th.norm(tilt_quat[:3]), th.abs(tilt_quat[3]))
+    return tilt_angle <= MAX_UPRIGHT_TILT
+
+
 def sample_robot_poses(env) -> Dict[str, List[Dict]]:
     """
     Sample a valid pose for the generic cylinder robot in the current environment state.
@@ -81,12 +98,16 @@ def sample_robot_poses(env) -> Dict[str, List[Dict]]:
     Returns:
         Dictionary mapping "robot" to list of pose dicts
     """
+    # This script samples a single template instance at a time, so everything below indexes scene 0.
+    # (env.scene further down enforces this too, but only after the object_scopes lookups.)
+    assert env.num_envs == 1, f"sample_robot_poses only supports single-env environments, got num_envs={env.num_envs}"
+
     # Find the reference object from initial conditions
     reference_object_name = None
     for cond in env.task.activity_initial_conditions:
         object_list = []
         for bddl_name in cond.get_relevant_objects():
-            obj = env.task.object_scope.get(bddl_name, None)
+            obj = env.task.object_scopes[0].get(bddl_name, None)
             if obj is not None:
                 object_list.append(obj.name)
 
@@ -112,9 +133,12 @@ def sample_robot_poses(env) -> Dict[str, List[Dict]]:
         fixed_base=False,
     )
 
-    # Add cylinder to scene
-    with og.sim.stopped():
-        env.scene.add_object(cylinder)
+    # Add cylinder to scene. Stopping the scene and playing it again causes a reset, so dump the state first.
+    state = og.sim.dump_state()
+    og.sim.stop()
+    env.scene.add_object(cylinder)
+    og.sim.play()
+    og.sim.load_state(state)
 
     # Sample pose using OnTop state
     sampled_cylinder_pose = None
@@ -125,11 +149,14 @@ def sample_robot_poses(env) -> Dict[str, List[Dict]]:
             for _ in range(10):
                 og.sim.step()
             sampled_cylinder_pose = cylinder.get_position_orientation()
+            if not is_robot_pose_upright(sampled_cylinder_pose[1]):
+                sampled_cylinder_pose = None
+                continue
             break
 
-    assert sampled_cylinder_pose is not None, "Failed to sample valid cylinder pose"
-    # set robot z to 0.0
-    sampled_cylinder_pose[0][2] = 0.0
+    assert sampled_cylinder_pose is not None, "Failed to sample valid upright cylinder pose"
+    # set z to the cylinder base
+    sampled_cylinder_pose[0][2] -= cylinder.height / 2
     robot_poses = {
         "robot": [{"position": sampled_cylinder_pose[0].tolist(), "orientation": sampled_cylinder_pose[1].tolist()}]
     }
@@ -138,25 +165,6 @@ def sample_robot_poses(env) -> Dict[str, List[Dict]]:
     env.scene.remove_object(cylinder)
 
     return robot_poses
-
-
-def generate_robot_configs():
-    """
-    Generate robot configurations with default R1Pro.
-
-    Returns:
-        List containing R1Pro robot config
-    """
-    return [
-        {
-            "type": "R1Pro",
-            "name": "robot",
-            "obs_modalities": [],
-            "default_reset_mode": "tuck",
-            "position": [50.0, 0, 10.0],
-            "orientation": [0.0, 0.0, 0.0, 1.0],
-        }
-    ]
 
 
 def process_task(task_info: Dict):
@@ -202,7 +210,10 @@ def process_task(task_info: Dict):
             "include_obs": False,
             "use_presampled_robot_pose": False,
         },
-        "robots": generate_robot_configs(),
+        "robots": generate_robot_config(
+            robot_type="r1pro",
+            robot_name="robot",
+        ),
     }
     # Create environment once for this task
     env = og.Environment(configs=cfg)
@@ -240,10 +251,10 @@ def process_task(task_info: Dict):
         for bddl_name, obj_state in tro_torch_state.items():
             if "agent" in bddl_name or "robot_poses" in bddl_name:
                 continue
-            env.task.object_scope[bddl_name].load_state(obj_state, serialized=False)
+            env.task.object_scopes[0][bddl_name].load_state(obj_state, serialized=False)
         for _ in range(25):
             og.sim.step_physics()
-            for bddl_name, entity in env.task.object_scope.items():
+            for bddl_name, entity in env.task.object_scopes[0].items():
                 if not is_system_bddl_inst(bddl_name) and entity is not None:
                     entity.keep_still()
 
@@ -255,11 +266,8 @@ def process_task(task_info: Dict):
         with open(tro_file, "w") as f:
             json.dump(tro_data, f, indent=4)
 
-    # Clean up environment
-    og.clear()
-
-    print(f"  Updated template, partial template, and {len(task_info['tro_files'])} TRO files")
     print(f"  Added pose for: {list(template_robot_poses.keys())}")
+    print(f"  Updated template, partial template, and {len(task_info['tro_files'])} TRO files")
 
 
 def main():
@@ -268,10 +276,13 @@ def main():
     """
     args = parser.parse_args()
 
+    with open(TASK_CUSTOM_LIST_PATH) as f:
+        task_custom_lists = json.load(f)
+    scene_model = get_scene_model(task_custom_lists[args.activity])
+    scene_model = resolve_scene_model(scene_model, os.path.join(DATASET_2026_PATH, "scenes"))
+
     if args.output_dir is None:
-        args.output_dir = os.path.join(
-            gm.DATA_PATH, "2026-challenge-task-instances", "scenes", args.scene_model, "json"
-        )
+        args.output_dir = os.path.join(DATASET_2026_PATH, "scenes", scene_model, "json")
 
     # Find tasks in output_dir
     tasks = find_given_tasks(Path(args.output_dir), [args.activity])
@@ -282,6 +293,8 @@ def main():
     for i, task_info in enumerate(tasks):
         print(f"\n[{i + 1}/{len(tasks)}] ", end="")
         process_task(task_info)
+        if i < len(tasks) - 1:
+            og.clear()
 
     og.shutdown()
 

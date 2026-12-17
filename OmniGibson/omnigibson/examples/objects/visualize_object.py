@@ -114,9 +114,6 @@ def main(random_selection=False, headless=False, short_exec=False):
     center_offset = obj.get_position_orientation()[0] - obj.aabb_center + th.tensor([0, 0, 1.0])
     obj.set_position_orientation(position=center_offset)
 
-    # Allow the user to easily move the camera around
-    og.sim.enable_viewer_camera_teleoperation()
-
     # Rotate the object in place
     steps_per_rotate = 360
     steps_per_joint = steps_per_rotate / 10

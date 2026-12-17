@@ -9,7 +9,7 @@ from omnigibson.macros import create_module_macros
 from omnigibson.prims.prim_base import BasePrim
 from omnigibson.utils.constants import JointAxis, JointType
 from omnigibson.utils.python_utils import assert_valid_key
-from omnigibson.utils.usd_utils import PoseAPI, create_joint
+from omnigibson.utils.usd_utils import create_joint, is_prim_path_valid
 from omnigibson.utils.numpy_utils import gf_quat_to_torch, vtarray_to_torch
 
 # Create settings for this module
@@ -64,7 +64,7 @@ class JointPrim(BasePrim):
         articulation_view=None,
     ):
         # Grab dynamic control reference and set properties
-        self._articulation_view_direct = articulation_view
+        self._articulation_view = articulation_view
 
         # Other values that will be filled in at runtime
         self._joint_type = None
@@ -112,13 +112,6 @@ class JointPrim(BasePrim):
 
         # Add joint state API if this is a revolute or prismatic joint
         self._joint_type = JointType.get_type(self._prim.GetTypeName().split("Physics")[-1])
-        if self.is_single_dof:
-            # We MUST already have the joint state API defined beforehand in the USD
-            # This is because physx complains if we try to add physx APIs AFTER a simulation step occurs, which
-            # happens because joint prims are usually created externally during an EntityPrim's initialization phase
-            assert self._prim.HasAPI(
-                lazy.pxr.PhysxSchema.JointStateAPI
-            ), "Revolute or Prismatic joints must already have JointStateAPI added!"
 
         # Possibly set the bodies
         if "body0" in self._load_config and self._load_config["body0"] is not None:
@@ -158,15 +151,15 @@ class JointPrim(BasePrim):
         """
         # It's a bit tricky to get the joint index here. We need to find the first dof at this prim path
         # first, then get the corresponding joint index from that dof offset.
-        self._joint_dof_offset = list(self._articulation_view._dof_paths[0]).index(self.prim_path)
-        joint_dof_offsets = self._articulation_view._metadata.joint_dof_offsets
+        self._joint_dof_offset = self._articulation_view.dof_index_of_path(self.prim_path)
+        joint_dof_offsets = self._articulation_view.joint_dof_offsets
         # Note that we are finding the last occurrence of the dof offset, since that corresponds to the joint index
         # The first occurrence can be a fixed link that is 0-dof, meaning the offset will be repeated.
         self._joint_idx = next(
             i for i in reversed(range(len(joint_dof_offsets))) if joint_dof_offsets[i] == self._joint_dof_offset
         )
-        self._joint_name = self._articulation_view._metadata.joint_names[self._joint_idx]
-        self._n_dof = self._articulation_view._metadata.joint_dof_counts[self._joint_idx]
+        self._joint_name = self._articulation_view.joint_names[self._joint_idx]
+        self._n_dof = self._articulation_view.joint_dof_counts[self._joint_idx]
 
     def set_control_type(self, control_type, kp=None, kd=None):
         """
@@ -211,19 +204,6 @@ class JointPrim(BasePrim):
         self._control_type = control_type
 
     @property
-    def _articulation_view(self):
-        if self._articulation_view_direct is None:
-            return None
-
-        # Validate that the articulation view is initialized and that if physics is running, the
-        # view is valid.
-        if og.sim.is_playing() and self.initialized:
-            if not self._articulation_view_direct.is_physics_handle_valid():
-                og.sim.update_handles()
-
-        return self._articulation_view_direct
-
-    @property
     def body0(self):
         """
         Gets this joint's body0 relationship.
@@ -246,7 +226,7 @@ class JointPrim(BasePrim):
             body0 (str): Absolute prim path to the body prim to set as this joint's parent link.
         """
         # Make sure prim path is valid
-        assert lazy.isaacsim.core.utils.prims.is_prim_path_valid(body0), f"Invalid body0 path specified: {body0}"
+        assert is_prim_path_valid(body0), f"Invalid body0 path specified: {body0}"
         self._prim.GetRelationship("physics:body0").SetTargets([lazy.pxr.Sdf.Path(body0)])
         self._body0 = None
 
@@ -273,7 +253,7 @@ class JointPrim(BasePrim):
             body1 (str): Absolute prim path to the body prim to set as this joint's child link.
         """
         # Make sure prim path is valid
-        assert lazy.isaacsim.core.utils.prims.is_prim_path_valid(body1), f"Invalid body1 path specified: {body1}"
+        assert is_prim_path_valid(body1), f"Invalid body1 path specified: {body1}"
         self._prim.GetRelationship("physics:body1").SetTargets([lazy.pxr.Sdf.Path(body1)])
         self._body1 = None
 
@@ -568,7 +548,10 @@ class JointPrim(BasePrim):
         """
         # Only support revolute and prismatic joints for now
         assert self.is_single_dof, "Joint properties only supported for a single DOF currently!"
-        return self.get_attribute("physics:axis")
+        axis = self.get_attribute("physics:axis")
+        if axis == "":
+            return "X"
+        return axis
 
     @axis.setter
     def axis(self, axis):
@@ -777,9 +760,9 @@ class JointPrim(BasePrim):
         assert self.articulated, "Can only set position for articulated joints!"
         if drive:
             assert self.driven, "Can only use set_pos with drive=True if this joint is driven!"
-            assert (
-                self._control_type == ControlType.POSITION
-            ), "Trying to set joint position target, but control type is not position!"
+            assert self._control_type == ControlType.POSITION, (
+                "Trying to set joint position target, but control type is not position!"
+            )
 
         # Standardize input
         pos = (
@@ -804,12 +787,19 @@ class JointPrim(BasePrim):
             else:
                 self._articulation_view.set_joint_positions(positions=pos, joint_indices=self.dof_indices)
                 self._articulation_view.set_joint_position_targets(positions=pos, joint_indices=self.dof_indices)
-                PoseAPI.invalidate()
+                og.sim.sync_physx_to_fabric()
         else:
             # Any other objects, e.g. furniture with passive joints
             # In this case, since we're not actively driven, just set instantaneous position
             self._articulation_view.set_joint_positions(positions=pos, joint_indices=self.dof_indices)
-            PoseAPI.invalidate()
+            og.sim.sync_physx_to_fabric()
+
+        # OpenState (and any future joint-derived state) reads from a cached
+        # ArticulatedObjectViewAPI._JOINT_POSITIONS that we've just bypassed; mark all
+        # tensorized caches dirty so the next read forces a refresh.
+        from omnigibson.object_states.tensorized_state import TensorizedState
+
+        TensorizedState.caches_dirty = True
 
     def set_vel(self, vel, normalized=False, drive=False):
         """
@@ -828,9 +818,9 @@ class JointPrim(BasePrim):
         assert self.articulated, "Can only set velocity for articulated joints!"
         if drive:
             assert self.driven, "Can only use set_vel with drive=True if this joint is driven!"
-            assert (
-                self._control_type == ControlType.VELOCITY
-            ), f"Trying to set joint velocity target for joint {self.name}, but control type is not velocity!"
+            assert self._control_type == ControlType.VELOCITY, (
+                f"Trying to set joint velocity target for joint {self.name}, but control type is not velocity!"
+            )
 
         # Standardize input
         vel = (
@@ -946,4 +936,4 @@ class JointPrim(BasePrim):
         Returns:
             bool: True if this joint is a mimic joint, else False
         """
-        return self.prim.HasAPI(lazy.pxr.PhysxSchema.PhysxMimicJointAPI)
+        return og.sim.physics_backend.is_mimic_joint(self.prim)

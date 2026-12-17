@@ -4,7 +4,6 @@ from typing import Literal
 import torch as th
 
 import omnigibson as og
-import omnigibson.lazy as lazy
 
 from .rigid_prim import RigidPrim
 
@@ -48,12 +47,9 @@ class RigidDynamicPrim(RigidPrim):
         self.set_attribute("physics:rigidBodyEnabled", True)
 
         # Create the rigid prim view
-        # Import now to avoid too-eager load of Omni classes due to inheritance
-        from omnigibson.utils.deprecated_utils import RigidPrimView
-
         # set reset_xform_properties to False for load time
         with og.sim.editing_usd():
-            self._rigid_prim_view = RigidPrimView(self.prim_path, reset_xform_properties=False)
+            self._rigid_prim_view = og.sim.physics_backend.create_rigid_body_view(self.prim_path)
 
         # Run super method to handle common functionality
         super()._post_load()
@@ -64,15 +60,15 @@ class RigidDynamicPrim(RigidPrim):
         """
         # Validate that the view is valid if physics is running
         if og.sim.is_playing() and self.initialized:
-            assert (
-                self._rigid_prim_view.is_physics_handle_valid() and self._rigid_prim_view._physics_view.check()
-            ), "Rigid prim view must be valid if physics is running!"
+            assert self._rigid_prim_view.is_physics_handle_valid() and self._rigid_prim_view._physics_view.check(), (
+                "Rigid prim view must be valid if physics is running!"
+            )
 
-        assert not (
-            og.sim.is_playing() and not self._rigid_prim_view.is_valid
-        ), "Rigid prim view must be valid if physics is running!"
+        assert not (og.sim.is_playing() and not self._rigid_prim_view.is_valid), (
+            "Rigid prim view must be valid if physics is running!"
+        )
 
-        self._rigid_prim_view.initialize(og.sim.physics_sim_view)
+        self._rigid_prim_view.initialize(og.sim.physics_backend.physics_sim_view)
 
     def set_linear_velocity(self, velocity):
         """
@@ -114,6 +110,57 @@ class RigidDynamicPrim(RigidPrim):
         """
         return self._rigid_prim_view.get_angular_velocities(clone=clone)[0]
 
+    def set_position_orientation(self, position=None, orientation=None, frame: Literal["world", "scene"] = "world"):
+        """
+        Set the position and orientation of the dynamic rigid body.
+
+        Args:
+            position (None or 3-array): The position to set the object to. If None, the position is not changed.
+            orientation (None or 4-array): The orientation to set the object to. If None, the orientation is not changed.
+            frame (Literal): The frame in which to set the position and orientation. Defaults to world.
+                Scene frame sets position relative to the scene.
+        """
+        assert frame in ["world", "scene"], f"Invalid frame '{frame}'. Must be 'world' or 'scene'."
+
+        # If the simulation is stopped, we can just use the XFormPrim implementation directly. This is slower than
+        # the PhysX-based implementation, but the PhysX implementation is not available when the simulation is stopped.
+        if og.sim.is_stopped():
+            return super().set_position_orientation(position=position, orientation=orientation, frame=frame)
+
+        # If no position or no orientation are given, get the current position and orientation of the object
+        if position is None or orientation is None:
+            current_position, current_orientation = self.get_position_orientation(frame=frame)
+        position = current_position if position is None else position
+        orientation = current_orientation if orientation is None else orientation
+
+        # Convert to th.Tensor if necessary. Must land on og.sim.device explicitly -- see
+        # XFormPrim.set_position_orientation()'s equivalent comment for why.
+        position = th.as_tensor(position, dtype=th.float32, device=og.sim.device)
+        orientation = th.as_tensor(orientation, dtype=th.float32, device=og.sim.device)
+
+        # Assert validity of the orientation
+        assert math.isclose(th.norm(orientation).item(), 1, abs_tol=1e-3), (
+            f"{self.prim_path} desired orientation {orientation} is not a unit quaternion."
+        )
+
+        # Convert to from scene-relative to world if necessary
+        if frame == "scene":
+            assert self.scene is not None, "cannot set position and orientation relative to scene without a scene"
+            position, orientation = self.scene.convert_scene_relative_pose_to_world(position, orientation)
+
+        assert self._rigid_prim_view.is_physics_handle_valid(), (
+            "Unexpected: rigid prim view is not valid while simulation is playing."
+        )
+        self._rigid_prim_view.set_world_poses(positions=position[None, :], orientations=orientation[None, [3, 0, 1, 2]])
+        og.sim.sync_physx_to_fabric()
+
+        # Tensorized state caches (AABB / Touching / Adjacency / ...) read from pose tensors
+        # that are now one frame behind. Flag them as stale so the next state read forces a
+        # refresh via the lazy-refresh gate in TensorizedState._get_value.
+        from omnigibson.object_states.tensorized_state import TensorizedState
+
+        TensorizedState.caches_dirty = True
+
     def get_position_orientation(self, frame: Literal["world", "scene"] = "world", clone=True):
         """
         Gets prim's pose with respect to the specified frame.
@@ -136,9 +183,9 @@ class RigidDynamicPrim(RigidPrim):
         orientation = orientations[0][[1, 2, 3, 0]]  # Convert from (w,x,y,z) to (x,y,z,w)
 
         # Assert that the orientation is a unit quaternion
-        assert math.isclose(
-            th.norm(orientation).item(), 1, abs_tol=1e-3
-        ), f"{self.prim_path} orientation {orientation} is not a unit quaternion."
+        assert math.isclose(th.norm(orientation).item(), 1, abs_tol=1e-3), (
+            f"{self.prim_path} orientation {orientation} is not a unit quaternion."
+        )
 
         # If requested, compute the scene-local transform
         if frame == "scene":
@@ -223,7 +270,7 @@ class RigidDynamicPrim(RigidPrim):
         Returns:
             bool: whether this rigid prim is asleep or not
         """
-        return og.sim.psi.is_sleeping(og.sim.stage_id, lazy.pxr.PhysicsSchemaTools.sdfPathToInt(self.prim_path))
+        return og.sim.physics_backend.is_asleep(self.prim_path)
 
     def enable_gravity(self):
         """
@@ -243,15 +290,13 @@ class RigidDynamicPrim(RigidPrim):
         """
         Enable physics for this rigid body
         """
-        prim_id = lazy.pxr.PhysicsSchemaTools.sdfPathToInt(self.prim_path)
-        og.sim.psi.wake_up(og.sim.stage_id, prim_id)
+        og.sim.physics_backend.wake(self.prim_path)
 
     def sleep(self):
         """
         Disable physics for this rigid body
         """
-        prim_id = lazy.pxr.PhysicsSchemaTools.sdfPathToInt(self.prim_path)
-        og.sim.psi.put_to_sleep(og.sim.stage_id, prim_id)
+        og.sim.physics_backend.sleep(self.prim_path)
 
     @property
     def stabilization_threshold(self):

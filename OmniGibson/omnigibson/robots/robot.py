@@ -46,7 +46,7 @@ from omnigibson.controllers import (
     DifferentialDriveController,
     ControllerView,
 )
-from omnigibson.utils.ui_utils import create_module_logger
+from omnigibson.utils.ui_utils import create_module_logger, suppress_omni_log
 from omnigibson.prims.geom_prim import GeomPrim
 from omnigibson.utils.constants import JointType, PrimType, ROBOT_CATEGORY
 from omnigibson.utils.sampling_utils import raytest_batch
@@ -57,6 +57,7 @@ from omnigibson.utils.usd_utils import (
     create_primitive_mesh,
     absolute_prim_path_to_scene_relative,
     delete_or_deactivate_prim,
+    get_prim_at_path,
 )
 
 # Create module logger
@@ -84,6 +85,14 @@ m.MAX_LINEAR_VELOCITY = 1.5
 m.MAX_ANGULAR_VELOCITY = th.pi
 m.MAX_EFFORT = 1000.0
 m.BASE_JOINT_CONTROLLER_POSITION_KP = 100.0
+
+# Backend-specific robot tuning, keyed by gm.PHYSICS_BACKEND; backends without an entry keep the generic behavior.
+# Per-controller-group (kp, kd) position gains, applied only when the controller uses the backend default gains
+m.BACKEND_POSITION_GAINS = {
+    "newton": {"trunk": (20000.0, 2000.0), "arm": (650.0, 100.0), "gripper": (30.0, 3.0)},
+}
+# Damping on a holonomic base's unactuated z/rx/ry joints
+m.BACKEND_PASSIVE_BASE_DOF_KD = {"newton": 500.0}
 
 
 AG_MODES = {
@@ -221,6 +230,9 @@ class Robot(USDObject, GymObservable):
         merged_definition = OmegaConf.merge(schema, yaml_definition)
         self._definition: RobotDefinition = OmegaConf.to_object(merged_definition)
 
+        if self._definition.self_collisions is not None:
+            self_collisions = self._definition.self_collisions
+
         if self.has_end_effector_variants:
             self.end_effector = end_effector
             grasping_direction = "lower" if end_effector == "gripper" else "upper"
@@ -255,9 +267,9 @@ class Robot(USDObject, GymObservable):
 
             # Sanity check that the base controller is a HolonomicBaseJointController
             if controller_config is not None and "base" in controller_config:
-                assert (
-                    controller_config["base"]["name"] == "HolonomicBaseJointController"
-                ), "Base controller must be a HolonomicBaseJointController!"
+                assert controller_config["base"]["name"] == "HolonomicBaseJointController", (
+                    "Base controller must be a HolonomicBaseJointController!"
+                )
 
         if self.is_mobile_manipulation:
             assert_valid_key(key=default_reset_mode, valid_keys=RESET_JOINT_OPTIONS, name="default_reset_mode")
@@ -290,6 +302,13 @@ class Robot(USDObject, GymObservable):
         self._exclude_sensor_names = None if exclude_sensor_names is None else set(exclude_sensor_names)
         self._sensors = None  # e.g.: scan sensor, vision sensor
 
+        # Per-robot rigid contact view, used for reading contact positions between the robot's finger
+        # links and any other rigid body in the scene for assisted grasping. The view is rebuilt every
+        # time update_handles runs so new/removed bodies are picked up.
+        self._rigid_contact_view = None
+        self._rigid_contact_view_row_path_to_idx = {}
+        self._rigid_contact_view_col_path_to_idx = {}
+
         # All BaseRobots should have xform properties pre-loaded
         load_config = {} if load_config is None else load_config
         load_config["xform_props_pre_loaded"] = True
@@ -300,9 +319,9 @@ class Robot(USDObject, GymObservable):
         if reset_joint_pos is None:
             self._reset_joint_pos = None
         elif isinstance(reset_joint_pos, th.Tensor):
-            self._reset_joint_pos = reset_joint_pos
+            self._reset_joint_pos = reset_joint_pos.to(og.sim.device)
         else:
-            self._reset_joint_pos = th.tensor(reset_joint_pos, dtype=th.float)
+            self._reset_joint_pos = th.tensor(reset_joint_pos, dtype=th.float, device=og.sim.device)
 
         # Make sure action type is valid, and also save
         assert_valid_key(key=action_type, valid_keys={"discrete", "continuous"}, name="action type")
@@ -399,17 +418,17 @@ class Robot(USDObject, GymObservable):
     @property
     def linear_velocity_gain_for_primitives(self) -> float:
         """Returns the linear velocity proportional gain for action primitives."""
-        assert (
-            self._definition.linear_velocity_gain_for_primitives is not None
-        ), f"linear_velocity_gain_for_primitives not defined for robot {self.model}"
+        assert self._definition.linear_velocity_gain_for_primitives is not None, (
+            f"linear_velocity_gain_for_primitives not defined for robot {self.model}"
+        )
         return self._definition.linear_velocity_gain_for_primitives
 
     @property
     def angular_velocity_gain_for_primitives(self) -> float:
         """Returns the angular velocity proportional gain for action primitives."""
-        assert (
-            self._definition.angular_velocity_gain_for_primitives is not None
-        ), f"angular_velocity_gain_for_primitives not defined for robot {self.model}"
+        assert self._definition.angular_velocity_gain_for_primitives is not None, (
+            f"angular_velocity_gain_for_primitives not defined for robot {self.model}"
+        )
         return self._definition.angular_velocity_gain_for_primitives
 
     @property
@@ -428,7 +447,7 @@ class Robot(USDObject, GymObservable):
                 return None
             result = []
             for link_name, position in point_list:
-                result.append(GraspingPoint(link_name=link_name, position=th.tensor(position)))
+                result.append(GraspingPoint(link_name=link_name, position=th.tensor(position, device=og.sim.device)))
             return result
 
         if points is None:
@@ -473,10 +492,21 @@ class Robot(USDObject, GymObservable):
             )
             self._control_freq = expected_control_freq
         else:
-            assert math.isclose(
-                expected_control_freq, self._control_freq
-            ), "Stored control frequency does not match environment's render timestep."
+            assert math.isclose(expected_control_freq, self._control_freq), (
+                "Stored control frequency does not match environment's render timestep."
+            )
 
+        return prim
+
+    def _load(self):
+        prim = super()._load()
+        if gm.PHYSICS_BACKEND != "physx":
+            # Kit's lidar raycasts against PhysX's scene, so it can't run on another physics backend. Switch the
+            # robot's lidar prims off, since Kit's lidar plugin still ticks them and logs an error every frame
+            with og.sim.editing_usd():
+                for descendant in lazy.pxr.Usd.PrimRange(prim):
+                    if descendant.GetPrimTypeInfo().GetTypeName() == "Lidar" and descendant.GetAttribute("enabled"):
+                        descendant.GetAttribute("enabled").Set(False)
         return prim
 
     def _post_load(self):
@@ -504,9 +534,7 @@ class Robot(USDObject, GymObservable):
         self._load_sensors()
 
         if self.is_holonomic_base:
-            self._world_base_fixed_joint_prim = lazy.isaacsim.core.utils.prims.get_prim_at_path(
-                f"{self.prim_path}/rootJoint"
-            )
+            self._world_base_fixed_joint_prim = get_prim_at_path(f"{self.prim_path}/rootJoint")
             position, orientation = self.get_position_orientation()
             # Set the world-to-base fixed joint to be at the robot's current pose
             with og.sim.editing_usd():
@@ -563,18 +591,18 @@ class Robot(USDObject, GymObservable):
             # If this controller subsumes other controllers, it cannot be subsumed by another controller
             # (i.e.: we don't allow nested / cyclical subsuming)
             if len(subsume_controllers) > 0:
-                assert (
-                    name not in subsume_names
-                ), f"Controller {name} subsumes other controllers, and therefore cannot be subsumed by another controller!"
+                assert name not in subsume_names, (
+                    f"Controller {name} subsumes other controllers, and therefore cannot be subsumed by another controller!"
+                )
                 controller_subsumes[name] = subsume_controllers
                 for subsume_name in subsume_controllers:
                     # Make sure it doesn't already exist -- a controller should only be subsumed by up to one other
-                    assert (
-                        subsume_name not in subsume_names
-                    ), f"Controller {subsume_name} cannot be subsumed by more than one other controller!"
-                    assert (
-                        subsume_name not in controller_subsumes
-                    ), f"Controller {name} subsumes other controllers, and therefore cannot be subsumed by another controller!"
+                    assert subsume_name not in subsume_names, (
+                        f"Controller {subsume_name} cannot be subsumed by more than one other controller!"
+                    )
+                    assert subsume_name not in controller_subsumes, (
+                        f"Controller {name} subsumes other controllers, and therefore cannot be subsumed by another controller!"
+                    )
                     subsume_names.add(subsume_name)
 
         # Loop over all controllers, in the order corresponding to @action dim
@@ -613,9 +641,9 @@ class Robot(USDObject, GymObservable):
             )
             # Verify the controller's DOFs can all be driven
             for idx in ControllerView.get_dof_idx(group_key).tolist():
-                assert self._joints[
-                    self.dof_names_ordered[idx]
-                ].driven, "Controllers should only control driveable joints!"
+                assert self._joints[self.dof_names_ordered[idx]].driven, (
+                    "Controllers should only control driveable joints!"
+                )
             self._controllers[name] = (group_key, controller_idx)
         self.update_controller_mode()
 
@@ -625,10 +653,21 @@ class Robot(USDObject, GymObservable):
         """
         # Update the control modes of each joint based on the outputted control from the controllers
         unused_dofs = {i for i in range(self.n_dof)}
-        for group_key, _ in self._controllers.values():
+        for name, (group_key, _) in self._controllers.items():
             isaac_kp = ControllerView.get_isaac_kp(group_key)
             isaac_kd = ControllerView.get_isaac_kd(group_key)
             control_type = ControllerView.get_control_type(group_key)
+            group_gains = m.BACKEND_POSITION_GAINS.get(gm.PHYSICS_BACKEND)
+            if (
+                group_gains is not None
+                and control_type == ControlType.POSITION
+                and ControllerView.isaac_gains_are_default(group_key)
+            ):
+                # Controller names are "trunk", "arm_<arm>", "gripper_<arm>", ...
+                gains = group_gains.get(name.split("_")[0])
+                if gains is not None:
+                    isaac_kp = th.full_like(isaac_kp, gains[0])
+                    isaac_kd = th.full_like(isaac_kd, gains[1])
             for i, dof in enumerate(ControllerView.get_dof_idx(group_key).tolist()):
                 # Make sure the DOF has not already been set yet, and remove it afterwards
                 assert dof in unused_dofs
@@ -643,6 +682,12 @@ class Robot(USDObject, GymObservable):
         # For all remaining DOFs not controlled, we assume these are free DOFs (e.g.: virtual joints representing free
         # motion wrt a specific axis), so explicitly set kp / kd to 0 to avoid silent bugs when
         # joint positions / velocities are set
+        passive_base_kd = m.BACKEND_PASSIVE_BASE_DOF_KD.get(gm.PHYSICS_BACKEND)
+        passive_base_dofs = (
+            set(self.base_idx.tolist()) - set(self.base_control_idx.tolist())
+            if passive_base_kd is not None and self.is_holonomic_base
+            else set()
+        )
         for unused_dof in unused_dofs:
             unused_joint = self._joints[self.dof_names_ordered[unused_dof]]
             assert not unused_joint.driven, (
@@ -654,6 +699,8 @@ class Robot(USDObject, GymObservable):
                 kp=None,
                 kd=None,
             )
+            if unused_dof in passive_base_dofs:
+                unused_joint.damping = passive_base_kd
 
     def _generate_controller_config(self, custom_config=None):
         """
@@ -740,8 +787,8 @@ class Robot(USDObject, GymObservable):
 
         return gym.spaces.Box(
             shape=(self.action_dim,),
-            low=th.cat(low).numpy(),
-            high=th.cat(high).numpy(),
+            low=th.cat(low).cpu().numpy(),
+            high=th.cat(high).cpu().numpy(),
             dtype=NumpyTypes.FLOAT32,
         )
 
@@ -769,7 +816,7 @@ class Robot(USDObject, GymObservable):
 
         # If we're using discrete action space, we grab the specific action and use that to convert to control
         if self._action_type == "discrete":
-            action = th.tensor(self.discrete_action_list[action], dtype=th.float32)
+            action = th.tensor(self.discrete_action_list[action], dtype=th.float32, device=og.sim.device)
 
         # Sanity check that action is 1D array
         assert len(action.shape) == 1, f"Action must be 1D array, got {len(action.shape)}D array!"
@@ -838,6 +885,15 @@ class Robot(USDObject, GymObservable):
             if control is None:
                 applying_grasp = False
             else:
+                # gm.USE_NUMPY_CONTROLLER_BACKEND (set by e.g. JoyLo's teleop config) makes
+                # ControllerView.get_control() always return a plain numpy array, regardless of what
+                # device physics runs on (see backend_utils.py's _ComputeNumpyBackend.from_torch,
+                # which unconditionally does `.cpu().numpy()`). Comparing that directly against a
+                # joint_lower_limits/joint_upper_limits tensor living on a non-CPU og.sim.device
+                # (e.g. Newton on CUDA) crashes with a device-mismatch error -- torch auto-converts
+                # the numpy array to a CPU tensor for the comparison, which then can't mix with a CUDA
+                # tensor. A no-op when control is already a th.Tensor on the right device.
+                control = th.as_tensor(control, device=self.joint_upper_limits.device)
                 if self._grasping_direction == "lower":
                     applying_grasp = (
                         th.any(control < self.joint_upper_limits[controlled_joints])
@@ -915,9 +971,10 @@ class Robot(USDObject, GymObservable):
             position = current_position if position is None else position
             orientation = current_orientation if orientation is None else orientation
 
-            # Convert to th.Tensor if necessary
-            position = th.as_tensor(position, dtype=th.float32)
-            orientation = th.as_tensor(orientation, dtype=th.float32)
+            # Convert to th.Tensor if necessary. Must land on og.sim.device explicitly -- see
+            # XFormPrim.set_position_orientation()'s equivalent comment for why.
+            position = th.as_tensor(position, dtype=th.float32, device=og.sim.device)
+            orientation = th.as_tensor(orientation, dtype=th.float32, device=og.sim.device)
 
             # Convert to from scene-relative to world if necessary
             if frame == "scene":
@@ -973,7 +1030,7 @@ class Robot(USDObject, GymObservable):
 
         # If we're not driving the joints, reset the controllers so that the goals are updated wrt to the new state
         # Also clear the controllable view's backend since state has changed
-        if not drive:
+        if not drive and self._controllers is not None:
             ControllableObjectViewAPI.clear_object(prim_path=self.articulation_root_path)
             for group_key, controller_idx in self._controllers.values():
                 ControllerView.reset(group_key, controller_idx)
@@ -1061,7 +1118,7 @@ class Robot(USDObject, GymObservable):
 
                         # Need to find distance between robot and contact point in robot link's local frame and
                         # ag link and contact point in ag link's local frame
-                        joint_frame_orn = th.tensor([0, 0, 0, 1.0])
+                        joint_frame_orn = th.tensor([0, 0, 0, 1.0], device=og.sim.device)
                         eef_link_pos, eef_link_orn = self.eef_links[arm].get_position_orientation()
                         parent_frame_pos, parent_frame_orn = T.relative_pose_transform(
                             contact_pos_world, joint_frame_orn, eef_link_pos, eef_link_orn
@@ -1150,7 +1207,8 @@ class Robot(USDObject, GymObservable):
                             *arm_params["child_frame_pos"].tolist(),
                             *arm_params["child_frame_orn"].tolist(),
                             float(arm_params["joint_type"] == "SphericalJoint"),
-                        ]
+                        ],
+                        device=state_flat.device,
                     )
                 )
             if ag_parts:
@@ -1276,6 +1334,86 @@ class Robot(USDObject, GymObservable):
             # Reload the controllers to update their command_output_limits and control_limits
             self.reload_controllers(self._controller_config)
 
+    def update_handles(self):
+        # Run super first so the articulation / link / joint views are re-created.
+        super().update_handles()
+        # Rebuild the per-robot rigid contact view so it picks up any new/removed rigid bodies.
+        # This intentionally runs after the physics sim view has been refreshed by the simulator.
+        self._refresh_rigid_contact_view()
+
+    def _refresh_rigid_contact_view(self):
+        """
+        (Re)creates this robot's rigid contact view, which provides per-contact force/position data
+        between dynamic rigid bodies in the scene (rows) and this robot's finger links (columns).
+        Kinematic and static bodies are not included as rows by Isaac's RigidContactView.
+
+        Only manipulation robots own a view — any other robot simply clears its state.
+        """
+        # Non-manipulation robots don't need contact positions from fingers; just clear and exit.
+        if not self.is_manipulation:
+            self._rigid_contact_view = None
+            self._rigid_contact_view_row_path_to_idx = {}
+            self._rigid_contact_view_col_path_to_idx = {}
+            return
+
+        # Collect finger prim paths across all arms — these become the columns of the contact view.
+        finger_paths = sorted({link.prim_path for links in self.finger_links.values() for link in links})
+        if len(finger_paths) == 0:
+            self._rigid_contact_view = None
+            self._rigid_contact_view_row_path_to_idx = {}
+            self._rigid_contact_view_col_path_to_idx = {}
+            return
+
+        # Rows are dynamic rigid bodies in the robot's scene; columns are the robot's fingers.
+        with suppress_omni_log(channels=["omni.physx.tensors.plugin"]):
+            self._rigid_contact_view = og.sim.physics_backend.physics_sim_view.create_rigid_contact_view(
+                pattern=f"/World/scene_{self.scene.idx}/*/*",
+                filter_patterns=finger_paths,
+                max_contact_data_count=len(finger_paths) * 8,
+            )
+
+        row_paths = list(self._rigid_contact_view.sensor_paths)
+        col_paths = list(getattr(self._rigid_contact_view, "filter_patterns", finger_paths))
+        self._rigid_contact_view_row_path_to_idx = {path: i for i, path in enumerate(row_paths)}
+        self._rigid_contact_view_col_path_to_idx = {path: i for i, path in enumerate(col_paths)}
+
+    def _find_finger_contact_position(self, arm, target_link_prim_path):
+        """
+        Looks up the world-frame (x,y,z) position of a contact between one of this robot's finger links
+        for @arm and the rigid body at @target_link_prim_path, using this robot's rigid contact view.
+
+        Args:
+            arm (str): Arm name whose fingers should be queried.
+            target_link_prim_path (str): Prim path of the target rigid body to find contact against.
+
+        Returns:
+            None or th.Tensor: (3,) float tensor world-frame contact position, or None if no contact
+                exists between any finger and the target link.
+        """
+        if self._rigid_contact_view is None:
+            return None
+
+        row_idx = self._rigid_contact_view_row_path_to_idx.get(target_link_prim_path)
+        if row_idx is None:
+            return None
+
+        forces, points, normals, separations, contact_counts, start_indices = self._rigid_contact_view.get_contact_data(
+            dt=og.sim.get_physics_dt()
+        )
+
+        for finger_link in self.finger_links[arm]:
+            col_idx = self._rigid_contact_view_col_path_to_idx.get(finger_link.prim_path)
+            if col_idx is None:
+                continue
+            count = int(contact_counts[row_idx, col_idx])
+            if count == 0:
+                continue
+            start = int(start_indices[row_idx, col_idx])
+            if start >= len(points):
+                continue
+            return th.as_tensor(points[start], dtype=th.float32)
+        return None
+
     def _load_sensors(self):
         """
         Loads sensor(s) to retrieve observations from this object.
@@ -1293,6 +1431,11 @@ class Robot(USDObject, GymObservable):
             sensor_counts = {p: 0 for p in SENSOR_PRIMS_TO_SENSOR_CLS.keys()}
             for prim in link.prim.GetChildren():
                 prim_type = prim.GetPrimTypeInfo().GetTypeName()
+                if prim_type == "Lidar" and gm.PHYSICS_BACKEND != "physx":
+                    # Switched off in _load(): Kit's lidar raycasts against PhysX's scene
+                    if self._obs_modalities == "all" or ScanSensor.all_modalities & set(self._obs_modalities):
+                        log.warning(f"Skipping lidar {prim.GetPrimPath()}: scan sensors need PhysX physics")
+                    continue
                 if prim_type in SENSOR_PRIMS_TO_SENSOR_CLS:
                     # Possibly filter out the sensor based on name
                     prim_path = str(prim.GetPrimPath())
@@ -1397,13 +1540,13 @@ class Robot(USDObject, GymObservable):
         if self.is_locomotion:
             # If we have a base controller, make sure it is a locomotion controller
             if "base" in self._controllers:
-                assert ControllerView.is_controller_type(
-                    self._controllers["base"][0], LocomotionController
-                ), "Base controller must be a member of LocomotionController!"
+                assert ControllerView.is_controller_type(self._controllers["base"][0], LocomotionController), (
+                    "Base controller must be a member of LocomotionController!"
+                )
         if self.is_two_wheel:
-            assert (
-                len(self.base_control_idx) == 2
-            ), "Differential drive can only be used with robot with two base joints!"
+            assert len(self.base_control_idx) == 2, (
+                "Differential drive can only be used with robot with two base joints!"
+            )
 
     def get_obs(self):
         """
@@ -1492,7 +1635,7 @@ class Robot(USDObject, GymObservable):
                 # Add eef and grasping info (relative to articulation root / robot base frame)
                 eef_pos, eef_quat = self.get_relative_eef_pose(arm=arm)
                 dic["eef_{}_pos".format(arm)], dic["eef_{}_quat".format(arm)] = eef_pos, eef_quat
-                dic["grasp_{}".format(arm)] = th.tensor([self.is_grasping(arm)])
+                dic["grasp_{}".format(arm)] = th.tensor([self.is_grasping(arm)], device=og.sim.device)
                 dic["gripper_{}_qpos".format(arm)] = joint_positions[self.gripper_control_idx[arm]]
                 dic["gripper_{}_qvel".format(arm)] = joint_velocities[self.gripper_control_idx[arm]]
         if self.is_articulated_trunk:
@@ -1508,7 +1651,7 @@ class Robot(USDObject, GymObservable):
             dic["base_qpos"] = joint_positions[self.base_control_idx]
             dic["base_qpos_sin"] = th.sin(joint_positions[self.base_control_idx])
             dic["base_qpos_cos"] = th.cos(joint_positions[self.base_control_idx])
-            dic["base_qvel"] = joint_velocities[self.base_control_idx]
+            dic["base_qvel"] = self._get_base_qvel_for_proprioception(joint_positions, joint_velocities)
         if self.is_two_wheel:
             # Grab wheel joint velocity info
             l_vel, r_vel = joint_velocities[self.base_control_idx].tolist()
@@ -1518,8 +1661,8 @@ class Robot(USDObject, GymObservable):
             ang_vel = (r_vel - l_vel) / self.wheel_axle_length
 
             # Add info
-            dic["dd_base_lin_vel"] = th.tensor([lin_vel])
-            dic["dd_base_ang_vel"] = th.tensor([ang_vel])
+            dic["dd_base_lin_vel"] = th.tensor([lin_vel], device=og.sim.device)
+            dic["dd_base_ang_vel"] = th.tensor([ang_vel], device=og.sim.device)
         if self.is_active_camera:
             joint_positions = dic["joint_qpos"]
             joint_velocities = dic["joint_qvel"]
@@ -1529,6 +1672,27 @@ class Robot(USDObject, GymObservable):
             dic["camera_qvel"] = joint_velocities[self.camera_control_idx]
 
         return dic
+
+    def _get_base_qvel_for_proprioception(self, joint_positions, joint_velocities):
+        """
+        Returns:
+            th.Tensor: base velocity exposed through proprioception.
+        """
+        base_qvel = joint_velocities[self.base_control_idx]
+        if not self.is_holonomic_base:
+            return base_qvel
+
+        base_qpos_6dof = joint_positions[self.base_idx]
+        yaw = base_qpos_6dof[5]
+        c = th.cos(yaw)
+        s = th.sin(yaw)
+        return th.stack(
+            [
+                c * base_qvel[0] + s * base_qvel[1],
+                -s * base_qvel[0] + c * base_qvel[1],
+                base_qvel[2],
+            ]
+        )
 
     def _load_observation_space(self):
         # We compile observation spaces from our sensors
@@ -1676,9 +1840,9 @@ class Robot(USDObject, GymObservable):
             # Infer parent link for this finger
             finger_parent_link, finger_parent_max_z = None, None
             is_parallel_jaw = len(finger_links) == 2
-            assert (
-                is_parallel_jaw
-            ), "Inferring finger link information can only be done for parallel jaw gripper robots!"
+            assert is_parallel_jaw, (
+                "Inferring finger link information can only be done for parallel jaw gripper robots!"
+            )
             finger_pts_in_eef_frame = []
             for i, finger_link in enumerate(finger_links):
                 # Find parent, and make sure one exists
@@ -1687,9 +1851,9 @@ class Robot(USDObject, GymObservable):
                     if finger_link.prim_path == joint.body1:
                         parent_prim_path = joint.body0
                         break
-                assert (
-                    parent_prim_path is not None
-                ), f"Expected articulated parent joint for finger link {finger_link.name} but found none!"
+                assert parent_prim_path is not None, (
+                    f"Expected articulated parent joint for finger link {finger_link.name} but found none!"
+                )
                 for link in self.links.values():
                     if parent_prim_path == link.prim_path:
                         parent_link = link
@@ -1699,25 +1863,28 @@ class Robot(USDObject, GymObservable):
                 if finger_parent_link is None:
                     finger_parent_link = parent_link
                     finger_parent_pts = finger_parent_link.collision_boundary_points_world
-                    assert (
-                        finger_parent_pts is not None
-                    ), f"Expected finger parent points to be defined for parent link {finger_parent_link.name}, but got None!"
+                    assert finger_parent_pts is not None, (
+                        f"Expected finger parent points to be defined for parent link {finger_parent_link.name}, but got None!"
+                    )
                     # Convert from world frame -> eef frame
-                    finger_parent_pts = th.concatenate([finger_parent_pts, th.ones(len(finger_parent_pts), 1)], dim=-1)
+                    finger_parent_pts = th.concatenate(
+                        [finger_parent_pts, th.ones(len(finger_parent_pts), 1, device=finger_parent_pts.device)],
+                        dim=-1,
+                    )
                     finger_parent_pts = (finger_parent_pts @ eef_to_world_tf.T)[:, :3]
                     finger_parent_max_z = finger_parent_pts[:, 2].max().item()
                 else:
-                    assert (
-                        finger_parent_link == parent_link
-                    ), f"Expected all fingers to have same parent link, but found multiple parents at {finger_parent_link.prim_path} and {parent_link.prim_path}"
+                    assert finger_parent_link == parent_link, (
+                        f"Expected all fingers to have same parent link, but found multiple parents at {finger_parent_link.prim_path} and {parent_link.prim_path}"
+                    )
 
                 # Calculate this finger's collision boundary points in the world frame
                 finger_pts = finger_link.collision_boundary_points_world
-                assert (
-                    finger_pts is not None
-                ), f"Expected finger points to be defined for link {finger_link.name}, but got None!"
+                assert finger_pts is not None, (
+                    f"Expected finger points to be defined for link {finger_link.name}, but got None!"
+                )
                 # Convert from world frame -> eef frame
-                finger_pts = th.concatenate([finger_pts, th.ones(len(finger_pts), 1)], dim=-1)
+                finger_pts = th.concatenate([finger_pts, th.ones(len(finger_pts), 1, device=finger_pts.device)], dim=-1)
                 finger_pts = (finger_pts @ eef_to_world_tf.T)[:, :3]
                 finger_pts_in_eef_frame.append(finger_pts)
 
@@ -1733,9 +1900,9 @@ class Robot(USDObject, GymObservable):
                 # Since we know the EEF frame always points with z outwards towards the fingers, the outer-most point /
                 # fingertip is the maximum z value
                 finger_max_z = finger_pts[:, 2].max().item()
-                assert (
-                    finger_max_z > 0
-                ), f"Expected positive fingertip to eef frame offset for link {finger_link.name}, but got: {finger_max_z}. Does the EEF frame z-axis point in the direction of the fingers?"
+                assert finger_max_z > 0, (
+                    f"Expected positive fingertip to eef frame offset for link {finger_link.name}, but got: {finger_max_z}. Does the EEF frame z-axis point in the direction of the fingers?"
+                )
                 self._eef_to_fingertip_lengths[arm][finger_link.name] = finger_max_z
 
                 # Now, only keep points that are above the parent max z by 20% for inferring y values
@@ -1778,9 +1945,9 @@ class Robot(USDObject, GymObservable):
                 )
                 # We want to ensure the z value is symmetric about the EEF z frame, so make sure z_lower is negative
                 # and z_upper is positive, and use +/- the absolute minimum value between the two
-                assert (
-                    z_lower < 0 and z_upper > 0
-                ), f"Expected computed z_lower / z_upper bounds for finger grasping points to be negative / positive, but instead got: {z_lower}, {z_upper}"
+                assert z_lower < 0 and z_upper > 0, (
+                    f"Expected computed z_lower / z_upper bounds for finger grasping points to be negative / positive, but instead got: {z_lower}, {z_upper}"
+                )
                 z_offset = min(abs(z_lower), abs(z_upper))
 
                 grasp_pts = th.tensor(
@@ -1797,7 +1964,8 @@ class Robot(USDObject, GymObservable):
                             z_offset,
                             1,
                         ],
-                    ]
+                    ],
+                    device=world_to_eef_tf.device,
                 )
                 # Convert the grasping points from the EEF frame -> finger frame
                 finger_to_world_tf = T.pose_inv(T.pose2mat(finger_link.get_position_orientation()))
@@ -1946,6 +2114,7 @@ class Robot(USDObject, GymObservable):
 
         # Remove joint and filtered collision restraints
         delete_or_deactivate_prim(self._ag_obj_constraints[arm].GetPath().pathString)
+        og.sim.update_handles()
         self._ag_obj_constraints[arm] = None
         self._ag_obj_constraint_params[arm] = None
         self._ag_release_counter[arm] = 0
@@ -1980,19 +2149,21 @@ class Robot(USDObject, GymObservable):
             th.tensor: array of action data filled with update value
         """
         if self.is_two_wheel:
-            action = th.zeros(self.action_dim)
-            assert ControllerView.is_controller_type(
-                self._controllers["base"][0], DifferentialDriveController
-            ), "Only DifferentialDriveController is supported!"
-            action[self.base_action_idx] = th.tensor([teleop_action.base[0], teleop_action.base[2]]).float() * 0.3
+            action = th.zeros(self.action_dim, device=og.sim.device)
+            assert ControllerView.is_controller_type(self._controllers["base"][0], DifferentialDriveController), (
+                "Only DifferentialDriveController is supported!"
+            )
+            action[self.base_action_idx] = (
+                th.tensor([teleop_action.base[0], teleop_action.base[2]], device=og.sim.device).float() * 0.3
+            )
             return action
 
         if self.is_holonomic_base:
-            action = th.zeros(self.action_dim)
+            action = th.zeros(self.action_dim, device=og.sim.device)
             hands = ["left", "right"] if self.n_arms == 2 else ["right"]
             for i, hand in enumerate(hands):
                 arm_name = self.arm_names[i]
-                arm_action = th.tensor(teleop_action[hand]).float()
+                arm_action = th.tensor(teleop_action[hand], device=og.sim.device).float()
                 # arm action
                 assert ControllerView.is_controller_type(
                     self._controllers[f"arm_{arm_name}"][0], InverseKinematicsController
@@ -2006,15 +2177,15 @@ class Robot(USDObject, GymObservable):
                     self._controllers[f"gripper_{arm_name}"][0], MultiFingerGripperController
                 ), f"Only MultiFingerGripperController is supported for gripper {arm_name}!"
                 action[self.gripper_action_idx[arm_name]] = arm_action[6]
-            action[self.base_action_idx] = th.tensor(teleop_action.base).float()
+            action[self.base_action_idx] = th.tensor(teleop_action.base, device=og.sim.device).float()
             return action
 
         if self.is_manipulation:
-            action = th.zeros(self.action_dim)
+            action = th.zeros(self.action_dim, device=og.sim.device)
             hands = ["left", "right"] if self.n_arms == 2 else ["right"]
             for i, hand in enumerate(hands):
                 arm_name = self.arm_names[i]
-                arm_action = th.tensor(teleop_action[hand]).float()
+                arm_action = th.tensor(teleop_action[hand], device=og.sim.device).float()
                 # arm action
                 assert ControllerView.is_controller_type(
                     self._controllers[f"arm_{arm_name}"][0], InverseKinematicsController
@@ -2289,7 +2460,7 @@ class Robot(USDObject, GymObservable):
         idx = 0
         for controller in self.controller_order:
             cmd_dim = ControllerView.get_command_dim(self._controllers[controller][0])
-            dic[controller] = th.arange(idx, idx + cmd_dim)
+            dic[controller] = th.arange(idx, idx + cmd_dim, device=og.sim.device)
             idx += cmd_dim
 
         return dic
@@ -2567,7 +2738,7 @@ class Robot(USDObject, GymObservable):
             )
             arm_group_key = self._controllers[f"arm_{arm_name}"][0]
             arm_action_idx[arm_name] = th.arange(
-                action_start_idx, action_start_idx + ControllerView.get_command_dim(arm_group_key)
+                action_start_idx, action_start_idx + ControllerView.get_command_dim(arm_group_key), device=og.sim.device
             )
         return arm_action_idx
 
@@ -2583,7 +2754,9 @@ class Robot(USDObject, GymObservable):
             )
             gripper_group_key = self._controllers[f"gripper_{arm_name}"][0]
             gripper_action_idx[arm_name] = th.arange(
-                action_start_idx, action_start_idx + ControllerView.get_command_dim(gripper_group_key)
+                action_start_idx,
+                action_start_idx + ControllerView.get_command_dim(gripper_group_key),
+                device=og.sim.device,
             )
         return gripper_action_idx
 
@@ -2701,7 +2874,9 @@ class Robot(USDObject, GymObservable):
         """
         assert self.is_manipulation
         idxs = {
-            arm: th.tensor([list(self.joints.keys()).index(name) for name in self.arm_joint_names[arm]])
+            arm: th.tensor(
+                [list(self.joints.keys()).index(name) for name in self.arm_joint_names[arm]], device=og.sim.device
+            )
             for arm in self.arm_names
         }
         if self._definition.manipulation and self._definition.manipulation.add_combined_arm_control_idx:
@@ -2717,7 +2892,9 @@ class Robot(USDObject, GymObservable):
         """
         assert self.is_manipulation
         return {
-            arm: th.tensor([list(self.joints.keys()).index(name) for name in self.finger_joint_names[arm]])
+            arm: th.tensor(
+                [list(self.joints.keys()).index(name) for name in self.finger_joint_names[arm]], device=og.sim.device
+            )
             for arm in self.arm_names
         }
 
@@ -2897,7 +3074,7 @@ class Robot(USDObject, GymObservable):
         if self._definition.manipulation and self._definition.manipulation.arm_workspace_range:
             workspace_range = self._definition.manipulation.arm_workspace_range
         for k, v in workspace_range.items():
-            dic[k] = th.deg2rad(th.tensor(v, dtype=th.float32))
+            dic[k] = th.deg2rad(th.tensor(v, dtype=th.float32, device=og.sim.device))
         return dic
 
     def get_eef_pose(self, arm="default"):
@@ -3108,12 +3285,12 @@ class Robot(USDObject, GymObservable):
         assert self.is_manipulation
         arm = self.default_arm if arm == "default" else arm
         # First, make sure start and end grasp points exist (i.e.: aren't None)
-        assert (
-            self.assisted_grasp_start_points[arm] is not None
-        ), "In order to use assisted grasping, assisted_grasp_start_points must not be None!"
-        assert (
-            self.assisted_grasp_end_points[arm] is not None
-        ), "In order to use assisted grasping, assisted_grasp_end_points must not be None!"
+        assert self.assisted_grasp_start_points[arm] is not None, (
+            "In order to use assisted grasping, assisted_grasp_start_points must not be None!"
+        )
+        assert self.assisted_grasp_end_points[arm] is not None, (
+            "In order to use assisted grasping, assisted_grasp_end_points must not be None!"
+        )
 
         # Iterate over all start and end grasp points and calculate their x,y,z positions in the world frame
         # (per arm appendage)
@@ -3121,9 +3298,9 @@ class Robot(USDObject, GymObservable):
         # by the number of end points and repeat the individual elements of the end points by the number of start points
         n_start_points = len(self.assisted_grasp_start_points[arm])
         n_end_points = len(self.assisted_grasp_end_points[arm])
-        start_and_end_points = th.zeros(n_start_points + n_end_points, 3)
-        link_positions = th.zeros(n_start_points + n_end_points, 3)
-        link_quats = th.zeros(n_start_points + n_end_points, 4)
+        start_and_end_points = th.zeros(n_start_points + n_end_points, 3, device=og.sim.device)
+        link_positions = th.zeros(n_start_points + n_end_points, 3, device=og.sim.device)
+        link_quats = th.zeros(n_start_points + n_end_points, 4, device=og.sim.device)
         idx = 0
         for grasp_start_point in self.assisted_grasp_start_points[arm]:
             # Get world coordinates of link base frame
@@ -3214,9 +3391,9 @@ class Robot(USDObject, GymObservable):
             self._definition.manipulation
             and self._definition.manipulation.eef_support_curobo_attached_object_link_names
         ):
-            assert (
-                self.end_effector in self._definition.manipulation.eef_support_curobo_attached_object_link_names
-            ), "Robot not supported for curobo."
+            assert self.end_effector in self._definition.manipulation.eef_support_curobo_attached_object_link_names, (
+                "Robot not supported for curobo."
+            )
 
         assert self.is_manipulation
         # By default, sets the standardized path
@@ -3261,8 +3438,8 @@ class Robot(USDObject, GymObservable):
                 "control_limits": self.control_limits,
                 "dof_idx": self.arm_control_idx[arm],
                 "command_output_limits": (
-                    th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5]),
-                    th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5]),
+                    th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5], device=og.sim.device),
+                    th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5], device=og.sim.device),
                 ),
                 "mode": "pose_delta_ori",
                 "smoothing_filter_size": 2,
@@ -3287,8 +3464,8 @@ class Robot(USDObject, GymObservable):
                 "control_limits": self.control_limits,
                 "dof_idx": self.arm_control_idx[arm],
                 "command_output_limits": (
-                    th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5]),
-                    th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5]),
+                    th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5], device=og.sim.device),
+                    th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5], device=og.sim.device),
                 ),
                 "mode": "pose_delta_ori",
                 "workspace_pose_limiter": None,
@@ -3377,7 +3554,7 @@ class Robot(USDObject, GymObservable):
                 "motor_type": "velocity",
                 "control_limits": self.control_limits,
                 "dof_idx": self.gripper_control_idx[arm],
-                "default_goal": th.zeros(len(self.gripper_control_idx[arm])),
+                "default_goal": th.zeros(len(self.gripper_control_idx[arm]), device=og.sim.device),
                 "use_impedances": False,
             }
         return dic
@@ -3401,25 +3578,9 @@ class Robot(USDObject, GymObservable):
         if joint_type is None:
             return
 
-        # Compute the contact position in world frame
-        # Note that this relies on the legacy contact sensor API and not the RigidContactAPI,
-        # because the position information is not reliably available through the RigidContactAPI.
+        # Compute the contact position in world frame using this robot's own rigid contact view.
         target_link_prim_path = target_obj.links[target_link_name].prim_path
-        finger_paths = {link.prim_path for link in self.finger_links[arm]}
-        contact_pos_world = None
-        for finger_path in finger_paths:
-            raw_data = og.sim.contact_sensor.get_rigid_body_raw_data(finger_path)
-            for c in raw_data:
-                # Convert body handles to prim paths for robust matching
-                body0 = og.sim.contact_sensor.decode_body_name(c[2])
-                body1 = og.sim.contact_sensor.decode_body_name(c[3])
-                if (body0 == finger_path and body1 == target_link_prim_path) or (
-                    body0 == target_link_prim_path and body1 == finger_path
-                ):
-                    contact_pos_world = th.as_tensor(c[4], dtype=th.float32)
-                    break
-            if contact_pos_world is not None:
-                break
+        contact_pos_world = self._find_finger_contact_position(arm, target_link_prim_path)
         if contact_pos_world is None:
             return
 
@@ -3447,10 +3608,10 @@ class Robot(USDObject, GymObservable):
         """
 
         # Find out where the joint should go in the local frame of both the robot and the target object
-        # Note that we can't use scaled transforms here because those are only available through PoseAPI
+        # Note that we can't use scaled transforms here because those are only available through Fabric getters
         # which cannot be refreshed during a physics step. We instead use the unscaled position and orientation
         # and divide by the scale of the robot and target object to get the local frame position and orientation.
-        joint_frame_orn = th.tensor([0, 0, 0, 1.0])
+        joint_frame_orn = th.tensor([0, 0, 0, 1.0], device=og.sim.device)
         eef_link_pos, eef_link_orn = self.eef_links[arm].get_position_orientation()
         parent_frame_pos, parent_frame_orn = T.relative_pose_transform(
             contact_pos_world, joint_frame_orn, eef_link_pos, eef_link_orn
@@ -3539,7 +3700,7 @@ class Robot(USDObject, GymObservable):
         ret = []
         for element in li:
             ret.append(self._convert_to_math_pi(element))
-        return th.tensor(ret)
+        return th.tensor(ret, device=og.sim.device)
 
     def _get_teleop_rotation_offset(self, prop):
         dic = dict()
@@ -3573,7 +3734,7 @@ class Robot(USDObject, GymObservable):
         # Check manipulation definition
         if self._definition.manipulation and self._definition.manipulation.teleop_rotation_offset:
             return self._get_teleop_rotation_offset(self._definition.manipulation.teleop_rotation_offset)
-        return {arm: th.tensor([0, 0, 0, 1]) for arm in self.arm_names}
+        return {arm: th.tensor([0, 0, 0, 1], device=og.sim.device) for arm in self.arm_names}
 
     @property
     def _default_base_joint_controller_config(self):
@@ -3606,7 +3767,7 @@ class Robot(USDObject, GymObservable):
             "motor_type": "velocity",
             "control_limits": self.control_limits,
             "dof_idx": self.base_control_idx,
-            "default_goal": th.zeros(len(self.base_control_idx)),
+            "default_goal": th.zeros(len(self.base_control_idx), device=og.sim.device),
             "use_impedances": False,
         }
 
@@ -3618,7 +3779,7 @@ class Robot(USDObject, GymObservable):
             delta (float):float], (x,y,z) cartesian delta base position
         """
         assert self.is_locomotion
-        new_pos = th.tensor(delta) + self.get_position_orientation()[0]
+        new_pos = th.tensor(delta, device=og.sim.device) + self.get_position_orientation()[0]
         self.set_position_orientation(position=new_pos)
 
     def move_forward(self, delta=0.05):
@@ -3629,7 +3790,7 @@ class Robot(USDObject, GymObservable):
             delta (float): delta base position forward
         """
         assert self.is_locomotion
-        self.move_by(T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([delta, 0, 0])))
+        self.move_by(T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([delta, 0, 0], device=og.sim.device)))
 
     def move_backward(self, delta=0.05):
         """
@@ -3639,7 +3800,9 @@ class Robot(USDObject, GymObservable):
             delta (float): delta base position backward
         """
         assert self.is_locomotion
-        self.move_by(T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([-delta, 0, 0])))
+        self.move_by(
+            T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([-delta, 0, 0], device=og.sim.device))
+        )
 
     def move_left(self, delta=0.05):
         """
@@ -3649,7 +3812,9 @@ class Robot(USDObject, GymObservable):
             delta (float): delta base position left
         """
         assert self.is_locomotion
-        self.move_by(T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([0, -delta, 0])))
+        self.move_by(
+            T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([0, -delta, 0], device=og.sim.device))
+        )
 
     def move_right(self, delta=0.05):
         """
@@ -3659,7 +3824,7 @@ class Robot(USDObject, GymObservable):
             delta (float): delta base position right
         """
         assert self.is_locomotion
-        self.move_by(T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([0, delta, 0])))
+        self.move_by(T.quat2mat(self.get_position_orientation()[1]).dot(th.tensor([0, delta, 0], device=og.sim.device)))
 
     def turn_left(self, delta=0.03):
         """
@@ -3713,7 +3878,9 @@ class Robot(USDObject, GymObservable):
             ControllerView.get_command_dim(self._controllers[self.controller_order[i]][0]) for i in range(c_order_idx)
         )
         base_group_key = self._controllers["base"][0]
-        return th.arange(action_start_idx, action_start_idx + ControllerView.get_command_dim(base_group_key))
+        return th.arange(
+            action_start_idx, action_start_idx + ControllerView.get_command_dim(base_group_key), device=og.sim.device
+        )
 
     @property
     def base_joint_names(self):
@@ -3734,7 +3901,7 @@ class Robot(USDObject, GymObservable):
             n-array: Indices in low-level control vector corresponding to base joints.
         """
         assert self.is_locomotion
-        return th.tensor([list(self.joints.keys()).index(name) for name in self.base_joint_names])
+        return th.tensor([list(self.joints.keys()).index(name) for name in self.base_joint_names], device=og.sim.device)
 
     @property
     def _default_holonomic_base_joint_controller_config(self):
@@ -3762,7 +3929,8 @@ class Robot(USDObject, GymObservable):
         assert self.is_holonomic_base
         joints = list(self.joints.keys())
         return th.tensor(
-            [joints.index(f"base_footprint_{component}_joint") for component in ["x", "y", "z", "rx", "ry", "rz"]]
+            [joints.index(f"base_footprint_{component}_joint") for component in ["x", "y", "z", "rx", "ry", "rz"]],
+            device=og.sim.device,
         )
 
     def get_position_orientation(self, frame: Literal["world", "scene"] = "world", clone=True):
@@ -3838,23 +4006,24 @@ class Robot(USDObject, GymObservable):
             for name, (group_key, _) in self.controllers.items():
                 assert ControllerView.is_controller_type(
                     group_key, JointController
-                ) and not ControllerView.get_use_delta_commands(
-                    group_key
-                ), f"Controller [{name}] should be a JointController with use_delta_commands=False!"
+                ) and not ControllerView.get_use_delta_commands(group_key), (
+                    f"Controller [{name}] should be a JointController with use_delta_commands=False!"
+                )
                 command = q[ControllerView.get_dof_idx(group_key)]
                 action.append(ControllerView.reverse_preprocess_command(group_key, command))
             action = th.cat(action, dim=0)
-            assert (
-                action.shape[0] == self.action_dim
-            ), f"Action should have dimension {self.action_dim}, got {action.shape[0]}"
+            assert action.shape[0] == self.action_dim, (
+                f"Action should have dimension {self.action_dim}, got {action.shape[0]}"
+            )
             return action
 
         action = []
         for name, (group_key, _) in self.controllers.items():
-            assert (
-                ControllerView.is_controller_type(group_key, JointController)
-                and not ControllerView.get_use_delta_commands(group_key)
-            ), f"Controller [{name}] should be a JointController/HolonomicBaseJointController with use_delta_commands=False!"
+            assert ControllerView.is_controller_type(
+                group_key, JointController
+            ) and not ControllerView.get_use_delta_commands(group_key), (
+                f"Controller [{name}] should be a JointController/HolonomicBaseJointController with use_delta_commands=False!"
+            )
             command = q[ControllerView.get_dof_idx(group_key)]
             if ControllerView.is_controller_type(group_key, HolonomicBaseJointController):
                 # Holonomnic base controller expects delta (x, y, rz) in robot base footprint link frame
@@ -3866,16 +4035,16 @@ class Robot(USDObject, GymObservable):
                 # For translation, we need to convert the command to the robot local frame
                 body_pos = base_joint_pos[:3]
                 body_quat = T.mat2quat(T.euler_intrinsic2mat(base_joint_pos[3:6]))
-                canonical_pos = th.tensor([command[0], command[1], body_pos[2]], dtype=th.float32)
+                canonical_pos = th.tensor([command[0], command[1], body_pos[2]], dtype=th.float32, device=og.sim.device)
                 local_pos = T.relative_pose_transform(
-                    canonical_pos, th.tensor([0.0, 0.0, 0.0, 1.0]), body_pos, body_quat
+                    canonical_pos, th.tensor([0.0, 0.0, 0.0, 1.0], device=og.sim.device), body_pos, body_quat
                 )[0]
-                command = th.tensor([local_pos[0], local_pos[1], delta_q])
+                command = th.tensor([local_pos[0], local_pos[1], delta_q], device=og.sim.device)
             action.append(ControllerView.reverse_preprocess_command(group_key, command))
         action = th.cat(action, dim=0)
-        assert (
-            action.shape[0] == self.action_dim
-        ), f"Action should have dimension {self.action_dim}, got {action.shape[0]}"
+        assert action.shape[0] == self.action_dim, (
+            f"Action should have dimension {self.action_dim}, got {action.shape[0]}"
+        )
         return action
 
     @property
@@ -3934,7 +4103,9 @@ class Robot(USDObject, GymObservable):
             n-array: Indices in low-level control vector corresponding to trunk joints.
         """
         assert self.is_articulated_trunk
-        return th.tensor([list(self.joints.keys()).index(name) for name in self.trunk_joint_names])
+        return th.tensor(
+            [list(self.joints.keys()).index(name) for name in self.trunk_joint_names], device=og.sim.device
+        )
 
     @property
     def trunk_action_idx(self):
@@ -3944,7 +4115,11 @@ class Robot(USDObject, GymObservable):
             ControllerView.get_command_dim(self._controllers[self.controller_order[i]][0]) for i in range(c_order_idx)
         )
         trunk_group_key = self._controllers["trunk"][0]
-        return th.arange(action_start_idx, action_start_idx + ControllerView.get_command_dim(trunk_group_key))
+        return th.arange(
+            action_start_idx,
+            action_start_idx + ControllerView.get_command_dim(trunk_group_key),
+            device=og.sim.device,
+        )
 
     @property
     def _default_trunk_ik_controller_config(self):
@@ -3960,8 +4135,8 @@ class Robot(USDObject, GymObservable):
             "control_limits": self.control_limits,
             "dof_idx": self.trunk_control_idx,
             "command_output_limits": (
-                th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5]),
-                th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5]),
+                th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5], device=og.sim.device),
+                th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5], device=og.sim.device),
             ),
             "mode": "pose_delta_ori",
             "smoothing_filter_size": 2,
@@ -3982,8 +4157,8 @@ class Robot(USDObject, GymObservable):
             "control_limits": self.control_limits,
             "dof_idx": self.trunk_control_idx,
             "command_output_limits": (
-                th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5]),
-                th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5]),
+                th.tensor([-0.2, -0.2, -0.2, -0.5, -0.5, -0.5], device=og.sim.device),
+                th.tensor([0.2, 0.2, 0.2, 0.5, 0.5, 0.5], device=og.sim.device),
             ),
             "mode": "pose_delta_ori",
             "workspace_pose_limiter": None,
@@ -4161,7 +4336,9 @@ class Robot(USDObject, GymObservable):
             n-array: Indices in low-level control vector corresponding to camera joints.
         """
         assert self.is_active_camera
-        return th.tensor([list(self.joints.keys()).index(name) for name in self.camera_joint_names])
+        return th.tensor(
+            [list(self.joints.keys()).index(name) for name in self.camera_joint_names], device=og.sim.device
+        )
 
     @property
     def disabled_collision_link_names(self):
