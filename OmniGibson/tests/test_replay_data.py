@@ -58,9 +58,9 @@ def test_replay_data_vacuuming_floors_qa():
     with open(_GOLDEN_PATH) as f:
         expected = json.load(f)
 
-    assert (
-        actual == expected
-    ), f"QA results differ from golden.\nActual: {json.dumps(actual, indent=2)}\nExpected: {json.dumps(expected, indent=2)}"
+    assert actual == expected, (
+        f"QA results differ from golden.\nActual: {json.dumps(actual, indent=2)}\nExpected: {json.dumps(expected, indent=2)}"
+    )
 
     og.clear()
 
