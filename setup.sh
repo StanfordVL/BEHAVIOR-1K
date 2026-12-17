@@ -343,8 +343,13 @@ if [ "$OMNIGIBSON" = true ]; then
 
     # On aarch64, "import isaacsim" fails unless libgomp is preloaded. Save it in the conda env for later runs too.
     if [ "$ARCH" = "aarch64" ]; then
-        export LD_PRELOAD=$(ls /lib/*/libgomp.so.1 2>/dev/null | paste -sd:)
-        [ -z "$LD_PRELOAD" ] || [ -z "$CONDA_PREFIX" ] || conda env config vars set LD_PRELOAD="$LD_PRELOAD"
+        LIBGOMP=$(ls /lib/*/libgomp.so.1 2>/dev/null | paste -sd:)
+        if [ -z "$LIBGOMP" ]; then
+            echo "WARNING: libgomp.so.1 not found in /lib/*/. Install libgomp or set LD_PRELOAD, or 'import isaacsim' will fail."
+        else
+            export LD_PRELOAD="$LD_PRELOAD:$LIBGOMP"
+            [ -z "$CONDA_PREFIX" ] || conda env config vars set LD_PRELOAD="$LD_PRELOAD"
+        fi
     fi
 
     # Check if already installed
