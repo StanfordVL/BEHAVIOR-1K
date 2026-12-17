@@ -90,7 +90,7 @@ setup(
         ],
         # isaacsim-core pins an older newton[sim]; setup.sh/setup.ps1 install this after Isaac Sim to override it
         "newton": [
-            "newton[sim]==1.7.0",
+            "newton[sim]==1.9.0",
         ],
         # Newton-side render backends (gm.RENDER_BACKEND = "gl", "warp" or "ovrtx"). The warp backend also needs the
         # CUDA OIDN library, which setup.sh downloads (see render_backends/warp_renderer/oidn_denoising.py).
