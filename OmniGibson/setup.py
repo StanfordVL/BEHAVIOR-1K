@@ -92,6 +92,14 @@ setup(
         "newton": [
             "newton[sim]==1.9.0",
         ],
+        # Newton-side render backends (gm.RENDER_BACKEND = "gl", "warp" or "ovrtx"). The warp backend also needs the
+        # CUDA OIDN library, which setup.sh downloads (see render_backends/warp_renderer/oidn_denoising.py).
+        "renderers": [
+            "pyglet>=2.1.6,<3",
+            "OpenEXR>=3.3,<4",
+            "ovrtx==0.4.1.364340",
+            "ovstage==0.1.1.355824",
+        ],
     },
     tests_require=[],
     python_requires=">=3",

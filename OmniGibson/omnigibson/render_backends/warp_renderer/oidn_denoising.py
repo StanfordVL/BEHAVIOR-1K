@@ -28,7 +28,7 @@ def _lib():
     )
     if not path.is_file():
         raise RuntimeError(
-            "Install the CUDA-enabled OIDN 2.5.1 Linux archive under $CONDA_PREFIX/opt, or set OIDN_LIBRARY to libOpenImageDenoise.so.2"
+            "Install the CUDA-enabled OIDN 2.5.1 Linux archive under sys.prefix/opt, or set OIDN_LIBRARY to libOpenImageDenoise.so.2"
         )
     lib = ctypes.CDLL(str(path))
     vp, cp, i, sz = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_size_t
