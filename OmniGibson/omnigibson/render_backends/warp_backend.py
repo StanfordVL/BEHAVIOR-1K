@@ -611,7 +611,7 @@ class WarpRenderBackend(NullRenderBackend):
     def _camera_batch_size(width, height, *, camera_limit=None):
         # Amortize launches over more small images within a bounded amount of scratch space.
         camera_limit = 8 * m.CAMERA_BATCH_SIZE if camera_limit is None else camera_limit
-        return max(m.CAMERA_BATCH_SIZE, min(camera_limit, m.CAMERA_BATCH_PIXEL_BUDGET // (width * height)))
+        return max(1, min(camera_limit, m.CAMERA_BATCH_PIXEL_BUDGET // (width * height)))
 
     def _capture_geometry_batches(self, groups, camera_parameters):
         stage = self.sim.stage
@@ -805,7 +805,7 @@ class WarpRenderBackend(NullRenderBackend):
             # RGB can amortize denoising and history launches across more views within the same scratch pixel budget.
             batch_size = self._camera_batch_size(width, height, camera_limit=32 * m.CAMERA_BATCH_SIZE)
             pack_size, timing, layout, stream = 1, None, None, None
-            if len(group) >= 16:
+            if len(group) >= 16 and batch_size >= 8:
                 # Keep the layout decision when the same number of cameras returns.
                 key = (width, height, self._renderer.w_mesh is not None, len(group))
                 layout = self._camera_layout_trials.get(key)
