@@ -131,6 +131,7 @@ class Materials:
 
 @wp.struct
 class LightSet:
+    max_luminance: wp.float32
     count: wp.int32
     kind: wp.array(dtype=wp.int32)  # LIGHT_RECT / LIGHT_DISK / LIGHT_SPHERE
     center: wp.array(dtype=wp.vec3)
@@ -171,6 +172,7 @@ class ProbeGrid:
 
 @wp.struct
 class Settings:
+    light_indices: wp.array(dtype=wp.int32)
     clear_surface_guides: wp.bool
     water_receiver_guides: wp.bool
     max_opaque_bounces: wp.int32
@@ -1567,7 +1569,7 @@ def _make_render_kernel(
     def render_kernel(
         geo: Geometry,
         mats: Materials,
-        lights: LightSet,
+        light_sets: wp.array(dtype=LightSet),
         grid: ProbeGrid,
         uniform_cfg: Settings,
         uniform_cam_pos: wp.array(dtype=wp.vec3),
@@ -1664,6 +1666,11 @@ def _make_render_kernel(
                 return
             pixel_in_tile &= (RENDER_TILE_PIXELS >> camera_pack_shift) - 1
             tile_height = wp.max(1, tile_height >> camera_pack_shift)
+        lights = light_sets[cfg.light_indices[cam]]
+        clamp = cfg.clamp
+        if clamp < 0.0:
+            clamp = wp.max(lights.max_luminance, cfg.ambient_fill)
+        water_limit = cfg.indirect_water_limit * lights.max_luminance
         motion_start = cam * cfg.motion_body_stride
         if cfg.motion_body_offsets.shape[0] > 0:
             motion_start = cfg.motion_body_offsets[cam]
@@ -1749,15 +1756,15 @@ def _make_render_kernel(
                     if le[0] + le[1] + le[2] > 0.0:
                         contribution = wp.cw_mul(throughput, le)
                         if (
-                            cfg.indirect_water_limit > 0.0
+                            water_limit > 0.0
                             and first_hit_water
                             and opaque_bounces > 0
                             and refracted_light_path
                             and specular_path == 0
                         ):
                             sample_lum = luminance(contribution)
-                            if sample_lum > cfg.indirect_water_limit:
-                                contribution *= cfg.indirect_water_limit / sample_lum
+                            if sample_lum > water_limit:
+                                contribution *= water_limit / sample_lum
                         radiance = radiance + contribution
                         if aov_done == 0:
                             aov_albedo = aov_albedo + wp.vec3(1.0)
@@ -2262,8 +2269,8 @@ def _make_render_kernel(
                     radiance += reflected_ambient - sharp_tail
             # Apply the same firefly clamp as stochastic Fresnel, before weighting either branch.
             lum = luminance(radiance)
-            if lum > cfg.clamp:
-                radiance = radiance * (cfg.clamp / lum)
+            if lum > clamp:
+                radiance = radiance * (clamp / lum)
             total = total + radiance * path_weight
         inv = 1.0 / wp.float32(spp)
         radiance_out[cam, py, px] = total * inv
@@ -2653,7 +2660,7 @@ class MixedRayBatch:
         wp.launch(
             _make_render_kernel(**self._kernel_options, mixed_resolutions=True),
             dim=blocks.shape[0] * RENDER_BLOCK_DIM,
-            inputs=[renderer.geo, renderer.mats, renderer.lights, renderer.grid, *self._first_inputs, jobs, blocks],
+            inputs=[renderer.geo, renderer.mats, renderer.light_sets, renderer.grid, *self._first_inputs, jobs, blocks],
             outputs=self._first_outputs,
             device=device,
             block_dim=RENDER_BLOCK_DIM,
@@ -2706,21 +2713,21 @@ class CameraTraceGraphCache:
             packed_masks = wp.array(data, dtype=wp.bool, device=renderer.device)
         if entry is not None:
             graph, jobs, stable_inputs, stable_masks = entry
-            for target, source in zip(stable_inputs, camera_inputs[:3], strict=True):
+            for target, source in zip(stable_inputs, camera_inputs[:4], strict=True):
                 wp.copy(target, source)
             if stride:
                 wp.copy(stable_masks, packed_masks)
             self._graphs[key] = entry
         else:
             # The first call allocated the per-resolution buffers. Keep the input addresses stable for replay.
-            stable_inputs = tuple(wp.clone(array) for array in camera_inputs[:3])
+            stable_inputs = tuple(wp.clone(array) for array in camera_inputs[:4])
             mask_views = [
                 (packed_masks[i * stride : (i + 1) * stride] if stride else packed_masks) if enabled else None
                 for i, enabled in enumerate(active)
             ]
             try:
                 with wp.ScopedCapture(stream=stream, force_module_load=False) as capture:
-                    jobs = trace((*stable_inputs, *camera_inputs[3:]), mask_views)
+                    jobs = trace((*stable_inputs, *camera_inputs[4:]), mask_views)
             except RuntimeError:
                 self._capture_failed = True
                 self._graphs.clear()
@@ -2734,6 +2741,11 @@ class CameraTraceGraphCache:
         return jobs
 
 
+def _world_child(prim):
+    """Return the direct child of /World containing a camera or light."""
+    return "/".join(prim.get("prim_path", "").split("/", 3)[:3])
+
+
 class WarpRenderer:
     def __init__(
         self,
@@ -2745,13 +2757,14 @@ class WarpRenderer:
         *,
         water_roughness=0.0,
         approximate_pane_shadows=False,
+        scene_paths=(),
     ):
         self.device = device
         self.scene = scene
         wp.init()
         with wp.ScopedDevice(device):
             self._build_materials(scene, water_ior, water_roughness, approximate_pane_shadows)
-            self._build_lights(scene, ambient)
+            self._build_lights(scene, ambient, scene_paths)
             self._build_geometry(scene)
         self.grid = ProbeGrid()
         self.grid.enabled = 0
@@ -2901,8 +2914,24 @@ class WarpRenderer:
         self.mats = m
         self.texture_bytes = int(off * 4 + scalar_off * 2)
 
-    def _build_lights(self, scene, ambient):
-        rects = scene.lights.rects[:MAX_LIGHTS]
+    def _build_lights(self, scene, ambient, scene_paths):
+        # Slot zero preserves the stage view for the viewer and cameras outside any scene.
+        # Keep the structs alive because the Warp array contains pointers to their emitter buffers.
+        rects = scene.lights.rects
+        self.lights = self._light_set(scene, ambient, rects[:MAX_LIGHTS])
+        self._light_sets = [self.lights]
+        self._light_indices = {}
+        if len(scene_paths) > 1:
+            local = {root: [] for root in scene_paths}
+            shared = []
+            for rect in rects:
+                local.get(_world_child(rect), shared).append(rect)
+            for root, emitters in local.items():
+                self._light_indices[root] = len(self._light_sets)
+                self._light_sets.append(self._light_set(scene, ambient, (emitters + shared)[:MAX_LIGHTS]))
+        self.light_sets = wp.array(self._light_sets, dtype=LightSet, device=self.device)
+
+    def _light_set(self, scene, ambient, rects):
         lights = LightSet()
         dev = self.device
         lights.count = len(rects)
@@ -2941,12 +2970,12 @@ class WarpRenderer:
         lights.ambient = wp.vec3(ambient, ambient, ambient)
         if lights.count > 4:
             self._build_light_proposals(lights, rects, power, scene.s_pos)
-        self.lights = lights
         # firefly clamp: the brightest emitter or the constant ambient
         lum = [
             0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] for c in [r["radiance"] for r in rects] + [scene.lights.dome]
         ]
-        self.max_light_luminance = float(max(lum + [self.max_emission_luminance, ambient, 1.0]))
+        lights.max_luminance = float(max(lum + [self.max_emission_luminance, ambient, 1.0]))
+        return lights
 
     def _build_light_proposals(self, lights, emitters, power, static_positions):
         """Build a spatial alias table once for this static set of lights."""
@@ -3336,7 +3365,10 @@ class WarpRenderer:
             wp.launch(
                 camera_media, count, inputs=[self.geo, positions, seen], outputs=[media, media_counts], device=device
             )
-        return positions, rotations, tangents, media, media_counts
+        light_indices = wp.array(
+            [self._light_indices.get(_world_child(c), 0) for c in cameras], dtype=wp.int32, device=device
+        )
+        return positions, rotations, tangents, light_indices, media, media_counts
 
     def render(
         self,
@@ -3395,14 +3427,10 @@ class WarpRenderer:
         cfg.soft_shadows, cfg.indirect, cfg.glossy_sampling = p["soft_shadows"], p["indirect"], p["glossy_sampling"]
         cfg.seed, cfg.exposure, cfg.lights_visible = seed, exposure, int(self.lights_visible)
         cfg.share_camera_seed = bool(p.get("share_camera_seed", False))
-        cfg.clamp = float(p.get("clamp", max(self.max_light_luminance, cfg.ambient_fill)))
+        cfg.clamp = float(p.get("clamp", -1.0))
         # Limit rare indirect emitter hits before denoising. Keep direct
         # transmission and specular paths at their original intensity.
-        cfg.indirect_water_limit = (
-            0.2 * self.max_light_luminance
-            if self.w_mesh is not None and p.get("filter_water_fireflies", False)
-            else 0.0
-        )
+        cfg.indirect_water_limit = 0.2 if self.w_mesh is not None and p.get("filter_water_fireflies", False) else 0.0
         cfg.light_samples = int(p.get("light_samples", 0))
         cfg.light_samples_bounce = int(p.get("light_samples_bounce", cfg.light_samples))
         n = len(cameras)
@@ -3410,7 +3438,7 @@ class WarpRenderer:
         cfg.nested_media = cfg.indirect == 2 and self.closed_dielectrics >= 2
         if camera_inputs is None:
             camera_inputs = self.prepare_camera_inputs(cameras, nested_media=cfg.nested_media)
-        cam_pos, cam_rot, cam_tan, initial_media, initial_media_count = camera_inputs
+        cam_pos, cam_rot, cam_tan, cfg.light_indices, initial_media, initial_media_count = camera_inputs
         shape = (n, height, width)
         # The RGB launch still covers active cameras only. OIDN can replay against the larger buffers.
         filter_shape = (camera_capacity, height, width) if camera_capacity is not None else shape
@@ -3508,7 +3536,7 @@ class WarpRenderer:
                 inputs=[
                     self.geo,
                     self.mats,
-                    self.lights,
+                    self.light_sets,
                     self.grid,
                     *trace_inputs,
                     self._buffer("no_mixed_ray_jobs", (0,), _MixedRayImage),

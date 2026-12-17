@@ -274,6 +274,7 @@ class WarpRenderBackend(NullRenderBackend):
                 scene,
                 device=device,
                 ambient=m.AMBIENT_FALLBACK,
+                scene_paths=tuple(scene.prim_path for scene in self.sim.scenes),
                 water_roughness=m.WATER_ROUGHNESS,
                 approximate_pane_shadows=m.APPROXIMATE_PANE_SHADOWS,
             )
@@ -354,6 +355,7 @@ class WarpRenderBackend(NullRenderBackend):
         position = position.cpu().numpy()
         prim = self.sim.stage.GetPrimAtPath(path)
         return self._camera_description(
+            path,
             position,
             position - rotation[:, 2],
             rotation[:, 1],
@@ -364,72 +366,14 @@ class WarpRenderBackend(NullRenderBackend):
         )
 
     @staticmethod
-    def _camera_description(position, target, up, width, height, focal, aperture):
+    def _camera_description(path, position, target, up, width, height, focal, aperture):
         return dict(
+            prim_path=path,
             pos=position,
             look_at=target,
             up=up,
             fov=math.degrees(2 * math.atan(aperture / (2 * focal) * height / width)),
         )
-
-    @staticmethod
-    def _camera_matrix_components(matrices):
-        def extract(matrix):
-            quaternion = matrix.RemoveScaleShear().ExtractRotationQuat()
-            return [*quaternion.GetImaginary(), quaternion.GetReal()]
-
-        probe_size = 32
-        if len(matrices) < probe_size:
-            return [tuple(matrix.ExtractTranslation()) for matrix in matrices], [extract(matrix) for matrix in matrices]
-
-        try:
-            storage = memoryview(matrices[0])
-        except TypeError:
-            use_buffer = False
-        else:
-            use_buffer = storage.format == "d" and storage.shape == (4, 4) and storage.c_contiguous
-        affine = None if use_buffer else lazy.pxr.Gf.Vec4d(0, 0, 0, 1)
-        positions = []
-        quaternions = []
-        by_basis = {}
-        reused = False
-        for i, matrix in enumerate(matrices):
-            if use_buffer:
-                # Gf exposes the row-major matrix. An affine basis occupies the three rows above translation.
-                raw = memoryview(matrix).cast("B")
-                values = raw.cast("d")
-                positions.append((values[12], values[13], values[14]))
-                is_affine = values[3] == values[7] == values[11] == 0 and values[15] == 1
-                basis = raw[: 12 * values.itemsize].tobytes() if is_affine else None
-            else:
-                positions.append(tuple(matrix.ExtractTranslation()))
-                basis = matrix.ExtractRotationMatrix() if matrix.GetColumn(3) == affine else None
-            quaternion = by_basis.get(basis)
-            if quaternion is None:
-                quaternion = extract(matrix)
-                if basis is not None:
-                    by_basis[basis] = quaternion
-            else:
-                reused = True
-            quaternions.append(quaternion)
-            # Skip further hash lookups when the first cameras have distinct bases.
-            if i == probe_size - 1 and not reused:
-                tail = matrices[probe_size:]
-                if use_buffer and tail:
-                    # Keep OpenUSD's scale/shear removal and collect the results in bulk.
-                    batch_positions = np.empty((len(matrices), 3), dtype=np.float32)
-                    batch_positions[:probe_size] = positions
-                    batch_positions[probe_size:] = np.asarray(tail, dtype=np.float64)[:, 3, :3]
-                    rotations = [matrix.RemoveScaleShear().ExtractRotationQuat() for matrix in tail]
-                    batch_quaternions = np.empty((len(matrices), 4), dtype=np.float32)
-                    batch_quaternions[:probe_size] = quaternions
-                    batch_quaternions[probe_size:, :3] = np.asarray([rotation.GetImaginary() for rotation in rotations])
-                    batch_quaternions[probe_size:, 3] = [rotation.GetReal() for rotation in rotations]
-                    return batch_positions, batch_quaternions
-                positions.extend(tuple(matrix.ExtractTranslation()) for matrix in tail)
-                quaternions.extend(extract(matrix) for matrix in tail)
-                break
-        return positions, quaternions
 
     def _on_camera_optics_changed(self, notice, stage):
         if not self._camera_optics:
@@ -469,15 +413,23 @@ class WarpRenderBackend(NullRenderBackend):
             return {id(r): self._camera_parameters(r.prim_path, *r.resolution) for r in resources}
         prims = [r.prim for r in resources]
         matrices = self.sim.physics_backend.get_world_transforms_with_scale(prims, body_q)
-        positions, quaternions = self._camera_matrix_components(matrices)
-        positions = np.asarray(positions, dtype=np.float32)
-        orientations = th.tensor(quaternions, dtype=th.float32, device=self.sim.device)
+        # Use the same USD scale removal and quaternion order as get_world_pose.
+        positions = np.asarray([matrix.ExtractTranslation() for matrix in matrices], dtype=np.float32)
+        quaternions = [matrix.RemoveScaleShear().ExtractRotationQuat() for matrix in matrices]
+        orientations = th.tensor(
+            [(*q.GetImaginary(), q.GetReal()) for q in quaternions], dtype=th.float32, device=self.sim.device
+        )
         rotations = quat2mat(orientations, scalar_norm=True).cpu().numpy()
         targets = positions - rotations[:, :, 2]
         up_vectors = rotations[:, :, 1]
         return {
             id(resource): self._camera_description(
-                position, target, up, *resource.resolution, *self._cached_camera_optics(resource)[:2]
+                resource.prim_path,
+                position,
+                target,
+                up,
+                *resource.resolution,
+                *self._cached_camera_optics(resource)[:2],
             )
             for resource, position, target, up in zip(resources, positions, targets, up_vectors, strict=True)
         }
