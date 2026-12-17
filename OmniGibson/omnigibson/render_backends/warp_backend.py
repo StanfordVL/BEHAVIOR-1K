@@ -48,6 +48,7 @@ from omnigibson.utils.ui_utils import PygletKeyboard
 from omnigibson.utils.usd_utils import get_world_pose
 
 m = create_module_macros(module_path=__file__)
+_SENSOR_NAMES = {raw: name for name, raw in VisionSensor.RAW_SENSOR_TYPES.items()}
 
 # Camera sampling and denoising.
 m.SAMPLES_PER_PIXEL = 1
@@ -1274,34 +1275,6 @@ class WarpRenderBackend(NullRenderBackend):
         if self._auto_viewer_cameras:
             self._viewer_cameras.pop(camera_resource.prim_path, None)
 
-    def take_batched_camera_observation(self, camera_resource, raw_modalities):
-        if self._batched_rgb is None or (not gm.HEADLESS and self._viewer is not None):
-            return None
-
-        key = id(camera_resource)
-        rgb = self._batched_rgb.get(key) if "rgb" in raw_modalities else None
-        if "rgb" in raw_modalities and not isinstance(rgb, th.Tensor):
-            return None
-
-        geometry_names = set(raw_modalities) - {"rgb"}
-        result = {}
-        if geometry_names:
-            captured = self._batched_geometry.get(key)
-            if captured is None or captured.modalities != geometry_names:
-                return None
-            if not isinstance(next(iter(captured.geometry.values())), th.Tensor):
-                return None
-            segmentation = geometry_names.intersection(SEGMENTATION)
-            if segmentation and captured.visibility is None:
-                return None
-            result.update(captured.geometry)
-            for name in segmentation:
-                result[name] = self._segmentation_observation(captured, name, result[name], use_batch=True)
-            del self._batched_geometry[key]
-        if rgb is not None:
-            result["rgb"] = self._batched_rgb.pop(key)
-        return result
-
     def create_annotator(self, raw_modality_name):
         if raw_modality_name != "rgb" and raw_modality_name not in MODALITIES:
             raise NotImplementedError(f"Warp camera capture does not support {raw_modality_name!r}.")
@@ -1314,9 +1287,48 @@ class WarpRenderBackend(NullRenderBackend):
         if label not in labels:
             attribute.Set([*labels, label])
 
+    def _take_batched_observation(self, resource, modalities):
+        """Consume a complete camera observation only when all requested tensors are ready."""
+        if self._batched_rgb is None:
+            return None
+        # Subclasses may need custom preprocessing in the normal annotator loop.
+        sensor = VisionSensor.SENSORS.get(resource.prim_path)
+        if type(sensor) is not VisionSensor:
+            return None
+
+        key = id(resource)
+        if "rgb" in modalities and not isinstance(self._batched_rgb.get(key), th.Tensor):
+            return None
+        geometry_names = set(modalities) - {"rgb"}
+        batch = self._batched_geometry.get(key) if geometry_names else None
+        obs, info = {}, {}
+        if geometry_names:
+            if batch is None or batch.modalities != geometry_names:
+                return None
+            if not isinstance(next(iter(batch.geometry.values())), th.Tensor):
+                return None
+            if batch.visibility is None and geometry_names.intersection(SEGMENTATION):
+                return None
+            del self._batched_geometry[key]
+        for raw in modalities:
+            name = _SENSOR_NAMES[raw]
+            if raw == "rgb":
+                obs[name] = self._batched_rgb.pop(key)
+                self._update_camera_dock(resource.prim_path, obs[name])
+            elif raw in SEGMENTATION:
+                obs[name], info[name] = batch.labels.remap(sensor, raw, batch)
+            else:
+                obs[name] = batch.geometry[raw]
+        return obs, info
+
     @contextmanager
     def camera_observation(self, camera_resource, raw_modalities):
-        modalities = MODALITIES.intersection(raw_modalities)
+        requested = tuple(raw_modalities)
+        ready = self._take_batched_observation(camera_resource, requested)
+        if ready is not None:
+            yield ready
+            return
+        modalities = MODALITIES.intersection(requested)
         if not modalities:
             yield
             return
@@ -1392,24 +1404,12 @@ class WarpRenderBackend(NullRenderBackend):
         if modality in SEGMENTATION:
             if isinstance(frame, th.Tensor) and isinstance(data, np.ndarray):
                 data = data.view(np.uint32)
-            return self._segmentation_observation(observation, modality, data, use_batch=device == self.sim.device)
+            if observation.labels is not None:
+                mapping = observation.labels.info[modality].copy()
+            else:
+                mapping = {"0": {"class": "background"}} if modality == SEMANTIC else {"0": "BACKGROUND"}
+            return {"data": data, "info": {"idToLabels": mapping}}
         return data
-
-    @staticmethod
-    def _segmentation_observation(observation, modality, data, *, use_batch):
-        if observation.visibility is not None:
-            mapping = observation.labels.readonly_info[modality]
-        elif observation.labels is not None:
-            mapping = observation.labels.info[modality].copy()
-        else:
-            mapping = {"0": {"class": "background"}} if modality == SEMANTIC else {"0": "BACKGROUND"}
-        result = {"data": data, "info": {"idToLabels": mapping}}
-        if observation.visibility is not None:
-            result["visible_ids"] = observation.visibility.get(modality, observation.visibility_index)
-            result["label_tables"] = observation.labels.sensor_label_tables
-            if observation.segmentation_batch is not None and use_batch:
-                result["segmentation_batch"] = (observation.segmentation_batch, observation.batch_index)
-        return result
 
     def get_modality_data(self, annotator, device=None):
         resource = annotator.camera_resource
@@ -1443,13 +1443,16 @@ class WarpRenderBackend(NullRenderBackend):
                 if device is not None and wp.get_device(device) == frame.device
                 else self._read_camera_buffer(frame, device)
             )
+        self._update_camera_dock(path, data)
+        return data
+
+    def _update_camera_dock(self, path, frame):
         if not gm.HEADLESS and self._viewer is not None:
             self._register_viewer_camera(path)
             if path in self._viewer_camera_frames:
                 self._viewer_camera_frames[path] = (
-                    data if isinstance(data, np.ndarray) else self._read_camera_buffer(frame, None)
+                    frame if isinstance(frame, np.ndarray) else self._read_camera_buffer(frame, None)
                 )
-        return data
 
     @staticmethod
     def _read_camera_buffer(pixels, device):

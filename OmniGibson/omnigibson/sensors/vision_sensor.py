@@ -333,23 +333,10 @@ class VisionSensor(BaseSensor):
         else:
             reordered_modalities = self._modalities
 
-        backend = og.sim.render_backend
-        raw_sensor_types = self.raw_sensor_types
-        raw_modalities = tuple(raw_sensor_types[modality] for modality in reordered_modalities)
-        # Subclasses can customize annotator reads and preprocessing.
-        if type(self) is VisionSensor:
-            captured = backend.take_batched_camera_observation(self._render_product, raw_modalities)
+        raw_modalities = (self.raw_sensor_types[modality] for modality in reordered_modalities)
+        with og.sim.render_backend.camera_observation(self._render_product, raw_modalities) as captured:
             if captured is not None:
-                for modality, raw_name in zip(reordered_modalities, raw_modalities, strict=True):
-                    raw = captured[raw_name]
-                    if isinstance(raw, dict):
-                        obs[modality] = raw["data"]
-                        self._remap_modality(modality, obs, info, raw)
-                    else:
-                        obs[modality] = raw
-                return obs, info
-
-        with backend.camera_observation(self._render_product, raw_modalities):
+                return captured
             for modality in reordered_modalities:
                 if modality == "pointcloud":
                     raw_obs = og.sim.render_backend.get_modality_data(self._annotators[modality], device=og.sim.device)
@@ -527,16 +514,6 @@ class VisionSensor(BaseSensor):
 
     def _remap_modality(self, modality, obs, info, raw_obs):
         id_to_labels = raw_obs["info"]["idToLabels"]
-        if "label_tables" in raw_obs:
-            obs[modality], info[modality] = self._remap_cached_segmentation(
-                modality,
-                obs[modality],
-                id_to_labels,
-                raw_obs["visible_ids"],
-                raw_obs["label_tables"],
-                raw_obs.get("segmentation_batch"),
-            )
-            return
 
         if modality == "seg_semantic":
             obs[modality], info[modality] = self._remap_semantic_segmentation(obs[modality], id_to_labels)
@@ -550,61 +527,6 @@ class VisionSensor(BaseSensor):
             obs[modality], info[modality] = self._remap_bounding_box_semantic_ids(obs[modality], id_to_labels)
         else:
             raise ValueError(f"Unsupported modality {modality}")
-
-    def _remap_cached_segmentation(self, modality, image, raw_labels, image_keys, tables, batch_view=None):
-        """Reuse a lookup table for stable renderer IDs with the same scene and device."""
-        instance = modality == "seg_instance"
-        mesh_id = modality == "seg_instance_id"
-        if instance:
-            registry = VisionSensor.INSTANCE_REGISTRY
-        elif mesh_id:
-            registry = VisionSensor.INSTANCE_ID_REGISTRY
-        else:
-            registry = semantic_class_id_to_name()
-        key = (modality, self.scene if instance else None, image.device)
-        cached = tables.get(key)
-        if cached is None or cached[0] is not registry:
-            ids_by_label = {label: label_id for label_id, label in reversed(registry.items())}
-            if instance or mesh_id:
-                # The batched renderer shares these labels across all cameras.
-                if instance and self.scene is not None:
-                    labels = self._instance_labels_for_scene(raw_labels, tables)
-                else:
-                    labels = dict(self._iter_instance_labels(raw_labels.copy(), id=mesh_id))
-                # Keep IDs allocated in the same order as the ordinary sensor path, including hidden labels.
-                for label in labels.values():
-                    if label not in ids_by_label:
-                        label_id = len(registry)
-                        registry[label_id] = label
-                        ids_by_label[label] = label_id
-            else:
-                labels = self._preprocess_semantic_labels(raw_labels)
-            ids = tuple(ids_by_label[labels[i]] for i in range(len(labels)))
-            lookup = th.tensor(ids, dtype=th.int32, device=image.device)
-            tables[key] = (registry, ids, lookup)
-        else:
-            _, ids, lookup = cached
-        visible = sorted({ids[raw_id] for raw_id in image_keys})
-        remapped = None
-        if batch_view is not None:
-            batch, view = batch_view
-            if modality not in batch.remapped:
-                raw = batch.images[self.raw_sensor_types[modality]]
-                if instance:
-                    rows = [tables.get((modality, scene, image.device)) for scene in batch.scenes]
-                    if all(row is not None and row[0] is registry for row in rows):
-                        lookups = th.stack([row[2] for row in rows])
-                        batch.remapped[modality] = lookups.gather(1, raw.flatten(1).long()).view_as(raw)
-                    else:
-                        # Preserve first use registration order when a camera has no lookup yet.
-                        batch.remapped[modality] = None
-                else:
-                    batch.remapped[modality] = lookup[raw]
-            if batch.remapped[modality] is not None:
-                remapped = batch.remapped[modality][view]
-        if remapped is None:
-            remapped = lookup[image]
-        return remapped, {label_id: registry[label_id] for label_id in visible}
 
     def _preprocess_semantic_labels(self, id_to_labels):
         """
@@ -655,29 +577,11 @@ class VisionSensor(BaseSensor):
 
         return VisionSensor.SEMANTIC_REMAPPER.remap(replicator_mapping, semantic_class_id_to_name(), img, image_keys)
 
-    def _instance_labels_for_scene(self, raw_labels, tables):
-        """Share path normalization across scenes and apply local object names in raw ID order."""
-        key = "instance_labels"
-        if key not in tables:
-            base = dict(self._iter_instance_labels(raw_labels.copy(), resolve_objects=False))
-            floor = og.sim.floor_plane
-            floor_path = floor.prim_path if floor is not None else None
-            path_ids = {
-                path: int(raw_id)
-                for raw_id, path in raw_labels.items()
-                if int(raw_id) >= 2 and path != floor_path and path.startswith("/")
-            }
-            tables[key] = base, path_ids
-        base, path_ids = tables[key]
-        labels = base.copy()
-        for obj in self.scene.objects:
-            raw_id = path_ids.get(obj.prim_path)
-            if raw_id is not None:
-                labels[raw_id] = obj.name
-        return labels
-
-    def _iter_instance_labels(self, id_to_labels, id=False, *, resolve_objects=True):
-        """Yield normalized instance labels using this camera's scene."""
+    @staticmethod
+    def _iter_instance_labels(id_to_labels, scenes=None, id=False):
+        """Yield normalized instance labels in the order provided by the renderer."""
+        if scenes is None:
+            scenes = og.sim.scenes
         # Sometimes 0 and 1 show up in the image, but they are not in the id_to_labels mapping
         id_to_labels.update({"0": "BACKGROUND"})
         if not id:
@@ -696,16 +600,10 @@ class VisionSensor(BaseSensor):
                     else:
                         # Case 2: Check if this is an object, e.g. '/World/scene_0/breakfast_table', '/World/scene_0/dishtowel'
                         obj = None
-                        if resolve_objects:
-                            if self.scene is not None:
-                                # If this is a camera within a scene, we check the object registry of the scene
-                                obj = self.scene.object_registry("prim_path", value)
-                            else:
-                                # If this is the viewer camera, we check each object registry
-                                for scene in og.sim.scenes:
-                                    obj = scene.object_registry("prim_path", value)
-                                    if obj:
-                                        break
+                        for scene in scenes:
+                            obj = scene.object_registry("prim_path", value)
+                            if obj is not None:
+                                break
                         if obj is not None:
                             # This is an object, so we remap the instance segmentation label to the object name
                             value = obj.name
@@ -769,9 +667,22 @@ class VisionSensor(BaseSensor):
             yield key, value
 
     def _remap_instance_segmentation(self, img, id_to_labels, id=False):
-        """Return the remapped instance segmentation image and its visible labels."""
+        """
+        Remap the instance segmentation image to our own instance IDs.
+        Also, correct the id_to_labels input with our new labels and return it.
+
+        Args:
+            img (th.tensor): Instance segmentation image to remap
+            id_to_labels (dict): Dictionary of instance IDs to class labels
+            id (bool): Whether to remap for instance ID segmentation
+        Returns:
+            th.tensor: Remapped instance segmentation image
+            dict: Corrected id_to_labels dictionary
+        """
         replicator_mapping = {}
-        for key, value in self._iter_instance_labels(id_to_labels, id=id):
+        # The viewer camera can see objects in every scene.
+        scenes = (self.scene,) if self.scene is not None else og.sim.scenes
+        for key, value in self._iter_instance_labels(id_to_labels, scenes, id=id):
             self._register_instance(value, id=id)
             replicator_mapping[key] = value
 

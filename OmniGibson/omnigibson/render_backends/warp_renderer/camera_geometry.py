@@ -2,14 +2,14 @@
 
 from functools import lru_cache
 import math
-from types import MappingProxyType
 
 import numpy as np
+import torch as th
 import warp as wp
 
 from omnigibson import lazy
 from omnigibson.render_backends.warp_renderer.ray_tracer import Geometry, Hit, camera_rotation, corner_pts, trace
-from omnigibson.utils.constants import semantic_class_name_to_id
+from omnigibson.utils.constants import semantic_class_id_to_name, semantic_class_name_to_id
 
 DEPTH = "distance_to_camera"
 DEPTH_LINEAR = "distance_to_image_plane"
@@ -219,13 +219,80 @@ class CameraLabels:
             INSTANCE: {str(key): value for value, key in mappings[1].items()},
             MESH: {str(key): value for value, key in mappings[2].items()},
         }
-        self.readonly_info = {
-            SEMANTIC: MappingProxyType({key: MappingProxyType(value) for key, value in self.info[SEMANTIC].items()}),
-            INSTANCE: MappingProxyType(self.info[INSTANCE]),
-            MESH: MappingProxyType(self.info[MESH]),
-        }
-        # Vision sensors share lookup tables for this version of the renderer's raw labels.
+        # The lookup tables are valid for the lifetime of these raw scene labels.
         self.sensor_label_tables = {}
+        self._instance_ids = mappings[1]
+        if sim.floor_plane is not None:
+            self._instance_ids.pop(sim.floor_plane.prim_path, None)
+        self._instance_labels = None
+
+    def _labels_for_scene(self, sensor):
+        # Normalize shared paths once. Only objects in this camera's scene get their local names.
+        if self._instance_labels is None:
+            self._instance_labels = dict(sensor._iter_instance_labels(self.info[INSTANCE].copy(), scenes=()))
+        labels = self._instance_labels.copy()
+        for obj in sensor.scene.objects:
+            raw_id = self._instance_ids.get(obj.prim_path)
+            if raw_id is not None:
+                labels[raw_id] = obj.name
+        return labels
+
+    def remap(self, sensor, modality, observation):
+        """Convert compact renderer IDs to observation IDs and report labels visible in this view."""
+        image = observation.geometry[modality]
+        tables = self.sensor_label_tables
+        instance = modality == INSTANCE
+        mesh_id = modality == MESH
+        if instance:
+            registry = sensor.INSTANCE_REGISTRY
+        elif mesh_id:
+            registry = sensor.INSTANCE_ID_REGISTRY
+        else:
+            registry = semantic_class_id_to_name()
+        key = (modality, sensor.scene if instance else None, image.device)
+        cached = tables.get(key)
+        if cached is None or cached[0] is not registry:
+            ids_by_label = {label: label_id for label_id, label in reversed(registry.items())}
+            if instance or mesh_id:
+                if instance and sensor.scene is not None:
+                    labels = self._labels_for_scene(sensor)
+                else:
+                    labels = dict(sensor._iter_instance_labels(self.info[modality].copy(), id=mesh_id))
+                # Keep IDs allocated in the same order as the ordinary sensor path, including hidden labels.
+                for label in labels.values():
+                    if label not in ids_by_label:
+                        label_id = len(registry)
+                        registry[label_id] = label
+                        ids_by_label[label] = label_id
+            else:
+                labels = sensor._preprocess_semantic_labels(self.info[modality])
+            ids = tuple(ids_by_label[labels[i]] for i in range(len(labels)))
+            lookup = th.tensor(ids, dtype=th.int32, device=image.device)
+            tables[key] = (registry, ids, lookup)
+        else:
+            _, ids, lookup = cached
+        image_keys = observation.visibility.get(modality, observation.visibility_index)
+        visible = sorted({ids[raw_id] for raw_id in image_keys})
+        remapped = None
+        batch = observation.segmentation_batch
+        if batch is not None:
+            if modality not in batch.remapped:
+                raw = batch.images[modality]
+                if instance:
+                    rows = [tables.get((modality, scene, image.device)) for scene in batch.scenes]
+                    if all(row is not None and row[0] is registry for row in rows):
+                        lookups = th.stack([row[2] for row in rows])
+                        batch.remapped[modality] = lookups.gather(1, raw.flatten(1).long()).view_as(raw)
+                    else:
+                        # Preserve first use registration order when a camera has no lookup yet.
+                        batch.remapped[modality] = None
+                else:
+                    batch.remapped[modality] = lookup[raw]
+            if batch.remapped[modality] is not None:
+                remapped = batch.remapped[modality][observation.batch_index]
+        if remapped is None:
+            remapped = lookup[image]
+        return remapped, {label_id: registry[label_id] for label_id in visible}
 
     def update_water(self, spans):
         if spans != self._water_spans:
