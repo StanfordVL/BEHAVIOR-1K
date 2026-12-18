@@ -26,7 +26,9 @@ class _Body:
 
 @wp.struct
 class Instance:
-    inverse: wp.transform
+    position: wp.vec3
+    inverse_rotation: wp.quat
+    error_scale: wp.float32
     first: wp.int32
     root: wp.int32
 
@@ -43,7 +45,10 @@ def _update(
     body = bodies[i]
     pose = poses[body.index]
     instance = Instance()
-    instance.inverse = wp.transform_inverse(pose)
+    instance.position = wp.transform_get_translation(pose)
+    instance.inverse_rotation = wp.quat_inverse(wp.transform_get_rotation(pose))
+    # World vertices are rounded once when translated. Rotation error scales with the local mesh radius.
+    instance.error_scale = wp.length(instance.position) + 16.0 * wp.length(wp.abs(body.center) + body.extent)
     instance.first = body.first
     instance.root = body.root
     instances[i] = instance
@@ -216,10 +221,10 @@ def build(scene, device, poses):
             const auto instance = instances.data[~current.x];
             base = size;
             first = instance.first;
-            start = transform_point(instance.inverse, origin);
-            // Cover local ray roundoff even when the environment is far from the world origin.
-            pad = 8.f * FLT_EPSILON * (length(origin) + length(start));
-            dir = transform_vector(instance.inverse, direction);
+            // Subtract before rotating so distant rooms don't require padding for two large rotated positions.
+            start = quat_rotate(instance.inverse_rotation, origin - instance.position);
+            pad = FLT_EPSILON * (instance.error_scale + 16.f * length(start));
+            dir = quat_rotate(instance.inverse_rotation, direction);
             vec3 safe = mesh_query_ray_safe_dir(dir);
             inv = vec3(1.f/safe[0], 1.f/safe[1], 1.f/safe[2]);
             current = make_int2(instance.root, -1);
