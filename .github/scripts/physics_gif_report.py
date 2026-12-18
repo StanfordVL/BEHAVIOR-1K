@@ -129,7 +129,7 @@ def main():
         lines += ["", f"{len(rows)} configurations, {n_gifs} GIFs.", ""]
         lines += ["| case | configuration | verdict | wall | video |", "|---|---|---|---|---|", *rows]
         if errors:
-            lines += ["", f"<details><summary>{len(errors)} runs raised an error</summary>", "", *errors, "", "</details>"]
+            lines += ["", f"<details><summary>{len(errors)} run{'s' * (len(errors) != 1)} raised an error</summary>", "", *errors, "", "</details>"]
     else:
         lines.append("No run outputs were found: the suite crashed before running anything, or the selection was empty.")
     args.report.write_text("\n".join(lines) + "\n")

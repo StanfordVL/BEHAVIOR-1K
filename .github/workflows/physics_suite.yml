@@ -186,6 +186,17 @@ jobs:
           conda run -n "$CONDA_ENV" --no-capture-output pip uninstall -y mujoco
           conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
 
+      # The suite writes its videos with the ffmpeg CLI, which the runner image lacks. imageio-ffmpeg ships a static
+      # build (with libx264); install it outside the conda env and put it on PATH.
+      - name: Install ffmpeg
+        run: |
+          if command -v ffmpeg > /dev/null; then exit 0; fi
+          conda run -n "$CONDA_ENV" --no-capture-output python -m pip install -q --target "$RUNNER_TEMP/ffmpeg-pkg" imageio-ffmpeg
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -sf "$(ls "$RUNNER_TEMP"/ffmpeg-pkg/imageio_ffmpeg/binaries/ffmpeg-*)" "$RUNNER_TEMP/bin/ffmpeg"
+          "$RUNNER_TEMP/bin/ffmpeg" -hide_banner -version | head -1
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Run physics suite
         id: pytest
         continue-on-error: true
