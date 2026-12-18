@@ -25,9 +25,12 @@ import math
 import time
 from contextlib import contextmanager
 from functools import cache, lru_cache
+from typing import Any
 
 import numpy as np
 import warp as wp
+
+from omnigibson.render_backends.warp_renderer import packed_bvh
 
 # Fast (approximate) division/sqrt/transcendentals: ~8% faster, no measurable image change (SSIM/PSNR identical).
 wp.set_module_options({"fast_math": True})
@@ -83,6 +86,14 @@ class Geometry:
     s_medium: wp.array(dtype=wp.int32)
     d_medium: wp.array(dtype=wp.int32)
     medium_ior: wp.array(dtype=wp.float32)
+
+
+@wp.struct
+class PackedGeometry:
+    base: Geometry
+    packed_nodes: wp.array(dtype=wp.vec4)
+    instances: wp.array(dtype=packed_bvh.Instance)
+    packed_root: wp.int32
 
 
 @wp.struct
@@ -610,6 +621,21 @@ def trace_dynamic_mesh(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) 
 
 
 @wp.func
+def trace_packed(geo: PackedGeometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
+    result = packed_bvh.query(geo.packed_nodes, geo.packed_root, geo.instances, geo.base.d_pts, o, d, tmax, False)
+    hit = Hit()
+    hit.t = result[0]
+    hit.u = result[1]
+    hit.v = result[2]
+    hit.face = packed_bvh.face_id(result[3])
+    # Resolve coincident surfaces using the original tree's face ordering.
+    if hit.face == -2:
+        return trace_dynamic_mesh(geo.base, o, d, tmax)
+    hit.geom = wp.where(hit.face >= 0, GEOM_DYNAMIC, -1)
+    return hit
+
+
+@wp.func
 def trace_static_and_dynamic(geo: Geometry, o: wp.vec3, d: wp.vec3, tmax: wp.float32) -> Hit:
     hit = trace_static_mesh(geo, o, d, tmax)
     q = wp.mesh_query_ray(geo.mesh[GEOM_DYNAMIC], o, d, hit.t)
@@ -887,6 +913,14 @@ def cache_shadow_roots(mesh: wp.array(dtype=wp.uint64), roots: wp.array(dtype=wp
 
 @wp.func
 def shadow_transmittance(
+    geo: PackedGeometry, mats: Materials, o: wp.vec3, d: wp.vec3, dist: wp.float32, trace_refraction: wp.bool
+) -> wp.vec3:
+    blocker = packed_bvh.query(geo.packed_nodes, geo.packed_root, geo.instances, geo.base.d_pts, o, d, dist, True)
+    return wp.vec3(wp.where(blocker[0] < dist, 0.0, 1.0))
+
+
+@wp.func
+def shadow_transmittance(  # noqa: F811 - Warp overload for regular meshes
     geo: Geometry, mats: Materials, o: wp.vec3, d: wp.vec3, dist: wp.float32, trace_refraction: wp.bool
 ) -> wp.vec3:
     """Visibility along a straight shadow ray, including approximate transmission through parallel panes.
@@ -1042,9 +1076,11 @@ def light_cone_scale(lights: LightSet, li: wp.int32, outward: wp.vec3) -> wp.flo
     return 1.0 - t * t * (3.0 - 2.0 * t)
 
 
+# Let Warp specialize lighting on the geometry type so ordinary renders do not
+# compile the packed shadow query or check for it at every light sample.
 @wp.func
 def light_contrib(
-    geo: Geometry,
+    geo: Any,
     mats: Materials,
     lights: LightSet,
     li: wp.int32,
@@ -1154,7 +1190,7 @@ def light_weight(lights: LightSet, li: wp.int32, s: Surface, o: wp.vec3) -> wp.f
 
 @wp.func
 def direct_light_exact(
-    geo: Geometry,
+    geo: Any,
     mats: Materials,
     lights: LightSet,
     s: Surface,
@@ -1262,7 +1298,7 @@ def glossy_light_proposal(lights: LightSet, o: wp.vec3, s: Surface, wo: wp.vec3)
 
 @wp.func
 def sample_direct_light(
-    geo: Geometry,
+    geo: Any,
     mats: Materials,
     lights: LightSet,
     s: Surface,
@@ -1359,7 +1395,7 @@ def sample_direct_light(
 
 @wp.func
 def direct_light(
-    geo: Geometry,
+    geo: Any,
     mats: Materials,
     lights: LightSet,
     s: Surface,
@@ -1573,10 +1609,13 @@ def _make_render_kernel(
     single_view=False,
 ):
     light_type = LightSet if single_view else wp.array(dtype=LightSet)
+    packed = trace_ray is trace_packed
+    scene_type = PackedGeometry if packed else Geometry
+    registers = 128 if packed else RENDER_MAX_REGISTERS
 
-    @wp.kernel(enable_backward=False, cuda_max_registers=RENDER_MAX_REGISTERS, module="unique")
+    @wp.kernel(enable_backward=False, cuda_max_registers=registers, module="unique")
     def render_kernel(
-        geo: Geometry,
+        scene: scene_type,
         mats: Materials,
         light_data: light_type,
         grid: ProbeGrid,
@@ -1601,6 +1640,7 @@ def _make_render_kernel(
         uniform_gloss_out: wp.array3d(dtype=wp.float32),
         uniform_marker_out: wp.array3d(dtype=wp.vec3),
     ):
+        geo = scene.base if wp.static(packed) else scene
         if wp.static(mixed_resolutions):
             thread = wp.tid()
             block = image_blocks[thread // RENDER_BLOCK_DIM]
@@ -1757,7 +1797,7 @@ def _make_render_kernel(
                 before_receiver = wp.vec3(0.0)
                 reflected_ambient = wp.vec3(0.0)
             for depth in range(cfg.max_depth):
-                hit = trace_ray(geo, o, d, 1.0e4)
+                hit = trace_ray(scene, o, d, 1.0e4)
                 if depth == 1 and hit.geom >= 0 and hit.t < 0.7:
                     if transmittance_of(geo, mats, hit) < 0.5:
                         # Fade the ambient occlusion to zero at the end of the local visibility range.
@@ -1817,7 +1857,7 @@ def _make_render_kernel(
                                 spread = wp.where(tap == 0, 0.0, 0.045)
                                 ray = wp.normalize(reflected + spread * (u * wp.cos(angle) + v * wp.sin(angle)))
                                 if wp.dot(ray, s.ng) > 0.0:
-                                    blocker = trace_ray(geo, origin, ray, 1.0e4)
+                                    blocker = trace_ray(scene, origin, ray, 1.0e4)
                                     emitter += hit_light(lights, origin, ray, blocker.t, True)
                             fresnel = fresnel_dielectric(wp.dot(s.n, wo), s.ior)
                             marker_glint = emitter * (fresnel * (0.3 / 7.0))
@@ -2026,7 +2066,7 @@ def _make_render_kernel(
                             if wp.static(kit_reflection_budget):
                                 camera_mirror = True
                             origin = s.p + s.ng * 2.0e-4
-                            blocker = trace_ray(geo, origin, reflected, 1.0e4)
+                            blocker = trace_ray(scene, origin, reflected, 1.0e4)
                             # Estimate the sharp lobe with a reflected ray to the first surface.
                             s.delta_direct = 1
                             emitted = hit_light(lights, origin, reflected, blocker.t, True)
@@ -2110,7 +2150,7 @@ def _make_render_kernel(
                         gloss = wp.log(s.rough)
                     replicas = wp.where(textured_gloss, 2, 1)
                     direct = sample_direct_light(
-                        geo,
+                        scene,
                         mats,
                         lights,
                         s,
@@ -2125,7 +2165,7 @@ def _make_render_kernel(
                         replicas,
                     )
                 else:
-                    direct = direct_light(geo, mats, lights, s, wo, soft_shadows, l1, l2, n_lights, r_sel)
+                    direct = direct_light(scene, mats, lights, s, wo, soft_shadows, l1, l2, n_lights, r_sel)
                 radiance = radiance + wp.cw_mul(throughput, direct)
                 if wp.static(kit_reflection_budget and glossy_direct_resampling):
                     # Keep lighting at the first two opaque surfaces seen in a glossy reflection.
@@ -2673,7 +2713,15 @@ class MixedRayBatch:
         wp.launch(
             _make_render_kernel(**self._kernel_options, mixed_resolutions=True),
             dim=blocks.shape[0] * RENDER_BLOCK_DIM,
-            inputs=[renderer.geo, renderer.mats, renderer.light_sets, renderer.grid, *self._first_inputs, jobs, blocks],
+            inputs=[
+                renderer._trace_geometry(self._kernel_options),
+                renderer.mats,
+                renderer.light_sets,
+                renderer.grid,
+                *self._first_inputs,
+                jobs,
+                blocks,
+            ],
             outputs=self._first_outputs,
             device=device,
             block_dim=RENDER_BLOCK_DIM,
@@ -2778,7 +2826,7 @@ class WarpRenderer:
         with wp.ScopedDevice(device):
             self._build_materials(scene, water_ior, water_roughness, approximate_pane_shadows)
             self._build_lights(scene, ambient, scene_paths)
-            self._build_geometry(scene)
+            self._build_geometry(scene, vectorized=len(scene_paths) > 1)
         self.grid = ProbeGrid()
         self.grid.enabled = 0
         self.grid.cube = _empty(wp.vec3, device)
@@ -3122,7 +3170,7 @@ class WarpRenderer:
             geo.medium_ior = wp.array(indices_of_refraction, dtype=wp.float32, device=self.device)
             self.closed_dielectrics = len(assignments)
 
-    def _build_geometry(self, scene):
+    def _build_geometry(self, scene, *, vectorized=False):
         dev = self.device
         g = Geometry()
         g.water_mat = self.water_mat
@@ -3150,6 +3198,10 @@ class WarpRenderer:
             g.s_mat = _empty(wp.int32, dev)
         nd = len(scene.d_pos)
         self.d_mesh = None
+        self._rigid_bvh = None
+        self._pack_dynamic = (
+            vectorized and self.s_mesh is None and not trans[scene.d_mat].any() and wp.get_device(dev).is_cuda
+        )
         self._mesh_body_indices, self._mesh_body_triangle_counts = np.unique(scene.d_body, return_counts=True)
         if nd:
             self.d_local = wp.array(scene.d_pos.reshape(-1, 3), dtype=wp.vec3, device=dev)
@@ -3210,12 +3262,21 @@ class WarpRenderer:
                 groups=wp.array(trans[self.scene.d_mat].astype(np.int32), dtype=wp.int32, device=self.device),
             )
             self._mesh_ids[1] = self.d_mesh.id
+            if self._pack_dynamic:
+                self._rigid_bvh = packed_bvh.build(self.scene, self.device, bq)
+                if self._rigid_bvh is not None:
+                    self._packed_geo = PackedGeometry()
+                    self._packed_geo.instances = self._rigid_bvh.instances
+                    self._packed_geo.packed_root = self._rigid_bvh.root
+                    self._packed_geo.packed_nodes = self._rigid_bvh.nodes
             self.geo.mesh = wp.array(self._mesh_ids, dtype=wp.uint64, device=self.device)
             wp.launch(
                 cache_shadow_roots, 4, inputs=[self.geo.mesh], outputs=[self.geo.shadow_roots], device=self.device
             )
         else:
             self.d_mesh.refit()
+            if self._rigid_bvh is not None:
+                self._rigid_bvh.refit(bq)
         self._last_mesh_poses = mesh_poses.copy()
 
     def set_water(self, points, indices, normals=None):
@@ -3383,6 +3444,12 @@ class WarpRenderer:
         )
         return positions, rotations, tangents, light_indices, media, media_counts
 
+    def _trace_geometry(self, kernel_options):
+        if kernel_options["trace_ray"] is trace_packed:
+            self._packed_geo.base = self.geo
+            return self._packed_geo
+        return self.geo
+
     def render(
         self,
         cameras,
@@ -3518,6 +3585,8 @@ class WarpRenderer:
             # Compile away absent mesh queries while keeping the same closest-hit order.
             if self.s_mesh is None and self.d_mesh is not None:
                 trace_ray = trace_dynamic_mesh if self.w_mesh is None else trace_dynamic_and_water
+                if self._rigid_bvh is not None and self.w_mesh is None:
+                    trace_ray = trace_packed
             elif self.s_mesh is not None and self.w_mesh is None:
                 if self.d_mesh is None:
                     trace_ray = trace_static_mesh
@@ -3560,7 +3629,7 @@ class WarpRenderer:
                 _make_render_kernel(**kernel_options),
                 dim=launch_dim,
                 inputs=[
-                    self.geo,
+                    self._trace_geometry(kernel_options),
                     self.mats,
                     lights,
                     self.grid,

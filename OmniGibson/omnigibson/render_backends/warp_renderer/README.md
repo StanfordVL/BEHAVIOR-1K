@@ -22,6 +22,8 @@ Warp automatically batches camera observations in `env.step()` and `env.get_obs(
 
 In vector environments, each scene uses up to 64 area lights. Lights in that scene take priority over shared stage lights. The dome light is shared. The viewer uses the first 64 area lights on the stage.
 
+For opaque rigid objects in vector environments, Warp can share a ray search tree across copies of the same mesh. Each copy keeps its own pose and material. Scenes with glass, water or separate static geometry use the standard mesh queries. Depth, normals and segmentation always use the standard queries.
+
 ## Check it
 
 Run the smoke test from `OmniGibson/` with the `newton` environment active.
