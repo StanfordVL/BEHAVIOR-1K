@@ -355,11 +355,11 @@ class HDF5CollectionWrapper(HDF5DataWrapper):
                     pruned_transitions[step] = self.current_transitions.pop(step)
 
             # Update environment env step count
-            self.env._current_step = checkpoint_step_idx - 1
+            self.env._current_steps[:] = checkpoint_step_idx - 1
 
             # Save checkpoint rollback data if requested
             if self.checkpoint_rollback_trajs is not None:
-                step = self.env.episode_steps
+                step = int(self.env.episode_steps[0])
                 if step not in self.checkpoint_rollback_trajs:
                     self.checkpoint_rollback_trajs[step] = []
                 self.checkpoint_rollback_trajs[step].append(
@@ -602,13 +602,15 @@ class HDF5CollectionWrapper(HDF5DataWrapper):
         # if we rollback the state -- i.e.: the state will be rolled back to just BEFORE this transition was executed,
         # and will therefore not be tracked properly in subsequent states during playback. So we assert that the current
         # idx is NOT the current checkpoint idx
+        # Collection wraps a single env; key by a plain int (episode_steps is a per-env tensor)
+        step = int(self.env.episode_steps[0])
         if len(self.checkpoint_step_idxs) > 0:
-            assert self.checkpoint_step_idxs[-1] - 1 != self.env.episode_steps, (
+            assert self.checkpoint_step_idxs[-1] - 1 != step, (
                 "A checkpoint was just updated. Any subsequent transitions at this immediate timestep will not be replayed properly!"
             )
 
-        if self.env.episode_steps not in self.current_transitions:
-            self.current_transitions[self.env.episode_steps] = {
+        if step not in self.current_transitions:
+            self.current_transitions[step] = {
                 "systems": {"add": [], "remove": []},
                 "objects": {"add": [], "remove": []},
             }
@@ -617,7 +619,7 @@ class HDF5CollectionWrapper(HDF5DataWrapper):
         info = obj.get_init_info() if isinstance(obj, USDObject) and add else obj.name
         dic_key = "objects" if isinstance(obj, USDObject) else "systems"
         val_key = "add" if add else "remove"
-        self.current_transitions[self.env.episode_steps][dic_key][val_key].append(info)
+        self.current_transitions[step][dic_key][val_key].append(info)
 
 
 class HDF5PlaybackWrapper(DataPlaybackWrapper, HDF5DataWrapper):
