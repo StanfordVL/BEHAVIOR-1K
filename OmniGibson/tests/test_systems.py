@@ -9,6 +9,11 @@ from omnigibson.object_states import Covered
 from omnigibson.systems import VisualParticleSystem, MicroPhysicalParticleSystem
 
 
+@pytest.mark.xfail(
+    gm.PHYSICS_BACKEND == "newton",
+    reason="Newton 1.9 keeps MPM particles one radius off colliders, so they rest above the floor; to be retuned",
+    strict=True,
+)
 def test_system_spawn_and_clear(env, breakfast_table):
     if og.sim.viewer_camera is not None:
         og.sim.viewer_camera.set_position_orientation(

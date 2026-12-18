@@ -1,4 +1,5 @@
 import collections
+import hashlib
 import os
 import re
 from collections.abc import Iterable
@@ -3149,6 +3150,29 @@ def _create_mesh_prim_standalone(primitive_type, prim_path, u_patches=None, v_pa
         mesh.GetFaceVertexIndicesAttr().Set(lazy.pxr.Vt.IntArray(tm.faces.flatten().tolist()))
 
 
+def fan_triangulate_faces(face_vertex_counts, face_indices):
+    """
+    Fan-triangulates polygon faces: a face starting at corner i with n corners gives the triangles
+    (i, i + k, i + k + 1) for k = 1 .. n - 2
+
+    Args:
+        face_vertex_counts (th.tensor): (n_faces,) number of corners of each face
+        face_indices (th.tensor): (sum(face_vertex_counts),) int vertex index of each corner
+
+    Returns:
+        th.tensor: (n_triangles, 3) int vertex indices, or an empty 1D int tensor if there are no triangles
+    """
+    counts = face_vertex_counts.numpy().astype(np.int64)
+    n_tris = np.maximum(counts - 2, 0)
+    total = int(n_tris.sum())
+    if total == 0:
+        return th.tensor([], dtype=th.int)
+    first = np.repeat(np.cumsum(counts) - counts, n_tris)
+    k = np.arange(total) - np.repeat(np.cumsum(n_tris) - n_tris, n_tris) + 1
+    corners = np.stack([first, first + k, first + k + 1], axis=1)
+    return face_indices[th.from_numpy(corners)].to(th.int)
+
+
 def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texcoord=True):
     """
     Generates trimesh mesh from @mesh_prim if mesh_type is "Mesh"
@@ -3168,12 +3192,7 @@ def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texc
     vertices = vtarray_to_torch(mesh_prim.GetAttribute("points").Get())
     face_indices = vtarray_to_torch(mesh_prim.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
 
-    faces = []
-    i = 0
-    for count in face_vertex_counts:
-        for j in range(count - 2):
-            faces.append([face_indices[i], face_indices[i + j + 1], face_indices[i + j + 2]])
-        i += count
+    faces = fan_triangulate_faces(face_vertex_counts, face_indices).numpy()
 
     kwargs = dict(vertices=vertices, faces=faces)
 
@@ -3295,6 +3314,33 @@ def sample_mesh_keypoints(mesh_prim, n_keypoints, n_keyfaces, seed=None):
     return keypoint_idx, keyface_idx
 
 
+# Local-frame (volume, com) by mesh geometry: every copy of an asset has the same collision meshes. Bounded (cleared
+# when full) and cleared by og.clear()
+_MESH_VOLUME_AND_COM = dict()
+_MESH_VOLUME_AND_COM_MAX = 10000
+
+
+def _mesh_geometry_key(mesh_prim):
+    """
+    Hashable key of everything mesh_prim_to_trimesh_mesh(@mesh_prim, include_normals=False,
+    include_texcoord=False) reads, or None if @mesh_prim is not a type it handles
+    """
+    mesh_type = mesh_prim.GetTypeName()
+    if mesh_type == "Mesh":
+        digest = hashlib.blake2b(digest_size=20)
+        for name in ("faceVertexCounts", "points", "faceVertexIndices"):
+            value = mesh_prim.GetAttribute(name).Get()
+            if value is None:
+                return None
+            array = np.array(value)
+            digest.update(f"{name}:{array.dtype}:{array.shape}:".encode())
+            digest.update(array.tobytes())
+        return mesh_type, digest.digest()
+    if mesh_type in ("Sphere", "Cube", "Cone", "Cylinder"):
+        return mesh_type, tuple(mesh_prim.GetAttribute(name).Get() for name in ("radius", "size", "height"))
+    return None
+
+
 def get_mesh_volume_and_com(mesh_prim, world_frame=False):
     """
     Computes the volume and center of mass for @mesh_prim
@@ -3306,7 +3352,21 @@ def get_mesh_volume_and_com(mesh_prim, world_frame=False):
     Returns:
         Tuple[float, th.tensor]: Tuple containing the (volume, center_of_mass) in the mesh frame or the world frame
     """
+    if world_frame:
+        return _compute_mesh_volume_and_com(mesh_prim, world_frame=True)
+    key = _mesh_geometry_key(mesh_prim)
+    if key is None:
+        return _compute_mesh_volume_and_com(mesh_prim, world_frame=False)
+    if key not in _MESH_VOLUME_AND_COM:
+        if len(_MESH_VOLUME_AND_COM) >= _MESH_VOLUME_AND_COM_MAX:
+            _MESH_VOLUME_AND_COM.clear()
+        _MESH_VOLUME_AND_COM[key] = _compute_mesh_volume_and_com(mesh_prim, world_frame=False)
+    volume, com = _MESH_VOLUME_AND_COM[key]
+    return volume, com.clone()
 
+
+def _compute_mesh_volume_and_com(mesh_prim, world_frame):
+    """get_mesh_volume_and_com without the cache"""
     trimesh_mesh = mesh_prim_to_trimesh_mesh(
         mesh_prim, include_normals=False, include_texcoord=False, world_frame=world_frame
     )
