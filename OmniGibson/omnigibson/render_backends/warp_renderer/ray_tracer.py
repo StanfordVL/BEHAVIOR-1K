@@ -690,6 +690,12 @@ def sample_glass_roughness(mats: Materials, m: wp.int32, texture: wp.int32, uv: 
     return wp.lerp(mats.rough[m], map_roughness, mats.roughness_texture_influence[m])
 
 
+# Keep the same rounding when CUDA specializes the tracer for different camera and light layouts.
+# A tiny change in the normal can send a reflected or refracted ray to a different surface.
+@wp.func_native("return sqrtf(fmaf(z, z, fmaf(x, x, y * y)));")
+def _normal_length(x: float, y: float, z: float) -> float: ...
+
+
 @wp.func
 def shade_surface(geo: Geometry, mats: Materials, hit: Hit, o: wp.vec3, d: wp.vec3) -> Surface:
     s = Surface()
@@ -725,7 +731,7 @@ def shade_surface(geo: Geometry, mats: Materials, hit: Hit, o: wp.vec3, d: wp.ve
         i2 = geo.w_idx[3 * hit.face + 2]
         n = geo.w_nrm[i0] * w0 + geo.w_nrm[i1] * w1 + geo.w_nrm[i2] * w2
         m = geo.water_mat
-    nl = wp.length(n)
+    nl = _normal_length(n[0], n[1], n[2])
     if nl > 1.0e-6:
         n = n / nl
     else:
