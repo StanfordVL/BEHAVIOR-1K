@@ -499,6 +499,10 @@ class DataPlaybackWrapper(DataWrapper):
             # The recorded scene file holds the sampled task objects, which a category filter would drop
             config["scene"]["load_object_categories"] = None
 
+        # The scene file also holds the collection-time robot; skip it so the robot is rebuilt from config with the
+        # playback sensors / obs modalities set below (its recorded state is still restored with the scene)
+        config["scene"]["include_robots"] = False
+
         # Because we're loading directly from the cached scene file, we need to disable any additional objects that are being added since
         # they will already be cached in the original scene file
         config["objects"] = []
