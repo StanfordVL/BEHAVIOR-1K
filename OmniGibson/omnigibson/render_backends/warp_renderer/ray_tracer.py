@@ -148,9 +148,24 @@ class Materials:
 
 
 @wp.struct
-class LightSet:
-    max_luminance: wp.float32
+class LightRange:
+    """Scene-local indices into the shared emitter and sampling buffers."""
+
+    start: wp.int32
     count: wp.int32
+    max_luminance: wp.float32
+    has_lobe_control: wp.bool
+    has_cones: wp.bool
+    proposal_start: wp.int32
+    proposal_origin: wp.vec3
+    proposal_cell: wp.float32
+    proposal_shape: wp.vec3i
+
+
+@wp.struct
+class LightSet:
+    region: LightRange
+    regions: wp.array(dtype=LightRange)
     kind: wp.array(dtype=wp.int32)  # LIGHT_RECT / LIGHT_DISK / LIGHT_SPHERE
     center: wp.array(dtype=wp.vec3)
     u: wp.array(dtype=wp.vec3)  # half extent vectors (rect), radius-scaled axes (disk)
@@ -159,9 +174,7 @@ class LightSet:
     radius: wp.array(dtype=wp.float32)  # disk, sphere
     radiance: wp.array(dtype=wp.vec3)
     lobe_scale: wp.array(dtype=wp.vec2)
-    has_lobe_control: wp.bool
     cone: wp.array(dtype=wp.vec4)
-    has_cones: wp.bool
     area: wp.array(dtype=wp.float32)  # sampled area: rect, disk, and a sphere's facing disk (pi r^2)
     power: wp.array(dtype=wp.float32)  # luminance x area, for light selection
     dome: wp.vec3
@@ -171,9 +184,6 @@ class LightSet:
     proposal_probability: wp.array(dtype=wp.float32)
     proposal_alias: wp.array(dtype=wp.int32)
     proposal_pdf: wp.array(dtype=wp.float32)
-    proposal_origin: wp.vec3
-    proposal_cell: wp.float32
-    proposal_shape: wp.vec3i
 
 
 @wp.struct
@@ -1155,6 +1165,7 @@ def light_contrib(
     out = wp.vec3(0.0)
     grid_n = wp.max(soft, 1)
     inv_n = 1.0 / wp.float32(grid_n)
+    li += lights.region.start
     kind = lights.kind[li]
     c = lights.center[li]
     nrm = lights.normal[li]
@@ -1166,7 +1177,7 @@ def light_contrib(
         uu = onb_u(nrm) * lights.radius[li]
         vv = onb_v(nrm) * lights.radius[li]
     lobe_scale = wp.vec2(1.0)
-    if lights.has_lobe_control:
+    if lights.region.has_lobe_control:
         lobe_scale = lights.lobe_scale[li]
     for k in range(grid_n * grid_n):
         # sample offset in [-1, 1]^2: light centre, one random point, or a stratified grid cell
@@ -1204,7 +1215,7 @@ def light_contrib(
         if cos_l <= 0.0:
             continue
         cone_scale = float(1.0)
-        if lights.has_cones:
+        if lights.region.has_cones:
             cone_scale = light_cone_scale(lights, li, -wi)
             if cone_scale <= 0.0:
                 continue
@@ -1234,6 +1245,7 @@ def light_contrib(
 def light_weight(lights: LightSet, li: wp.int32, s: Surface, o: wp.vec3) -> wp.float32:
     """Unshadowed contribution estimate of light ``li`` at ``o`` (power / distance^2 x both cosines at the light
     centre), the light-selection pdf. The cosine floors keep every light selectable, so selection stays unbiased."""
+    li += lights.region.start
     to_c = lights.center[li] - o
     r = lights.radius[li]
     d2 = wp.max(wp.dot(to_c, to_c), r * r + 1.0e-4)
@@ -1263,12 +1275,12 @@ def direct_light_exact(
     divides by the selection pdf, so the cost no longer grows with the number of lights."""
     out = wp.vec3(0.0)
     o = s.p + s.ng * 2.0e-4
-    if n_samples <= 0 or lights.count <= n_samples:
-        for li in range(lights.count):
+    if n_samples <= 0 or lights.region.count <= n_samples:
+        for li in range(lights.region.count):
             out = out + light_contrib(geo, mats, lights, li, s, wo, o, soft, r1, r2)
         return out
     total = float(0.0)
-    for li in range(lights.count):
+    for li in range(lights.region.count):
         total = total + light_weight(lights, li, s, o)
     if total <= 0.0:
         return out
@@ -1276,9 +1288,9 @@ def direct_light_exact(
     for j in range(n_samples):
         target = (wp.float32(j) + r_sel) * inv_k * total
         acc = float(0.0)
-        pick = lights.count - 1
+        pick = lights.region.count - 1
         w = float(0.0)
-        for li in range(lights.count):
+        for li in range(lights.region.count):
             w = light_weight(lights, li, s, o)
             acc = acc + w
             if acc >= target:
@@ -1311,7 +1323,8 @@ def glossy_light_proposal(lights: LightSet, o: wp.vec3, s: Surface, wo: wp.vec3)
     strongest, runner_up = float(0.0), float(0.0)
     mirror = reflect(-wo, s.n)
     alpha = wp.max(MIN_GGX_ALPHA, s.rough * s.rough)
-    for index in range(lights.count):
+    for local_index in range(lights.region.count):
+        index = lights.region.start + local_index
         if lights.kind[index] != LIGHT_RECT:
             continue
         power = luminance(lights.radiance[index])
@@ -1342,10 +1355,10 @@ def glossy_light_proposal(lights: LightSet, o: wp.vec3, s: Surface, wo: wp.vec3)
         if score > strongest:
             proposal.second = proposal.first
             runner_up = strongest
-            proposal.first = index
+            proposal.first = local_index
             strongest = score
         elif score > runner_up:
-            proposal.second = index
+            proposal.second = local_index
             runner_up = score
     proposal.first_probability = 1.0
     if proposal.second >= 0:
@@ -1370,7 +1383,7 @@ def sample_direct_light(
     replicas: wp.int32,
 ) -> wp.vec3:
     result = wp.vec3(0.0)
-    if lights.proposal_shape[0] == 0 or n_samples <= 0 or lights.count <= n_samples:
+    if lights.region.proposal_shape[0] == 0 or n_samples <= 0 or lights.region.count <= n_samples:
         for replica in range(replicas):
             draws = wp.vec3(r1, r2, r_sel)
             if replica > 0:
@@ -1379,12 +1392,12 @@ def sample_direct_light(
             result += direct_light_exact(geo, mats, lights, s, wo, soft, draws[0], draws[1], n_samples, draws[2])
         return result / wp.float32(replicas)
     o = s.p + s.ng * 2.0e-4
-    loc = (o - lights.proposal_origin) / lights.proposal_cell
-    nx, ny, nz = lights.proposal_shape[0], lights.proposal_shape[1], lights.proposal_shape[2]
+    loc = (o - lights.region.proposal_origin) / lights.region.proposal_cell
+    nx, ny, nz = lights.region.proposal_shape[0], lights.region.proposal_shape[1], lights.region.proposal_shape[2]
     x = wp.clamp(int(wp.floor(loc[0])), 0, nx - 1)
     y = wp.clamp(int(wp.floor(loc[1])), 0, ny - 1)
     z = wp.clamp(int(wp.floor(loc[2])), 0, nz - 1)
-    base = (x + nx * (y + ny * z)) * lights.count
+    base = lights.region.proposal_start + (x + nx * (y + ny * z)) * lights.region.count
     select_point = s.focus_rectangle_light and soft == 1
     # More point proposals help narrow highlights without increasing the shadow-ray budget.
     candidate_count = wp.where(select_point, wp.max(6, n_samples), n_samples)
@@ -1418,8 +1431,8 @@ def sample_direct_light(
             draw = wp.randf(rng)
             picked = wp.where(draw < proposal.first_probability, proposal.first, proposal.second)
             if not fixed_preferred or candidate != 0:
-                slot = draw * wp.float32(lights.count)
-                i = wp.min(int(slot), lights.count - 1)
+                slot = draw * wp.float32(lights.region.count)
+                i = wp.min(int(slot), lights.region.count - 1)
                 picked = wp.where(
                     slot - wp.float32(i) < lights.proposal_probability[base + i], i, lights.proposal_alias[base + i]
                 )
@@ -1517,9 +1530,9 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32, reflec
     """Radiance of the nearest light hit before tmax (rect and disk lights: front side only)."""
     best = tmax
     out = wp.vec3(0.0)
-    for li in range(lights.count):
+    for li in range(lights.region.start, lights.region.start + lights.region.count):
         scale = float(1.0)
-        if reflected and lights.has_lobe_control:
+        if reflected and lights.region.has_lobe_control:
             scale = wp.max(0.0, lights.lobe_scale[li][1])
             if scale == 0.0:
                 continue
@@ -1532,7 +1545,7 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32, reflec
                 continue
             t = -bq - wp.sqrt(disc)
             if t > 1.0e-4 and t < best:
-                if lights.has_cones:
+                if lights.region.has_cones:
                     scale *= light_cone_scale(lights, li, -d)
                 if scale > 0.0:
                     best = t
@@ -1554,7 +1567,7 @@ def hit_light(lights: LightSet, o: wp.vec3, d: wp.vec3, tmax: wp.float32, reflec
         if lights.kind[li] == LIGHT_DISK:
             inside = a * a + b * b <= 1.0
         if inside:
-            if lights.has_cones:
+            if lights.region.has_cones:
                 scale *= light_cone_scale(lights, li, -d)
             if scale > 0.0:
                 best = t
@@ -1669,7 +1682,6 @@ def _make_render_kernel(
     mixed_resolutions=False,
     single_view=False,
 ):
-    light_type = LightSet if single_view else wp.array(dtype=LightSet)
     packed = trace_ray is trace_packed
     scoped = trace_ray is trace_scene
     scene_type = PackedGeometry if packed else Geometry
@@ -1679,7 +1691,7 @@ def _make_render_kernel(
     def render_kernel(
         stage: scene_type,
         mats: Materials,
-        light_data: light_type,
+        light_data: LightSet,
         grid: ProbeGrid,
         uniform_cfg: Settings,
         uniform_cam_pos: wp.array(dtype=wp.vec3),
@@ -1793,8 +1805,9 @@ def _make_render_kernel(
             scene = SceneGeometry(geo, cfg.scene_indices[cam])
         else:
             scene = geo
-        # The static expression lets Warp use the single camera's LightSet without copying it per pixel.
-        lights = light_data if wp.static(single_view) else light_data[cfg.scene_indices[cam]]
+        lights = light_data
+        if wp.static(packed or scoped):
+            lights.region = light_data.regions[cfg.scene_indices[cam]]
         if wp.static(single_view):
             motion_start = 0
         else:
@@ -1803,8 +1816,8 @@ def _make_render_kernel(
                 motion_start = cfg.motion_body_offsets[cam]
         clamp = cfg.clamp
         if clamp < 0.0:
-            clamp = wp.max(lights.max_luminance, cfg.ambient_fill)
-        water_limit = cfg.indirect_water_limit * lights.max_luminance
+            clamp = wp.max(lights.region.max_luminance, cfg.ambient_fill)
+        water_limit = cfg.indirect_water_limit * lights.region.max_luminance
         px = (thread_x // RENDER_TILE_PIXELS) * tile_width + pixel_in_tile % tile_width
         py = tile_row * tile_height + pixel_in_tile // tile_width
         if px >= width or py >= height:
@@ -2134,7 +2147,13 @@ def _make_render_kernel(
                 guide_normal = wp.vec3(s.n)
                 guide_depth = float(path_len)
 
-                if polished_light_hits != 0 and indirect == 2 and depth == 0 and lights.count > 0 and s.rough <= 0.035:
+                if (
+                    polished_light_hits != 0
+                    and indirect == 2
+                    and depth == 0
+                    and lights.region.count > 0
+                    and s.rough <= 0.035
+                ):
                     cos_view = wp.max(0.0, wp.dot(s.n, wo))
                     glossy = glossy_reflectance(s, cos_view) * (1.0 - s.outer_coat)
                     diffuse = diffuse_reflectance(s, cos_view) * (1.0 - s.outer_coat)
@@ -2794,7 +2813,7 @@ class MixedRayBatch:
             inputs=[
                 renderer._trace_geometry(self._kernel_options),
                 renderer.mats,
-                renderer.light_sets,
+                renderer.lights,
                 renderer.grid,
                 *self._first_inputs,
                 jobs,
@@ -3055,10 +3074,8 @@ class WarpRenderer:
 
     def _build_lights(self, scene, ambient, scene_paths):
         # Slot zero preserves the stage view for the viewer and cameras outside any scene.
-        # Keep the structs alive because the Warp array contains pointers to their emitter buffers.
         rects = scene.lights.rects
-        self.lights = self._light_set(scene, ambient, rects[:MAX_LIGHTS])
-        self._light_sets = [self.lights]
+        groups = [rects[:MAX_LIGHTS]]
         self._scene_indices = {}
         if len(scene_paths) > 1:
             local = {root: [] for root in scene_paths}
@@ -3066,14 +3083,13 @@ class WarpRenderer:
             for rect in rects:
                 local.get(_world_child(rect.get("prim_path", "")), shared).append(rect)
             for root, emitters in local.items():
-                self._scene_indices[root] = len(self._light_sets)
-                self._light_sets.append(self._light_set(scene, ambient, (emitters + shared)[:MAX_LIGHTS]))
-        self.light_sets = wp.array(self._light_sets, dtype=LightSet, device=self.device)
+                self._scene_indices[root] = len(groups)
+                groups.append((emitters + shared)[:MAX_LIGHTS])
 
-    def _light_set(self, scene, ambient, rects):
-        lights = LightSet()
+        # Pass the array descriptors once per kernel. Each ray only needs its scene's range.
+        lights = self.lights = LightSet()
         dev = self.device
-        lights.count = len(rects)
+        rects = [r for group in groups for r in group]
 
         def arr(key):
             return wp.array(np.array([r[key] for r in rects] or [[0, 0, 0]], np.float32), dtype=wp.vec3, device=dev)
@@ -3088,7 +3104,6 @@ class WarpRenderer:
         lights.normal, lights.radiance = arr("normal"), arr("radiance")
         lobe_scales = [(float(r.get("diffuse", 1.0)), float(r.get("specular", 1.0))) for r in rects]
         lights.lobe_scale = wp.array(lobe_scales or [(1.0, 1.0)], dtype=wp.vec2, device=dev)
-        lights.has_lobe_control = any(scale != (1.0, 1.0) for scale in lobe_scales)
         cones = []
         for emitter in rects:
             outer = math.radians(emitter.get("cone_angle", 180.0))
@@ -3096,7 +3111,6 @@ class WarpRenderer:
             inner = outer - spread
             cones.append((math.cos(outer), math.cos(inner), inner, 1.0 / spread if spread > 0.0 else 0.0))
         lights.cone = wp.array(cones or [(-1.0, -1.0, 0.0, 0.0)], dtype=wp.vec4, device=dev)
-        lights.has_cones = any("cone_angle" in emitter for emitter in rects)
         lights.radius = wp.array(np.array([r.get("radius", 0.0) for r in rects] or [0], np.float32), device=dev)
         lights.area = wp.array(np.array([area(r) for r in rects] or [0], np.float32), device=dev)
         power = [
@@ -3107,17 +3121,40 @@ class WarpRenderer:
         lights.dome_texture = scene.lights.dome_texture
         lights.dome_from_world = wp.mat33(*scene.lights.dome_from_world.reshape(-1).tolist())
         lights.ambient = wp.vec3(ambient, ambient, ambient)
-        if lights.count > 4:
-            self._build_light_proposals(lights, rects, power, scene.s_pos)
-        # firefly clamp: the brightest emitter or the constant ambient
-        lum = [
-            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] for c in [r["radiance"] for r in rects] + [scene.lights.dome]
-        ]
-        lights.max_luminance = float(max(lum + [self.max_emission_luminance, ambient, 1.0]))
-        return lights
+        regions, tables = [], []
+        start = proposal_start = 0
+        for group in groups:
+            region = LightRange()
+            region.start, region.count = start, len(group)
+            end = start + len(group)
+            region.has_lobe_control = any(scale != (1.0, 1.0) for scale in lobe_scales[start:end])
+            region.has_cones = any("cone_angle" in emitter for emitter in group)
+            # Keep each room's firefly clamp independent of brighter lights elsewhere.
+            lum = [
+                0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+                for c in [r["radiance"] for r in group] + [scene.lights.dome]
+            ]
+            region.max_luminance = float(max(lum + [self.max_emission_luminance, ambient, 1.0]))
+            if region.count > 4:
+                table = self._build_light_proposals(region, group, power[start:end], scene.s_pos)
+                if table is not None:
+                    region.proposal_start = proposal_start
+                    proposal_start += table[0].size
+                    tables.append(table)
+            regions.append(region)
+            start = end
 
-    def _build_light_proposals(self, lights, emitters, power, static_positions):
-        """Build a spatial alias table once for this static set of lights."""
+        lights.region = regions[0]
+        lights.regions = wp.array(regions, dtype=LightRange, device=dev)
+        if tables:
+            probability, alias, pdf = (np.concatenate(parts) for parts in zip(*tables))
+            lights.proposal_probability = wp.array(probability, device=dev)
+            lights.proposal_alias = wp.array(alias, device=dev)
+            lights.proposal_pdf = wp.array(pdf, device=dev)
+
+    @staticmethod
+    def _build_light_proposals(lights, emitters, power, static_positions):
+        """Build a spatial alias table with indices relative to the scene's first light."""
         power = np.maximum(np.asarray(power, dtype=np.float64), 0.0)
         if not np.isfinite(power).all() or power.sum() <= 0.0:
             return
@@ -3170,12 +3207,10 @@ class WarpRenderer:
                 weights[hi] -= 1.0 - weights[lo]
                 (small if weights[hi] < 1.0 else large).append(hi)
 
-        lights.proposal_probability = wp.array(probabilities.ravel(), dtype=wp.float32, device=self.device)
-        lights.proposal_alias = wp.array(aliases.ravel(), dtype=wp.int32, device=self.device)
-        lights.proposal_pdf = wp.array(mass.astype(np.float32).ravel(), dtype=wp.float32, device=self.device)
         lights.proposal_origin = wp.vec3(*origin)
         lights.proposal_cell = cell
         lights.proposal_shape = wp.vec3i(nx, ny, nz)
+        return probabilities.ravel(), aliases.ravel(), mass.astype(np.float32).ravel()
 
     def _attach_closed_media(self, scene, geo):
         """Assign an optical medium only to a single outward-facing, watertight shell."""
@@ -3622,8 +3657,6 @@ class WarpRenderer:
         n = len(cameras)
         dev = self.device
         cfg.nested_media = cfg.indirect == 2 and self.closed_dielectrics >= 2
-        # A standalone camera can pass its room's lights directly to the kernel. Preloaded inputs
-        # can be slices of a larger batch or a replayed CUDA graph, so keep their device indices.
         single_view = (
             n == 1
             and camera_inputs is None
@@ -3730,16 +3763,13 @@ class WarpRenderer:
         if mixed_ray_batch is not None:
             mixed_ray_batch.add(kernel_options, trace_inputs, trace_outputs)
         else:
-            lights = self.light_sets
-            if single_view:
-                lights = self._light_sets[self.scene_index(cameras[0].get("prim_path", ""))]
             wp.launch(
                 _make_render_kernel(**kernel_options),
                 dim=launch_dim,
                 inputs=[
                     self._trace_geometry(kernel_options),
                     self.mats,
-                    lights,
+                    self.lights,
                     self.grid,
                     *trace_inputs,
                     self._buffer("no_mixed_ray_jobs", (0,), _MixedRayImage),
