@@ -99,7 +99,7 @@ jobs:
         backend: [physx]
         test_file:
           - test_controllers
-          - test_curobo
+          # - test_curobo  # curobo is built against torch 2.7, then setup.sh installs Isaac Sim 6.2 (torch 2.11)
           - test_data_collection
           - test_dump_load_states
           - test_envs
