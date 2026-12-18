@@ -1,0 +1,260 @@
+name: Physics Suite
+
+# Manually triggered: runs the physics test suite (OmniGibson/tests/physics) on a PR's head and posts the verdicts
+# and GIFs of the recorded videos to the PR as a sticky comment. GIFs are hosted on the `ci-physics-gifs` branch
+# (one squashed commit, the latest run per PR), since PR comments cannot embed Actions artifacts.
+#
+# Runs the PR's code on a self-hosted runner: only people with write access can trigger a workflow_dispatch, so
+# look at a fork PR's diff before running it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to run on (its head commit is tested and the results are posted to it)"
+        required: true
+        type: string
+      backend:
+        description: "Physics backend under test"
+        type: choice
+        options: [newton, physx]
+        default: newton
+      selection:
+        description: "videos = rendered-video configurations only (fast); gates = every gating configuration + the videos; full = everything incl. negative controls"
+        type: choice
+        options: [videos, gates, full]
+        default: videos
+      k:
+        description: "Optional pytest -k expression, e.g. 'r1_rest or f3_pour'"
+        type: string
+        default: ""
+      extra_args:
+        description: "Optional extra pytest args, e.g. --physics-param duration=12"
+        type: string
+        default: ""
+      jobs:
+        description: "--physics-jobs (simulations at once)"
+        type: string
+        default: "2"
+      batch:
+        description: "--physics-batch (configurations per simulator process)"
+        type: string
+        default: "4"
+      timeout_minutes:
+        description: "Timeout of the suite run, in minutes"
+        type: string
+        default: "360"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ inputs.pr }}
+  cancel-in-progress: true
+
+env:
+  PHYSICS_OUT: ${{ github.workspace }}/physics-out
+
+jobs:
+  run_suite:
+    name: "Physics suite (PR #${{ inputs.pr }}, ${{ inputs.backend }}, ${{ inputs.selection }})"
+    runs-on: [self-hosted, linux, gpu, dataset-enabled]
+    timeout-minutes: 1440 # the suite step has its own (input) timeout; this only lifts the 360 min job default
+    outputs:
+      head_sha: ${{ steps.head.outputs.sha }}
+      pytest_outcome: ${{ steps.pytest.outcome }}
+    defaults:
+      run:
+        working-directory: ${{ github.workspace }}/OmniGibson
+
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ inputs.pr }}/head
+          submodules: true
+
+      - name: Record head commit
+        id: head
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ ! -d tests/physics ]; then
+            echo "::error::PR #${{ inputs.pr }} has no OmniGibson/tests/physics (rebase it on main)"
+            exit 1
+          fi
+
+      - name: Set up conda environment for this run
+        id: setup_env
+        working-directory: ${{ github.workspace }}
+        run: |
+          REQUIRED_ENV_VERSION=$(sed -n 's/^BEHAVIOR_ENV_VERSION=\([0-9]*\).*/\1/p' setup.sh | head -1)
+          CURRENT_ENV_VERSION=$(cat "$(python -c 'import sys; print(sys.prefix)')/.behavior_env_version" 2>/dev/null || echo 0)
+          if [[ "$CURRENT_ENV_VERSION" != "$REQUIRED_ENV_VERSION" ]]; then
+            ENV_NAME="ci-${{ github.run_id }}"
+            echo "Env version mismatch (image has $CURRENT_ENV_VERSION, setup.sh wants $REQUIRED_ENV_VERSION) -- creating a fresh conda env '$ENV_NAME'"
+            # --primitives (curobo) needs nvcc, absent on this runner (see tests.yml); b2_robot_grasp then fails.
+            ./setup.sh --new-env "$ENV_NAME" --omnigibson --bddl --joylo --eval --dev \
+              --accept-conda-tos --accept-nvidia-eula
+            echo "fresh_env=true" >> "$GITHUB_OUTPUT"
+          else
+            ENV_NAME="behavior"
+            echo "fresh_env=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "CONDA_ENV=$ENV_NAME" >> "$GITHUB_ENV"
+
+      - name: Install BDDL
+        if: steps.setup_env.outputs.fresh_env != 'true'
+        run: conda run -n "$CONDA_ENV" --no-capture-output pip install -e .
+        working-directory: ${{ github.workspace }}/bddl3
+
+      - name: Install OmniGibson
+        if: steps.setup_env.outputs.fresh_env != 'true'
+        run: conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[dev,primitives,eval] --no-build-isolation
+
+      # isaacsim-core pins an older newton; install OmniGibson's pin on top (as tests.yml does)
+      - name: Install Newton
+        if: inputs.backend == 'newton'
+        run: |
+          conda run -n "$CONDA_ENV" --no-capture-output pip uninstall -y mujoco
+          conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
+
+      - name: Run physics suite
+        id: pytest
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(inputs.timeout_minutes) }}
+        env:
+          OMNIGIBSON_HEADLESS: "1"
+          OMNIGIBSON_PHYSICS_BACKEND: ${{ inputs.backend == 'newton' && 'newton' || '' }}
+          OMNIGIBSON_RENDER_BACKEND: ${{ inputs.backend == 'newton' && 'none' || '' }}
+          OMNIGIBSON_DEVICE: ${{ inputs.backend == 'newton' && 'cuda' || '' }}
+          SELECTION: ${{ inputs.selection }}
+          K_EXPR: ${{ inputs.k }}
+          EXTRA_ARGS: ${{ inputs.extra_args }}
+          JOBS: ${{ inputs.jobs }}
+          BATCH: ${{ inputs.batch }}
+          BACKEND: ${{ inputs.backend }}
+        run: |
+          rm -rf "$PHYSICS_OUT"
+          # Rendered-video and negative-control configurations only run in full mode; the -m filter picks the
+          # subset. Restricting to the backend under test keeps the PhysX reference out of a Newton run.
+          case "$SELECTION" in
+            videos) MARK="physics_video" ;;
+            gates)  MARK="not physics_negative_control and (physics_video or not physics_info)" ;;
+            full)   MARK="" ;;
+          esac
+          args=(tests/physics --physics-mode full --physics-video --physics-backends "$BACKEND"
+                --physics-out "$PHYSICS_OUT" --physics-jobs "$JOBS" --physics-batch "$BATCH" --physics-sync off
+                -rfE --junitxml=physics.xml -o junit_family=xunit1)
+          [ -n "$MARK" ] && args+=(-m "$MARK")
+          [ -n "$K_EXPR" ] && args+=(-k "$K_EXPR")
+          # EXTRA_ARGS is word-split on purpose (several args)
+          conda run -n "$CONDA_ENV" --no-capture-output pytest "${args[@]}" $EXTRA_ARGS
+
+      - name: Upload run outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: physics-suite-outputs
+          path: |
+            physics-out/**/result.json
+            physics-out/**/summary.json
+            physics-out/**/run.log
+            physics-out/**/*.mp4
+            physics-out/**/*.png
+            physics-out/_timing.json
+            OmniGibson/physics.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Remove scratch conda environment
+        if: always() && steps.setup_env.outputs.fresh_env == 'true'
+        working-directory: ${{ github.workspace }}
+        run: conda env remove -n "$CONDA_ENV" -y
+
+  publish:
+    name: Post GIFs to PR
+    runs-on: ubuntu-latest
+    needs: [run_suite]
+    if: always() && needs.run_suite.result != 'cancelled'
+    permissions:
+      contents: write # push the GIFs to the ci-physics-gifs branch
+      pull-requests: write
+    concurrency:
+      group: physics-gifs-branch # one push to the GIF branch at a time
+      cancel-in-progress: false
+    env:
+      GIF_BRANCH: ci-physics-gifs
+      PR: ${{ inputs.pr }}
+    steps:
+      - name: Checkout workflow scripts
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          path: ci
+
+      - name: Download run outputs
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: physics-suite-outputs
+          path: outputs
+
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Make GIFs and report
+        env:
+          HEAD_SHA: ${{ needs.run_suite.outputs.head_sha }}
+          OUTCOME: ${{ needs.run_suite.outputs.pytest_outcome }}
+          JOB_RESULT: ${{ needs.run_suite.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SELECTION: ${{ inputs.selection }}
+          BACKEND: ${{ inputs.backend }}
+          K_EXPR: ${{ inputs.k }}
+          EXTRA_ARGS: ${{ inputs.extra_args }}
+        run: |
+          case "$OUTCOME" in
+            success) STATUS="✅ pytest passed" ;;
+            failure) STATUS="❌ pytest failed" ;;
+            *)       STATUS="⚠️ the suite did not finish (job: $JOB_RESULT); see the run log" ;;
+          esac
+          HEADER="$STATUS · backend \`$BACKEND\` · selection \`$SELECTION\`"
+          [ -n "$K_EXPR" ] && HEADER="$HEADER · \`-k $K_EXPR\`"
+          [ -n "$EXTRA_ARGS" ] && HEADER="$HEADER · \`$EXTRA_ARGS\`"
+          HEADER="$HEADER · commit ${HEAD_SHA:0:10} · [run]($RUN_URL) (mp4s, logs and result.json in its artifacts)"
+          mkdir -p outputs
+          python3 ci/.github/scripts/physics_gif_report.py \
+            --out outputs \
+            --dest gifs \
+            --base-url "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GIF_BRANCH}/pr-${PR}/${GITHUB_RUN_ID}" \
+            --report report.md \
+            --header "$HEADER"
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push GIFs to the ${{ env.GIF_BRANCH }} branch
+        if: hashFiles('gifs/**') != ''
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          REMOTE="https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git"
+          mkdir site && cd site && git init -q && git remote add origin "$REMOTE"
+          if git fetch -q --depth 1 origin "$GIF_BRANCH"; then
+            git checkout -q FETCH_HEAD
+          fi
+          # Keep only the latest run per PR (the sticky comment only shows that one), and keep the branch a single
+          # squashed commit so it does not grow every clone of the repo.
+          rm -rf "pr-${PR}"
+          mkdir -p "pr-${PR}/${GITHUB_RUN_ID}"
+          cp -r ../gifs/. "pr-${PR}/${GITHUB_RUN_ID}/"
+          printf '# Physics suite GIFs\n\nWritten by .github/workflows/physics_suite.yml: the latest run per PR. Do not push here.\n' > README.md
+          git checkout -q --orphan new
+          git add -A
+          git commit -q -m "Physics suite GIFs (latest: PR #${PR}, run ${GITHUB_RUN_ID})"
+          git push -q -f origin "new:refs/heads/${GIF_BRANCH}"
+
+      - name: Post PR comment
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: physics-suite
+          number: ${{ inputs.pr }}
+          path: report.md
