@@ -219,72 +219,85 @@ def build(scene, device, poses, face_groups, scene_count):
     int best = -1;
     bool tied = false;
     float u = 0.f, v = 0.f;
-    while (true) {
-        if (current.x >= 0) {
-            const float4* node = nodes + 4*current.x;
-            const float4 a = node[0], b = node[1], c = node[2], d = node[3];
-            float x = FLT_MAX, y = FLT_MAX;
-            bool left = mesh_query_ray_intersect_aabb(start,dir,inv,mesh_query_ray_use_fast_aabb(dir),
-                vec3(a.x-pad,a.y-pad,a.z-pad),vec3(b.x+pad,b.y+pad,b.z+pad),x) && x <= limit;
-            bool right = mesh_query_ray_intersect_aabb(start,dir,inv,mesh_query_ray_use_fast_aabb(dir),
-                vec3(c.x-pad,c.y-pad,c.z-pad),vec3(d.x+pad,d.y+pad,d.z+pad),y) && y <= limit;
-            if (left || right) {
-                const int2 l = make_int2(__float_as_int(a.w), __float_as_int(b.w));
-                const int2 r = make_int2(__float_as_int(c.w), __float_as_int(d.w));
-                bool near_left = left && (!right || x < y);
-                if (left && right)
-                    stack[size++] = near_left ? r : l;
-                current = near_left ? l : r;
-                continue;
-            }
-        } else if (first == -1) {
-            const auto instance = instances.data[~current.x];
-            base = size;
-            first = instance.first;
-            // Subtract before rotating so distant rooms don't require padding for two large rotated positions.
-            start = quat_rotate(instance.inverse_rotation, origin - instance.position);
-            pad = FLT_EPSILON * (instance.error_scale + 16.f * length(start));
-            dir = quat_rotate(instance.inverse_rotation, direction);
-            vec3 safe = mesh_query_ray_safe_dir(dir);
-            inv = vec3(1.f/safe[0], 1.f/safe[1], 1.f/safe[2]);
-            current = make_int2(instance.root, -1);
-            continue;
-        } else {
-            for (int i = 0; i < 2; ++i) {
-                int face = i == 0 ? ~current.x : current.y;
-                if (face < 0)
-                    break;
-                // Test world-space vertices with the same ray as wp.mesh_query_ray.
-                face += first;
-                const vec3* p = points.data + 3*face;
-                float t, a, b, sign;
-                vec3 normal;
-                if (intersect_ray_tri_woop(origin, direction, p[0], p[1], p[2], t, a, b, sign, &normal)
-                    && t >= 0.f && t <= limit) {
-                    if (t == limit) {
-                        tied = best >= 0;
-                        continue;
-                    }
-                    tied = false;
-                    if (any_hit)
-                        return vec4(t, a, b, __int_as_float(face));
-                    limit = t;
-                    best = face;
-                    u = a;
-                    v = b;
+    bool done = false;
+    while (!done) {
+        // Save one leaf per ray so neighboring lanes can test triangles together.
+        // Stop at a second leaf and resume there after testing the pending one.
+        int2 pending = make_int2(-1, -1);
+        do {
+            if (current.x >= 0) {
+                const float4* node = nodes + 4*current.x;
+                const float4 a = node[0], b = node[1], c = node[2], d = node[3];
+                float x = FLT_MAX, y = FLT_MAX;
+                bool left = mesh_query_ray_intersect_aabb(start,dir,inv,mesh_query_ray_use_fast_aabb(dir),
+                    vec3(a.x-pad,a.y-pad,a.z-pad),vec3(b.x+pad,b.y+pad,b.z+pad),x) && x <= limit;
+                bool right = mesh_query_ray_intersect_aabb(start,dir,inv,mesh_query_ray_use_fast_aabb(dir),
+                    vec3(c.x-pad,c.y-pad,c.z-pad),vec3(d.x+pad,d.y+pad,d.z+pad),y) && y <= limit;
+                if (left || right) {
+                    const int2 l = make_int2(__float_as_int(a.w), __float_as_int(b.w));
+                    const int2 r = make_int2(__float_as_int(c.w), __float_as_int(d.w));
+                    bool near_left = left && (!right || x < y);
+                    if (left && right)
+                        stack[size++] = near_left ? r : l;
+                    current = near_left ? l : r;
+                    continue;
                 }
+            } else if (first == -1) {
+                const auto instance = instances.data[~current.x];
+                base = size;
+                first = instance.first;
+                // Subtract before rotating so distant rooms don't require padding for two large rotated positions.
+                start = quat_rotate(instance.inverse_rotation, origin - instance.position);
+                pad = FLT_EPSILON * (instance.error_scale + 16.f * length(start));
+                dir = quat_rotate(instance.inverse_rotation, direction);
+                vec3 safe = mesh_query_ray_safe_dir(dir);
+                inv = vec3(1.f/safe[0], 1.f/safe[1], 1.f/safe[2]);
+                current = make_int2(instance.root, -1);
+                continue;
+            } else {
+                if (pending.x >= 0)
+                    break;
+                // Traversal may leave this instance before we test its triangles.
+                pending.x = first + (~current.x);
+                pending.y = current.y < 0 ? -1 : first + current.y;
+            }
+            if (!size) {
+                done = true;
+                break;
+            }
+            if (size <= base) {
+                first = -1;
+                pad = 0.f;
+                start = origin;
+                dir = direction;
+                inv = rcp;
+            }
+            current = stack[--size];
+        } while (__any_sync(__activemask(), pending.x < 0));
+
+        for (int i = 0; i < 2; ++i) {
+            const int face = i == 0 ? pending.x : pending.y;
+            if (face < 0)
+                break;
+            // Test world-space vertices with the same ray as wp.mesh_query_ray.
+            const vec3* p = points.data + 3*face;
+            float t, a, b, sign;
+            vec3 normal;
+            if (intersect_ray_tri_woop(origin, direction, p[0], p[1], p[2], t, a, b, sign, &normal)
+                && t >= 0.f && t <= limit) {
+                if (t == limit) {
+                    tied = best >= 0;
+                    continue;
+                }
+                tied = false;
+                if (any_hit)
+                    return vec4(t, a, b, __int_as_float(face));
+                limit = t;
+                best = face;
+                u = a;
+                v = b;
             }
         }
-        if (!size)
-            break;
-        if (size <= base) {
-            first = -1;
-            pad = 0.f;
-            start = origin;
-            dir = direction;
-            inv = rcp;
-        }
-        current = stack[--size];
     }
     return vec4(limit, u, v, __int_as_float(tied ? -2 : best));
 """)

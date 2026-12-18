@@ -1754,12 +1754,22 @@ def _make_render_kernel(
             tile_row = local // tile_layout[1]
             thread_x = local - tile_row * tile_layout[1]
         elif wp.static(interleave_camera_blocks):
-            # Cycle through camera groups between GPU blocks, keeping neighboring pixels in each warp.
             thread = wp.tid()
             camera_groups, row_threads, camera_threads = tile_layout[0], tile_layout[1], tile_layout[2]
             block = thread // RENDER_BLOCK_DIM
-            local_block = block // camera_groups
-            cam = block - local_block * camera_groups
+            if wp.static(packed):
+                # Keep nearby blocks on the same camera to reuse its mesh nodes in cache.
+                # The last group of blocks may be shorter for non-aligned image sizes.
+                blocks_per_camera = (camera_threads + RENDER_BLOCK_DIM - 1) // RENDER_BLOCK_DIM
+                band_size = wp.static(16)
+                band = block // (band_size * camera_groups)
+                offset = block - band * (band_size * camera_groups)
+                span = wp.min(band_size, blocks_per_camera - band * band_size)
+                cam = offset // span
+                local_block = band * band_size + offset - cam * span
+            else:
+                local_block = block // camera_groups
+                cam = block - local_block * camera_groups
             local = local_block * RENDER_BLOCK_DIM + thread % RENDER_BLOCK_DIM
             if local >= camera_threads:
                 return
