@@ -496,6 +496,8 @@ class DataPlaybackWrapper(DataWrapper):
             config["task"]["online_object_sampling"] = False
             # Don't use presampled robot pose
             config["task"]["use_presampled_robot_pose"] = False
+            # The recorded scene file holds the sampled task objects, which a category filter would drop
+            config["scene"]["load_object_categories"] = None
 
         # Because we're loading directly from the cached scene file, we need to disable any additional objects that are being added since
         # they will already be cached in the original scene file
