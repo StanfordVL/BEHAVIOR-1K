@@ -3,7 +3,10 @@ import logging
 import os
 import shutil
 import signal
+import subprocess
+import sys
 import tempfile
+import threading
 
 from omnigibson.controllers import REGISTERED_CONTROLLERS
 from omnigibson.envs import Environment
@@ -70,6 +73,35 @@ sim = None  # (this is a singleton so it's okay that it's global)
 tempdir = tempfile.mkdtemp()
 
 
+def beep():
+    """Play the ready chime on an interactive terminal, or ring its bell as a fallback."""
+    terminal = sys.stderr
+    if terminal is None or not terminal.isatty():
+        return
+
+    player = shutil.which("paplay") or shutil.which("pw-play") or shutil.which("aplay") or shutil.which("afplay")
+    if player is None:
+        print("\a", end="", file=terminal, flush=True)
+        return
+
+    def play():
+        try:
+            result = subprocess.run(
+                [player, os.path.join(root_path, "beep.wav")],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if result.returncode == 0:
+                return
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        print("\a", end="", file=terminal, flush=True)
+
+    threading.Thread(target=play, daemon=True).start()
+
+
 def clear(
     gravity=None,
     physics_dt=None,
@@ -122,6 +154,10 @@ def clear(
     # First let the simulator clear everything it owns.
     sim._partial_clear()
 
+    # Load-time caches (prepared asset files, mesh volume / COM, parent-frame poses) only skip repeated work, but must
+    # not outlive the scenes they were built for
+    _clear_load_caches()
+
     physics_backend.after_clear()
     sim = None
 
@@ -135,6 +171,17 @@ def clear(
     assert sim.device == init_kwargs["device"], (
         f"Device changed from {init_kwargs['device']} to {sim.device} after clear."
     )
+
+
+def _clear_load_caches():
+    """Empties the module-level caches that loading fills (see og.clear())"""
+    from omnigibson.objects import usd_object
+    from omnigibson.prims import xform_prim
+    from omnigibson.utils import usd_utils
+
+    usd_object._PREPARED_USDS.clear()
+    usd_utils._MESH_VOLUME_AND_COM.clear()
+    xform_prim._PARENT_POSES.clear()
 
 
 def cleanup(*args, **kwargs):
@@ -179,6 +226,7 @@ signal.signal(signal.SIGINT, shutdown_handler)
 __all__ = [
     "ALL_SENSOR_MODALITIES",
     "app",
+    "beep",
     "cleanup",
     "clear",
     "Environment",

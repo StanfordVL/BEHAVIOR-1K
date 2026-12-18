@@ -468,9 +468,35 @@ if [ "$OMNIGIBSON" = true ]; then
     python -m pip install --force-reinstall -U "coverage>=7.5" "llvmlite>=0.48,<0.49" "numba>=0.66,<0.67" "websockets>=15.0.1"
 
     # Override isaacsim-core's older newton pin; keep in sync with extras_require["newton"] in OmniGibson/setup.py
-    # Pin warp-lang to the omni.warp.core version Kit bundles (1.17.0): a newer pip warp (e.g. 1.19 via
-    # mujoco-warp>=1.15) gets mixed with Kit's copy at runtime and fails to import warp._src.apic.
-    python -m pip install "newton[sim]==1.7.0" "warp-lang==1.17.0"
+    # newton 1.9 needs warp-lang >= 1.19, newer than the omni.warp.core Kit bundles (1.17.0)
+    # Its mujoco-core shares the mujoco/ package dir with the older newton's mujoco, so remove that one first
+    python -m pip uninstall -y mujoco
+    python -m pip install "newton[sim]==1.9.0" "warp-lang==1.19.0"
+
+    # Packages the Newton-side render backends need (gm.RENDER_BACKEND = "gl", "warp" or "ovrtx"); keep in sync with
+    # extras_require["renderers"] in OmniGibson/setup.py. ovstage must match ovrtx's build: a mismatched pair segfaults
+    # while loading the stage, and ovstage>=0.3 renamed an open_usd argument newton still passes.
+    python -m pip install "pyglet>=2.1.6,<3" "OpenEXR>=3.3,<4" "ovrtx==0.4.1.364340" "ovstage==0.1.1.355824"
+
+    # CUDA build of Intel Open Image Denoise for the warp render backend, at the path warp_renderer/oidn_denoising.py
+    # loads by default (sys.prefix/opt; override with OIDN_LIBRARY). Optional: only the warp denoiser needs it, so a
+    # non-writable prefix (e.g. a system Python without a venv) or a failed download warns instead of aborting setup.
+    PY_PREFIX="$(python -c 'import sys; print(sys.prefix)')"
+    OIDN_DIR="$PY_PREFIX/opt"
+    if [ "$(uname -m)" = "x86_64" ] && [ ! -f "$OIDN_DIR/oidn-2.5.1.x86_64.linux/lib/libOpenImageDenoise.so.2" ]; then
+        if [ ! -w "$PY_PREFIX" ]; then
+            echo "WARNING: $PY_PREFIX is not writable; skipping Open Image Denoise (the warp render backend will run" \
+                 "without denoising unless OIDN_LIBRARY points to libOpenImageDenoise.so.2)"
+        else
+            echo "Installing Open Image Denoise 2.5.1 to $OIDN_DIR..."
+            if ! { mkdir -p "$OIDN_DIR" && \
+                   curl -fsSL https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz \
+                       | tar -xz -C "$OIDN_DIR"; }; then
+                echo "WARNING: could not install Open Image Denoise to $OIDN_DIR; the warp render backend will run" \
+                     "without denoising unless OIDN_LIBRARY points to libOpenImageDenoise.so.2"
+            fi
+        fi
+    fi
 
     echo "OmniGibson installation completed successfully!"
 fi
