@@ -231,7 +231,6 @@ jobs:
             physics-out/**/*.png
             physics-out/_timing.json
             OmniGibson/physics.xml
-          retention-days: 14
           if-no-files-found: warn
 
       - name: Remove scratch conda environment
@@ -282,7 +281,7 @@ jobs:
           EXTRA_ARGS: ${{ needs.parse.outputs.extra_args }}
         run: |
           case "$OUTCOME" in
-            success) STATUS="✅ pytest passed" ;;
+            success) STATUS="✅ pytest passed (information and video configurations never fail it: check the verdicts)" ;;
             failure) STATUS="❌ pytest failed" ;;
             *)       STATUS="⚠️ the suite did not finish (job: $JOB_RESULT); see the run log" ;;
           esac

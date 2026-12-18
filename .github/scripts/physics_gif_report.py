@@ -92,7 +92,7 @@ def main():
     ap.add_argument("--max-seconds", type=float, default=12.0)
     args = ap.parse_args()
 
-    rows, counts, n_gifs = [], Counter(), 0
+    rows, counts, n_gifs, errors = [], Counter(), 0, []
     for (case, config), repeats in sorted(collect(args.out).items()):
         verdict, wall = "NO_RESULT", None
         for k in sorted(repeats):
@@ -101,6 +101,9 @@ def main():
                 data = json.loads(res.read_text())
                 verdict = data.get("verdict", "NO_RESULT")
                 wall = (data.get("perf") or {}).get("wall_s")
+                err = [ln for ln in str(data.get("error") or "").splitlines() if ln.strip()]
+                if err:
+                    errors.append(f"- `{case}` `{config}`: `{err[-1].strip()[:300]}`")
                 break
         counts[verdict] += 1
         gif_cell = ""
@@ -125,6 +128,8 @@ def main():
         lines.append(" · ".join(f"{VERDICT_ICON.get(v, '❔')} {v}: {n}" for v, n in counts.most_common()))
         lines += ["", f"{len(rows)} configurations, {n_gifs} GIFs.", ""]
         lines += ["| case | configuration | verdict | wall | video |", "|---|---|---|---|---|", *rows]
+        if errors:
+            lines += ["", f"<details><summary>{len(errors)} runs raised an error</summary>", "", *errors, "", "</details>"]
     else:
         lines.append("No run outputs were found: the suite crashed before running anything, or the selection was empty.")
     args.report.write_text("\n".join(lines) + "\n")
