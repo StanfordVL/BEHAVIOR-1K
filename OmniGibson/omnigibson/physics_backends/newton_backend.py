@@ -13,7 +13,7 @@ import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
-from omnigibson.utils.usd_utils import _live_matrix_from_pose
+from omnigibson.utils.usd_utils import _apply_live_pose, _live_matrix_from_pose
 
 log = create_module_logger(module_name=__name__)
 
@@ -1340,6 +1340,8 @@ class NewtonBackend(PhysicsBackend):
         self._post_step_cb = None
         self._joint_break_cb = None
         self._path_body_map = {}
+        self._world_transform_attachments = (0, {})
+        self._world_transform_cache = None
         self._body_path_map = {}
         # Prim paths opted into contact reporting; RigidContactAPI rows are exactly these bodies, as on PhysX
         self._contact_reporting_paths = set()
@@ -1454,6 +1456,7 @@ class NewtonBackend(PhysicsBackend):
                 self.sim.stage.DefinePrim(prim_path, "Xform")
 
     def create_physics_context(self, physics_dt, rendering_dt, device):
+        self._world_transform_cache = None
         self._sim_context = StandaloneSimulationContext(
             backend=self,
             physics_dt=physics_dt,
@@ -1963,6 +1966,85 @@ class NewtonBackend(PhysicsBackend):
             ancestor_prim = ancestor_prim.GetParent()
         return raw_matrix
 
+    def get_world_transforms_with_scale(self, prims, body_q):
+        """Read world transforms from one Newton pose snapshot and USD transform cache."""
+        if self._rebuilding or self.is_stopped():
+            cache = lazy.pxr.UsdGeom.XformCache(lazy.pxr.Usd.TimeCode.Default())
+            return [cache.GetLocalToWorldTransform(prim) for prim in prims]
+
+        if self._world_transform_cache is None:
+            self._world_transform_cache = lazy.pxr.UsdGeom.XformCache(lazy.pxr.Usd.TimeCode.Default()), {}, {}, None
+        cache, authored_mounts, camera_offsets, batch = self._world_transform_cache
+        prims = tuple(prims)
+        body_count = len(body_q)
+        if batch is None or batch[0] != body_count or batch[1] != prims:
+            mounts, views = self._prepare_world_transform_batch(
+                prims, body_count, cache, authored_mounts, camera_offsets
+            )
+            batch = body_count, prims, mounts, views
+            self._world_transform_cache = cache, authored_mounts, camera_offsets, batch
+
+        _, _, mounts, views = batch
+        live_mounts = [
+            _apply_live_pose(transform, (body_q[index, :3], body_q[index, 3:])) for index, transform in mounts
+        ]
+        copy_matrix = lazy.pxr.Gf.Matrix4d
+        matrices = []
+        for mount, local in views:
+            if mount is None:
+                matrices.append(copy_matrix(local))
+            elif local is None:
+                matrices.append(live_mounts[mount])
+            else:
+                matrices.append(local * live_mounts[mount])
+        return matrices
+
+    def _prepare_world_transform_batch(self, prims, body_count, cache, authored_mounts, camera_offsets):
+        # Resolve mounts and camera offsets once per camera set and USD cache lifetime.
+        previous_count, previous_attachments = self._world_transform_attachments
+        if previous_count != body_count:
+            previous_attachments = {}
+        attachments = {}
+        stage = self.sim.stage
+        mount_slots = {}
+        mounts, views = [], []
+        for prim in prims:
+            path = prim.GetPath()
+            if path in previous_attachments:
+                attachment = previous_attachments[path]
+            else:
+                attachment = None
+                ancestor = prim
+                while ancestor and ancestor.IsValid():
+                    ancestor_path = ancestor.GetPath()
+                    index = self._path_body_map.get(ancestor_path.pathString)
+                    if index is not None and index < body_count:
+                        attachment = ancestor_path, index
+                        break
+                    ancestor = ancestor.GetParent()
+            attachments[path] = attachment
+            if attachment is None:
+                views.append((None, cache.GetLocalToWorldTransform(prim)))
+                continue
+
+            ancestor_path, index = attachment
+            if ancestor_path not in authored_mounts:
+                authored = cache.GetLocalToWorldTransform(stage.GetPrimAtPath(ancestor_path))
+                authored_mounts[ancestor_path] = authored.GetInverse(), lazy.pxr.Gf.Transform(authored)
+            inverse, transform = authored_mounts[ancestor_path]
+            if ancestor_path not in mount_slots:
+                mount_slots[ancestor_path] = len(mounts)
+                mounts.append((index, transform))
+            local = None
+            if path != ancestor_path:
+                offset_key = path, ancestor_path
+                if offset_key not in camera_offsets:
+                    camera_offsets[offset_key] = cache.GetLocalToWorldTransform(prim) * inverse
+                local = camera_offsets[offset_key]
+            views.append((mount_slots[ancestor_path], local))
+        self._world_transform_attachments = body_count, attachments
+        return mounts, views
+
     def get_local_transform_with_scale(self, prim_path):
         prim = self.sim.stage.GetPrimAtPath(prim_path)
         return lazy.pxr.UsdGeom.Xformable(prim).GetLocalTransformation(lazy.pxr.Usd.TimeCode.Default())
@@ -2104,6 +2186,8 @@ class NewtonBackend(PhysicsBackend):
             self._rebuilding = False
 
     def _on_usd_joint_changed(self, notice, stage):
+        # USD's transform cache does not invalidate itself when the stage changes.
+        self._world_transform_cache = None
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
@@ -2421,6 +2505,8 @@ class NewtonBackend(PhysicsBackend):
             self._joints_settle_steps_remaining = 1
 
         self._path_body_map = path_body_map
+        self._world_transform_attachments = (0, {})
+        self._world_transform_cache = None
         self._body_path_map = {idx: path for path, idx in path_body_map.items()}
         self._path_joint_map = path_joint_map
         self._path_cloth_particle_map = path_cloth_particle_map
