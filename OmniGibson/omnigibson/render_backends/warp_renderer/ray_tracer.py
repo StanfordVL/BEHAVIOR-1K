@@ -10,7 +10,7 @@ Geometry: three BVHs -- static triangles (built once), dynamic rigid-body triang
 lights plus a dome (constant or latitude-longitude texture). Materials: BEHAVIOR's baked VRay maps (diffuse, glossiness,
 metalness, normal, reflection), glass/water dielectrics, UsdPreviewSurface metals.
 
-Quality tiers (``preset``), all sharing one megakernel:
+Quality tiers (``preset``), all sharing one shading implementation:
 
 ``direct``  rl-tools-style: GGX + Lambert direct lighting from each light's centre with a hard shadow ray,
             constant ambient, one specular continuation (glass refraction / metal mirror). Deterministic.
@@ -1646,6 +1646,30 @@ def camera_media(
 
 
 @wp.struct
+class _PathState:
+    """An opaque ray that survived sampling and Russian roulette."""
+
+    origin: wp.vec3
+    direction: wp.vec3
+    throughput: wp.vec3
+    radiance: wp.vec3
+    # The second hit needs the ambient term. The third needs the sharp reflection weight instead.
+    ambient_or_sharp: wp.vec3
+    rng: wp.uint32
+    pixel: wp.int32
+    optical_primary: wp.bool
+    sharp_camera_ray: wp.bool
+    budget_opaque_reflection: wp.bool
+    layered_reflector: wp.bool
+
+
+@wp.struct
+class _PathQueues:
+    counts: wp.array(dtype=wp.int32)
+    paths: wp.array2d(dtype=_PathState)
+
+
+@wp.struct
 class _MixedRayImage:
     cfg: Settings
     cam_pos: wp.array(dtype=wp.vec3)
@@ -1681,7 +1705,12 @@ def _make_render_kernel(
     interleave_camera_blocks=False,
     mixed_resolutions=False,
     single_view=False,
+    bounce=None,
 ):
+    # A single launch follows the whole path unless we compact surviving rays between bounces.
+    resume = bounce is not None and bounce > 0
+    enqueue = bounce is not None and bounce < opaque_limit - 1
+    start_depth = bounce or 0
     packed = trace_ray is trace_packed
     scoped = trace_ray is trace_scene
     scene_type = PackedGeometry if packed else Geometry
@@ -1705,6 +1734,7 @@ def _make_render_kernel(
         uniform_tile_layout: wp.vec3i,
         image_jobs: wp.array(dtype=_MixedRayImage),
         image_blocks: wp.array(dtype=wp.vec2i),
+        queues: _PathQueues,
         uniform_radiance_out: wp.array3d(dtype=wp.vec3),
         uniform_albedo_out: wp.array3d(dtype=wp.vec3),
         uniform_normal_out: wp.array3d(dtype=wp.vec3),
@@ -1756,7 +1786,15 @@ def _make_render_kernel(
             max_opaque_bounces = cfg.max_opaque_bounces
             light_samples_bounce = cfg.light_samples_bounce
             light_samples = cfg.light_samples
-        if wp.static(mixed_resolutions):
+        if wp.static(resume):
+            slot = wp.tid()
+            if slot >= queues.counts[start_depth - 1]:
+                return
+            state = queues.paths[start_depth - 1, slot]
+            cam = state.pixel // (height * width)
+            px = state.pixel % width
+            py = (state.pixel // width) % height
+        elif wp.static(mixed_resolutions):
             camera_groups = tile_layout[0]
             local_block = block[1] // camera_groups
             cam = block[1] - local_block * camera_groups
@@ -1789,16 +1827,17 @@ def _make_render_kernel(
             thread_x = local - tile_row * row_threads
         else:
             cam, tile_row, thread_x = wp.tid()
-        pixel_in_tile = thread_x % RENDER_TILE_PIXELS
-        tile_width = wp.min(RENDER_TILE_WIDTH, RENDER_TILE_PIXELS >> camera_pack_shift)
-        tile_height = RENDER_TILE_HEIGHT
-        if camera_pack_shift > 0:
-            # One warp traces a small tile from each neighboring camera view.
-            cam = (cam << camera_pack_shift) + (pixel_in_tile >> (5 - camera_pack_shift))
-            if cam >= cam_pos.shape[0]:
-                return
-            pixel_in_tile &= (RENDER_TILE_PIXELS >> camera_pack_shift) - 1
-            tile_height = wp.max(1, tile_height >> camera_pack_shift)
+        if wp.static(not resume):
+            pixel_in_tile = thread_x % RENDER_TILE_PIXELS
+            tile_width = wp.min(RENDER_TILE_WIDTH, RENDER_TILE_PIXELS >> camera_pack_shift)
+            tile_height = RENDER_TILE_HEIGHT
+            if camera_pack_shift > 0:
+                # One warp traces a small tile from each neighboring camera view.
+                cam = (cam << camera_pack_shift) + (pixel_in_tile >> (5 - camera_pack_shift))
+                if cam >= cam_pos.shape[0]:
+                    return
+                pixel_in_tile &= (RENDER_TILE_PIXELS >> camera_pack_shift) - 1
+                tile_height = wp.max(1, tile_height >> camera_pack_shift)
         if wp.static(packed):
             scene = PackedGeometry(geo, stage.packed_nodes, stage.instances, stage.packed_roots, cfg.scene_indices[cam])
         elif wp.static(scoped):
@@ -1818,10 +1857,11 @@ def _make_render_kernel(
         if clamp < 0.0:
             clamp = wp.max(lights.region.max_luminance, cfg.ambient_fill)
         water_limit = cfg.indirect_water_limit * lights.region.max_luminance
-        px = (thread_x // RENDER_TILE_PIXELS) * tile_width + pixel_in_tile % tile_width
-        py = tile_row * tile_height + pixel_in_tile // tile_width
-        if px >= width or py >= height:
-            return
+        if wp.static(not resume):
+            px = (thread_x // RENDER_TILE_PIXELS) * tile_width + pixel_in_tile % tile_width
+            py = tile_row * tile_height + pixel_in_tile // tile_width
+            if px >= width or py >= height:
+                return
         seed_camera = wp.where(cfg.share_camera_seed, 0, cam)
         pixel_seed = (seed_camera * height + py) * width + px
         rng = wp.rand_init(cfg.seed, pixel_seed)
@@ -1887,7 +1927,28 @@ def _make_render_kernel(
                 budgeted_fraction = wp.vec3(0.0)
                 before_receiver = wp.vec3(0.0)
                 reflected_ambient = wp.vec3(0.0)
-            for depth in range(cfg.max_depth):
+            end_depth = cfg.max_depth
+            if wp.static(resume):
+                o = state.origin
+                d = state.direction
+                throughput = state.throughput
+                radiance = state.radiance
+                rng = state.rng
+                optical_primary = state.optical_primary
+                specular_path = int(0)
+                aov_done = int(1)
+                opaque_bounces = wp.int32(start_depth)
+                if wp.static(start_depth == 1):
+                    first_ambient = state.ambient_or_sharp
+                if wp.static(kit_reflection_budget):
+                    sharp_camera_ray = state.sharp_camera_ray
+                    budget_opaque_reflection = state.budget_opaque_reflection
+                    layered_reflector = state.layered_reflector
+                    if wp.static(start_depth == 2):
+                        sharp_fraction = state.ambient_or_sharp
+            if wp.static(enqueue):
+                end_depth = wp.min(cfg.max_depth, start_depth + 1)
+            for depth in range(start_depth, end_depth):
                 hit = trace_ray(scene, o, d, 1.0e4)
                 if depth == 1 and hit.geom >= 0 and hit.t < 0.7:
                     if transmittance_of(geo, mats, hit) < 0.5:
@@ -1981,7 +2042,7 @@ def _make_render_kernel(
                                 )
 
                 # ---- clear dielectric (glass, water): Fresnel split ----
-                if s.trans > 0.5:
+                if wp.static(not packed) and s.trans > 0.5:
                     if depth == 1 and mirror_glass_connection:
                         # Search for an emitter after the reflected ray interacts with the dielectric.
                         refracted_light_path = True
@@ -2374,6 +2435,26 @@ def _make_render_kernel(
                         throughput = throughput / q
                     o = s.p + s.ng * 2.0e-4
                     d = wi
+                    if wp.static(enqueue):
+                        if depth + 1 < cfg.max_depth:
+                            next_ray = _PathState()
+                            next_ray.origin = o
+                            next_ray.direction = d
+                            next_ray.throughput = throughput
+                            next_ray.radiance = radiance
+                            next_ray.rng = rng
+                            next_ray.pixel = (cam * height + py) * width + px
+                            next_ray.optical_primary = optical_primary
+                            next_ray.ambient_or_sharp = first_ambient
+                            if wp.static(kit_reflection_budget):
+                                next_ray.sharp_camera_ray = sharp_camera_ray
+                                next_ray.budget_opaque_reflection = budget_opaque_reflection
+                                next_ray.layered_reflector = layered_reflector
+                                if wp.static(start_depth == 1):
+                                    next_ray.ambient_or_sharp = sharp_fraction
+                            dest = wp.atomic_add(queues.counts, start_depth, 1)
+                            queues.paths[start_depth, dest] = next_ray
+                        break
                     continue
 
                 # ---- approximate indirect diffuse ----
@@ -2424,6 +2505,9 @@ def _make_render_kernel(
             total = total + radiance * path_weight
         inv = 1.0 / wp.float32(spp)
         radiance_out[cam, py, px] = total * inv
+        if wp.static(resume):
+            # The primary pass already wrote this pixel's denoising guides.
+            return
         albedo_out[cam, py, px] = aov_albedo * inv
         nl = wp.length(aov_normal)
         geometric_guide = wp.where(nl > 0.0, aov_normal / nl, wp.vec3(0.0))
@@ -2818,6 +2902,7 @@ class MixedRayBatch:
                 *self._first_inputs,
                 jobs,
                 blocks,
+                _PathQueues(),
             ],
             outputs=self._first_outputs,
             device=device,
@@ -2937,6 +3022,7 @@ class WarpRenderer:
         self.water_smooth = 3  # neighbour-averaging passes for inferred normals
         self.bake_seconds = 0.0
         self._buffers = {}
+        self._path_queues = _PathQueues()
         self._camera_wave_shape = None
         self._camera_wave_capacities = {}
         self._camera_wave_views = {}
@@ -3763,22 +3849,35 @@ class WarpRenderer:
         if mixed_ray_batch is not None:
             mixed_ray_batch.add(kernel_options, trace_inputs, trace_outputs)
         else:
-            wp.launch(
-                _make_render_kernel(**kernel_options),
-                dim=launch_dim,
-                inputs=[
-                    self._trace_geometry(kernel_options),
-                    self.mats,
-                    self.lights,
-                    self.grid,
-                    *trace_inputs,
-                    self._buffer("no_mixed_ray_jobs", (0,), _MixedRayImage),
-                    self._buffer("no_mixed_ray_blocks", (0,), wp.vec2i),
-                ],
-                outputs=trace_outputs,
-                device=dev,
-                block_dim=RENDER_BLOCK_DIM,
-            )
+            # Only opaque rigid paths can resume without a stack of refractive media.
+            # Reuse two queues across all camera shapes, sized for the largest active batch.
+            queues = self._path_queues
+            split = trace_ray is trace_packed and cfg.max_opaque_bounces == 3
+            pixels = n * width * height
+            if split:
+                if queues.paths is None or queues.paths.shape[1] < pixels:
+                    queues.counts = wp.empty(2, dtype=wp.int32, device=dev)
+                    queues.paths = wp.empty((2, pixels), dtype=_PathState, device=dev)
+                queues.counts.zero_()
+            inputs = [
+                self._trace_geometry(kernel_options),
+                self.mats,
+                self.lights,
+                self.grid,
+                *trace_inputs,
+                self._buffer("no_mixed_ray_jobs", (0,), _MixedRayImage),
+                self._buffer("no_mixed_ray_blocks", (0,), wp.vec2i),
+                queues,
+            ]
+            for bounce in range(3) if split else (None,):
+                wp.launch(
+                    _make_render_kernel(**kernel_options, bounce=bounce),
+                    dim=pixels if bounce else launch_dim,
+                    inputs=inputs,
+                    outputs=trace_outputs,
+                    device=dev,
+                    block_dim=RENDER_BLOCK_DIM,
+                )
         color = radiance
         if p["denoise"] > 0:
             a = self._buffer("tmp_a", shape, wp.vec3)

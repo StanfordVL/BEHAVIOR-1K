@@ -229,10 +229,22 @@ def build(scene, device, poses, face_groups, scene_count):
                 const float4* node = nodes + 4*current.x;
                 const float4 a = node[0], b = node[1], c = node[2], d = node[3];
                 float x = FLT_MAX, y = FLT_MAX;
-                bool left = mesh_query_ray_intersect_aabb(start,dir,inv,mesh_query_ray_use_fast_aabb(dir),
-                    vec3(a.x-pad,a.y-pad,a.z-pad),vec3(b.x+pad,b.y+pad,b.z+pad),x) && x <= limit;
-                bool right = mesh_query_ray_intersect_aabb(start,dir,inv,mesh_query_ray_use_fast_aabb(dir),
-                    vec3(c.x-pad,c.y-pad,c.z-pad),vec3(d.x+pad,d.y+pad,d.z+pad),y) && y <= limit;
+                // Test both child boxes against the current hit distance. Keep Warp's
+                // robust slab test for rays nearly parallel to a box face.
+                const bool fast = mesh_query_ray_use_fast_aabb(dir);
+                auto intersects = [&](float4 lo, float4 hi, float& t) {
+                    if (!fast)
+                        return mesh_query_ray_intersect_aabb(start, dir, inv, false,
+                            vec3(lo.x-pad,lo.y-pad,lo.z-pad), vec3(hi.x+pad,hi.y+pad,hi.z+pad), t) && t <= limit;
+                    float ax = (lo.x-pad-start[0])*inv[0], bx = (hi.x+pad-start[0])*inv[0];
+                    float ay = (lo.y-pad-start[1])*inv[1], by = (hi.y+pad-start[1])*inv[1];
+                    float az = (lo.z-pad-start[2])*inv[2], bz = (hi.z+pad-start[2])*inv[2];
+                    t = fmaxf(fminf(ax,bx), fmaxf(fminf(ay,by), fminf(az,bz)));
+                    float far = fminf(fmaxf(ax,bx), fminf(fmaxf(ay,by), fmaxf(az,bz)));
+                    return fmaxf(0.f, t) <= fminf(far, limit);
+                };
+                bool left = intersects(a, b, x);
+                bool right = intersects(c, d, y);
                 if (left || right) {
                     const int2 l = make_int2(__float_as_int(a.w), __float_as_int(b.w));
                     const int2 r = make_int2(__float_as_int(c.w), __float_as_int(d.w));
