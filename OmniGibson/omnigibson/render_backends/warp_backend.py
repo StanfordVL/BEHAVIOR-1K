@@ -328,7 +328,7 @@ class WarpRenderBackend(NullRenderBackend):
                 water_mesh = tuple(np.concatenate(arrays) for arrays in (points, indices, normals))
         had_water = self._renderer.w_mesh is not None
         if water_mesh is not None:
-            self._renderer.set_water(*water_mesh)
+            self._renderer.set_water(*water_mesh, spans=spans)
         elif had_water:
             self._renderer.set_water(None, None)
         if had_water != (self._renderer.w_mesh is not None):

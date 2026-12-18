@@ -8,7 +8,7 @@ import torch as th
 import warp as wp
 
 from omnigibson import lazy
-from omnigibson.render_backends.warp_renderer.ray_tracer import Geometry, Hit, camera_rotation, corner_pts, trace
+from omnigibson.render_backends.warp_renderer.ray_tracer import Geometry, Hit, camera_rotation, corner_pts, trace_camera
 from omnigibson.utils.constants import semantic_class_id_to_name, semantic_class_name_to_id
 
 DEPTH = "distance_to_camera"
@@ -37,6 +37,7 @@ class SegmentationFaces:
 
 @wp.struct
 class GeometryCamera:
+    scene_index: wp.int32
     origin: wp.vec3
     rotation: wp.mat33
     tan_half_fov: wp.float32
@@ -121,7 +122,9 @@ def _capture_geometry(
     direction = camera.rotation * camera_dir
     cos_theta = -camera_dir[2]
     start = camera.near / cos_theta
-    hit = trace(geo, camera.origin + start * direction, direction, (camera.far - camera.near) / cos_theta)
+    hit = trace_camera(
+        geo, camera.scene_index, camera.origin + start * direction, direction, (camera.far - camera.near) / cos_theta
+    )
     distance = wp.float32(wp.inf)
     if hit.geom >= 0:
         distance = (start + hit.t) * meters_per_unit
@@ -424,12 +427,13 @@ def capture_geometry_batch(renderer, cameras, resolution, modalities, clipping, 
     camera_buffer = None
     if len(cameras) == 1:
         camera = cameras[0]
+        view.scene_index = renderer.scene_index(camera.get("prim_path", ""))
         view.origin = wp.vec3(*camera["pos"])
         view.rotation = wp.mat33(*camera_rotation(camera).ravel())
         view.tan_half_fov = math.tan(math.radians(camera["fov"]) / 2)
         view.near, view.far = clipping[0]
     else:
-        camera_buffer = _camera_buffer(cameras, clipping, device)
+        camera_buffer = _camera_buffer(renderer, cameras, clipping, device)
     outputs = _geometry_outputs(math.prod(batch_shape), modalities, device)
     tile_columns = (width + _BATCH_TILE_WIDTH - 1) // _BATCH_TILE_WIDTH
     tile_rows = (height + _BATCH_TILE_HEIGHT - 1) // _BATCH_TILE_HEIGHT
@@ -453,9 +457,10 @@ def capture_geometry_batch(renderer, cameras, resolution, modalities, clipping, 
     return {name: buffer.reshape(batch_shape if name in modalities else (0, 0, 0)) for name, buffer in outputs.items()}
 
 
-def _camera_buffer(cameras, clipping, device):
+def _camera_buffer(renderer, cameras, clipping, device):
     # Fill the struct array by field so the entire batch needs only one upload.
     views = np.empty(len(cameras), dtype=_GEOMETRY_CAMERA_DTYPE)
+    views["scene_index"] = [renderer.scene_index(camera.get("prim_path", "")) for camera in cameras]
     views["origin"] = [camera["pos"] for camera in cameras]
     views["rotation"] = [camera_rotation(camera) for camera in cameras]
     views["tan_half_fov"] = [math.tan(math.radians(camera["fov"]) / 2) for camera in cameras]
@@ -527,7 +532,7 @@ def capture_geometry_mixed(renderer, cameras, resolutions, modalities, clipping,
             renderer.geo,
             faces if faces is not None else SegmentationFaces(),
             GeometryCamera(),
-            _camera_buffer(cameras, clipping, device),
+            _camera_buffer(renderer, cameras, clipping, device),
             layout,
             tiles,
             0,

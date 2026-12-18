@@ -235,5 +235,11 @@ def test_warp_batched_cameras_keep_scene_order():
             single, _ = env.external_sensors[scene]["top"].get_obs()
             for modality in image:
                 th.testing.assert_close(image[modality], single[modality])
+
+        # Move scene 0's camera directly above scene 1's box. The box must remain invisible to it.
+        camera = env.external_sensors[0]["top"]
+        camera.set_position_orientation(*env.external_sensors[1]["top"].get_position_orientation())
+        isolated, _ = camera.get_obs()
+        assert isolated["depth_linear"][36, 48].item() > 2.5
     finally:
         og.clear()

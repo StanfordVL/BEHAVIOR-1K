@@ -100,10 +100,20 @@ def _pack_nodes(handle: wp.uint64, top: bool, offset: int, nodes: wp.array(dtype
     _pack(handle, top, wp.tid(), offset, nodes, info)
 
 
+@wp.kernel(enable_backward=False)
+def _scene_roots(tree: wp.uint64, count: int, root: int, roots: wp.array(dtype=int)):
+    i = wp.tid()
+    if i == 0:
+        roots[i] = root
+    else:
+        # Packed node indices exclude the leaves at the beginning of Warp's tree.
+        roots[i] = wp.bvh_get_group_root(tree, i) - count
+
+
 class RigidBVH:
     """Refit the world tree while retaining one local tree per distinct set of vertices."""
 
-    def __init__(self, bodies, nodes, poses, info):
+    def __init__(self, bodies, nodes, poses, info, groups, scene_count):
         device = nodes.device
         self.nodes = nodes
         self.bodies = wp.array(bodies, dtype=_Body, device=device)
@@ -112,9 +122,13 @@ class RigidBVH:
         self.upper = wp.empty_like(self.lower)
         self._info = info
         self._update_bounds(poses)
-        self.tree = wp.Bvh(self.lower, self.upper, constructor="sah", leaf_size=1)
+        self.tree = wp.Bvh(
+            self.lower, self.upper, constructor="sah", leaf_size=1, groups=wp.array(groups, dtype=int, device=device)
+        )
         self._pack_tree()
         self.root, self.depth = map(int, info.numpy())
+        self.roots = wp.empty(scene_count + 1, dtype=int, device=device)
+        wp.launch(_scene_roots, len(self.roots), [self.tree.id, len(bodies), self.root, self.roots], device=device)
 
     def _update_bounds(self, poses):
         wp.launch(
@@ -135,10 +149,16 @@ class RigidBVH:
         self._pack_tree()
 
 
-def build(scene, device, poses):
+def build(scene, device, poses, face_groups, scene_count):
     """Return None for trees with leaf roots or more levels than the traversal stack supports."""
-    ranges = np.flatnonzero(np.r_[True, scene.d_body[1:] != scene.d_body[:-1], True])
+    boundary = (scene.d_body[1:] != scene.d_body[:-1]) | (face_groups[1:] != face_groups[:-1])
+    ranges = np.flatnonzero(np.r_[True, boundary, True])
     if len(ranges) < 3 or np.any(np.diff(ranges) <= 2):
+        return None
+
+    # Each scene needs an interior root. Shared geometry requires the regular multi-root query.
+    groups = face_groups[ranges[:-1]] // 2
+    if np.any(groups == 0) or np.any(np.bincount(groups, minlength=scene_count + 1)[1:] < 2):
         return None
 
     # Reserve one node per leaf as an upper bound. The first range holds the world tree.
@@ -177,7 +197,7 @@ def build(scene, device, poses):
         body.first = first
         body.root, body.center, body.extent = trees[key]
         bodies.append(body)
-    tree = RigidBVH(bodies, nodes, poses, info)
+    tree = RigidBVH(bodies, nodes, poses, info, groups, scene_count)
     if tree.root < 0 or tree.depth >= _DEPTH_LIMIT:
         return None
     return tree
