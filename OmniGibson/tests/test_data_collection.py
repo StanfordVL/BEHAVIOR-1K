@@ -365,6 +365,8 @@ def _get_test_cfg():
         "scene": {
             "type": "InteractiveTraversableScene",
             "scene_model": "Rs_int",
+            # Keep the scene small: the floors, plus the categories laying_wood_floors samples online
+            "load_object_categories": ["floors", "breakfast_table", "plywood", "hammer", "ripsaw", "pruner"],
         },
         "robots": [
             {
