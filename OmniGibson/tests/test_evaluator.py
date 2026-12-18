@@ -738,3 +738,45 @@ def test_task_metrics_are_isolated_by_instance_environment_accessor(monkeypatch)
     legacy_metric.step(shared_env, None, {}, 0.0, False, False, {})
     task.goal_options[0] = [[True, False]]
     assert legacy_metric.aggregate(shared_env)["q_score"]["final"] == 0.5
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf"), 1e40])
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_batched_evaluator_rejects_nonfinite_actions_before_step(invalid, prefetched):
+    actions = th.tensor([[invalid], [0.25]], dtype=th.float64)
+    evaluator = BatchedEvaluator.__new__(BatchedEvaluator)
+    evaluator.num_envs = 2
+    evaluator.policy = SimpleNamespace(forward=lambda obs: actions)
+    evaluator.instance_eval_states = [
+        SimpleNamespace(
+            env_accessor=SimpleNamespace(robot=SimpleNamespace(action_dim=1)), obs={"value": th.tensor([1.0])}
+        )
+        for _ in range(2)
+    ]
+    steps = []
+
+    def apply_actions(action_batch, active_env_indices):
+        steps.append((action_batch.cpu().clone(), active_env_indices))
+        return th.tensor([False, False]), th.tensor([False, False]), None
+
+    evaluator._apply_actions = apply_actions
+    result = evaluator._step_fn([0, 1], policy_result=actions if prefetched else None)
+    assert result.advanced
+    assert isinstance(result.failures[0], ValueError)
+    assert "non-finite" in str(result.failures[0])
+    assert len(steps) == 1
+    assert th.equal(steps[0][0], th.tensor([[0.0], [0.25]]))
+    assert steps[0][1] == [1]
+
+
+def test_batched_evaluator_does_not_step_when_every_action_is_nonfinite():
+    evaluator = BatchedEvaluator.__new__(BatchedEvaluator)
+    evaluator.num_envs = 1
+    evaluator.policy = SimpleNamespace()
+    evaluator.instance_eval_states = [
+        SimpleNamespace(env_accessor=SimpleNamespace(robot=SimpleNamespace(action_dim=1)))
+    ]
+    evaluator._apply_actions = lambda *args: pytest.fail("simulation should not step")
+    result = evaluator._step_fn([0], policy_result=th.tensor([[float("nan")]]))
+    assert not result.advanced
+    assert isinstance(result.failures[0], ValueError)
