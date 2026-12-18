@@ -1570,12 +1570,15 @@ def _make_render_kernel(
     split_primary_water=False,
     interleave_camera_blocks=False,
     mixed_resolutions=False,
+    single_view=False,
 ):
+    light_type = LightSet if single_view else wp.array(dtype=LightSet)
+
     @wp.kernel(enable_backward=False, cuda_max_registers=RENDER_MAX_REGISTERS, module="unique")
     def render_kernel(
         geo: Geometry,
         mats: Materials,
-        light_sets: wp.array(dtype=LightSet),
+        light_data: light_type,
         grid: ProbeGrid,
         uniform_cfg: Settings,
         uniform_cam_pos: wp.array(dtype=wp.vec3),
@@ -1615,7 +1618,7 @@ def _make_render_kernel(
             cam_pos, cam_rot, cam_tan = uniform_cam_pos, uniform_cam_rot, uniform_cam_tan
             initial_media, initial_media_count = uniform_initial_media, uniform_initial_media_count
             width, height, tile_layout = uniform_width, uniform_height, uniform_tile_layout
-            camera_pack_shift = uniform_camera_pack_shift
+            camera_pack_shift = 0 if wp.static(single_view) else uniform_camera_pack_shift
             radiance_out, albedo_out, normal_out = uniform_radiance_out, uniform_albedo_out, uniform_normal_out
             depth_out, reflection_id_out = uniform_depth_out, uniform_reflection_id_out
             filter_normal_out, gloss_out, marker_out = uniform_filter_normal_out, uniform_gloss_out, uniform_marker_out
@@ -1672,14 +1675,18 @@ def _make_render_kernel(
                 return
             pixel_in_tile &= (RENDER_TILE_PIXELS >> camera_pack_shift) - 1
             tile_height = wp.max(1, tile_height >> camera_pack_shift)
-        lights = light_sets[cfg.light_indices[cam]]
+        # The static expression lets Warp use the single camera's LightSet without copying it per pixel.
+        lights = light_data if wp.static(single_view) else light_data[cfg.light_indices[cam]]
+        if wp.static(single_view):
+            motion_start = 0
+        else:
+            motion_start = cam * cfg.motion_body_stride
+            if cfg.motion_body_offsets.shape[0] > 0:
+                motion_start = cfg.motion_body_offsets[cam]
         clamp = cfg.clamp
         if clamp < 0.0:
             clamp = wp.max(lights.max_luminance, cfg.ambient_fill)
         water_limit = cfg.indirect_water_limit * lights.max_luminance
-        motion_start = cam * cfg.motion_body_stride
-        if cfg.motion_body_offsets.shape[0] > 0:
-            motion_start = cfg.motion_body_offsets[cam]
         px = (thread_x // RENDER_TILE_PIXELS) * tile_width + pixel_in_tile % tile_width
         py = tile_row * tile_height + pixel_in_tile // tile_width
         if px >= width or py >= height:
@@ -3442,6 +3449,15 @@ class WarpRenderer:
         n = len(cameras)
         dev = self.device
         cfg.nested_media = cfg.indirect == 2 and self.closed_dielectrics >= 2
+        # A standalone camera can pass its room's lights directly to the kernel. Preloaded inputs
+        # can be slices of a larger batch or a replayed CUDA graph, so keep their device indices.
+        single_view = (
+            n == 1
+            and camera_inputs is None
+            and mixed_ray_batch is None
+            and not pack_camera_rays
+            and p.get("reflection_history_body_offsets") is None
+        )
         if camera_inputs is None:
             camera_inputs = self.prepare_camera_inputs(cameras, nested_media=cfg.nested_media)
         cam_pos, cam_rot, cam_tan, cfg.light_indices, initial_media, initial_media_count = camera_inputs
@@ -3519,6 +3535,7 @@ class WarpRenderer:
             marker_reflections=marker_reflections,
             split_primary_water=split_primary_water,
             interleave_camera_blocks=interleave_camera_blocks,
+            single_view=single_view,
         )
         trace_inputs = [
             cfg,
@@ -3536,13 +3553,16 @@ class WarpRenderer:
         if mixed_ray_batch is not None:
             mixed_ray_batch.add(kernel_options, trace_inputs, trace_outputs)
         else:
+            lights = self.light_sets
+            if single_view:
+                lights = self._light_sets[self._light_indices.get(_world_child(cameras[0]), 0)]
             wp.launch(
                 _make_render_kernel(**kernel_options),
                 dim=launch_dim,
                 inputs=[
                     self.geo,
                     self.mats,
-                    self.light_sets,
+                    lights,
                     self.grid,
                     *trace_inputs,
                     self._buffer("no_mixed_ray_jobs", (0,), _MixedRayImage),
