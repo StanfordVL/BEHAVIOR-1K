@@ -449,9 +449,7 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             bool: Whether this object should be loaded or not
         """
         # Check whether this is an agent and we allow agents
-        # Robots are saved with class_name "Robot" (REGISTERED_ROBOTS holds lowercase model names)
-        class_name = obj_info["class_name"]
-        return self._include_robots or not (class_name == "Robot" or class_name.lower() in REGISTERED_ROBOTS)
+        return self._include_robots or obj_info["class_name"] not in REGISTERED_ROBOTS
 
     def load(self, idx, **kwargs):
         """

@@ -365,7 +365,6 @@ def _get_test_cfg():
         "scene": {
             "type": "InteractiveTraversableScene",
             "scene_model": "Rs_int",
-            "load_object_categories": ["floors", "breakfast_table"],
         },
         "robots": [
             {
