@@ -328,7 +328,7 @@ class WarpRenderBackend(NullRenderBackend):
                 water_mesh = tuple(np.concatenate(arrays) for arrays in (points, indices, normals))
         had_water = self._renderer.w_mesh is not None
         if water_mesh is not None:
-            self._renderer.set_water(*water_mesh)
+            self._renderer.set_water(*water_mesh, spans=spans)
         elif had_water:
             self._renderer.set_water(None, None)
         if had_water != (self._renderer.w_mesh is not None):
@@ -814,6 +814,10 @@ class WarpRenderBackend(NullRenderBackend):
                     # Try a full-warp group only when there are several groups and a batch can hold one.
                     pack_sizes = (1, 4, 8, 32) if len(group) >= 128 and batch_size >= 32 else (1, 4, 8)
                     choices = [(pack, batch_size, False) for pack in pack_sizes]
+                    # Even without ray packing, a wider batch can avoid a small final batch.
+                    wider = _packed_batch_candidate(len(group), batch_size, 32)
+                    if wider != batch_size:
+                        choices.insert(0, (1, wider, False))
                     # Larger groups already align their batch size with the pack below.
                     if len(group) < 256:
                         for pack in pack_sizes:
