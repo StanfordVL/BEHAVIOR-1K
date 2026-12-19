@@ -197,12 +197,17 @@ def main():
 
     # Get robots from scene 0 (profiling always uses single scene)
     scene_robots = env.robots[0]
+    # Seed the random actions so every run drives the robot the same way
+    action_rng = th.Generator().manual_seed(0)
     for i in range(300):
         if args.robot:
             action_lo, action_hi = -0.3, 0.3
             env.step(
                 th.stack(
-                    [th.rand(robot.action_dim) * (action_hi - action_lo) + action_lo for robot in scene_robots]
+                    [
+                        th.rand(robot.action_dim, generator=action_rng) * (action_hi - action_lo) + action_lo
+                        for robot in scene_robots
+                    ]
                 ).flatten()
             )
         else:

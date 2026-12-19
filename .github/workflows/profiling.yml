@@ -18,7 +18,7 @@ concurrency:
 jobs:
   profile:
     name: "Profile: ${{ matrix.label }}"
-    runs-on: [self-hosted, linux, gpu, dataset-enabled]
+    runs-on: ${{ matrix.runs_on || fromJSON('["self-hosted", "linux", "gpu", "dataset-enabled"]') }}
 
     strategy:
       fail-fast: false
@@ -43,9 +43,10 @@ jobs:
             deep_profile: true
           # Scenes
           - name: scene-house
-            # Cap texture memory so the house fits on the runners' 11 GB GPUs (Kit's default budget is 60% of VRAM)
-            args: "-r 1 -s house_single_floor --texture-budget-gb 3"
+            args: "-r 1 -s house_single_floor"
             label: "house_single_floor + 1 Robot"
+            # The house runs out of memory on the 11 GB 2080 Tis; the titanrtx runners have 24 GB
+            runs_on: [self-hosted, linux, gpu, dataset-enabled, titanrtx]
           # Non-physics features (GPU dynamics)
           - name: feature-fluids
             args: "-g -r 1 -w"
