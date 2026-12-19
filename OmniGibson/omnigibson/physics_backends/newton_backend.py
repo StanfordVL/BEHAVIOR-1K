@@ -1307,6 +1307,9 @@ class NewtonBackend(PhysicsBackend):
     # Arm joints need more: 1e-2 let held objects slip in the hand and go NaN.
     _ARM_JOINT_ARMATURE_FLOOR = 1.0e-1
     _JOINT_FRICTION_FLOOR = 2.0e-1
+    # Disabled WELD equality slots preallocated on every rebuild for create_attachment_constraint() (by default two
+    # arms' worth of assisted grasps for two robots). Can be increased but requires a rebuild of the graph.
+    _MIN_ATTACHMENT_SLOTS = 4
 
     def __init__(self, sim=None):
         super().__init__(sim)
@@ -1387,6 +1390,8 @@ class NewtonBackend(PhysicsBackend):
         self._breakable_joints = {}
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
+        self._attachment_constraints = {}
+        self._attachment_slots = []
         self._mass_properties_dirty = False
         # Joint gains / limits / friction and body masses / COMs written since the last step, for the solver to pick up
         # (one notify for all)
@@ -1405,6 +1410,7 @@ class NewtonBackend(PhysicsBackend):
         # sync_to_render_layer()'s per-body cache, rebuilt whenever the model generation changes
         self._render_sync_cache = None
         self._render_sync_generation = None
+        self._attachment_slot_count = self._MIN_ATTACHMENT_SLOTS
         self._warned_cpu_device = False
 
     def enable_contact_reporting(self, prim):
@@ -2504,6 +2510,34 @@ class NewtonBackend(PhysicsBackend):
         if self._breakable_joints:
             self._joints_settle_steps_remaining = 1
 
+        # Drop attachments whose bodies are gone (e.g. the robot was removed mid-grasp), so that they neither hold a
+        # slot nor weld whatever is later added at the same prim paths.
+        for handle in [
+            h
+            for h, spec in self._attachment_constraints.items()
+            if spec["body0"] not in path_body_map or spec["body1"] not in path_body_map
+        ]:
+            log.warning(f"Dropping attachment constraint {handle}: its bodies are no longer in the scene.")
+            del self._attachment_constraints[handle]
+
+        # Allocate slots for create_attachment_constraint() so that we don't require a rebuild later. Grow
+        # geometrically so that each attachment past the pool doesn't cost another rebuild.
+        if len(self._attachment_constraints) > self._attachment_slot_count:
+            self._attachment_slot_count = max(2 * self._attachment_slot_count, len(self._attachment_constraints))
+        self._attachment_slots = []
+        if builder.body_count > 0:
+            for _ in range(self._attachment_slot_count):
+                slot = builder.add_custom_values(
+                    **{
+                        "mujoco:equality_constraint_type": int(newton.solvers.SolverMuJoCo.EqType.WELD),
+                        "mujoco:equality_constraint_body1": -1,
+                        "mujoco:equality_constraint_body2": 0,
+                        "mujoco:equality_constraint_enabled": False,
+                        "mujoco:equality_constraint_label": "og_attachment_slot",
+                    }
+                )
+                self._attachment_slots.append(slot["mujoco:equality_constraint_type"])
+
         self._path_body_map = path_body_map
         self._world_transform_attachments = (0, {})
         self._world_transform_cache = None
@@ -2938,6 +2972,8 @@ class NewtonBackend(PhysicsBackend):
             )
 
         self._elevate_low_friction_geom_priority(low_friction_body_idx)
+        # Re-apply any attachment constraints that were live before this rebuild onto the fresh pool.
+        self._sync_attachment_slots()
         self._fix_cross_object_constraint_frames()
 
         for handle in self._articulation_handles.values():
@@ -4462,11 +4498,154 @@ class NewtonBackend(PhysicsBackend):
         force = _wp_to_torch(self._contact_report_contacts.force)[:n, :3]
         return shape0, shape1, force
 
+    def create_attachment_constraint(
+        self,
+        prim_path,
+        joint_type,
+        body0,
+        body1,
+        joint_frame_in_parent_frame_pos,
+        joint_frame_in_parent_frame_quat,
+        joint_frame_in_child_frame_pos,
+        joint_frame_in_child_frame_quat,
+    ):
+        """
+        Assisted grasping attaches and detaches objects many times per episode. The base implementation's
+        USD joint would trigger a full model rebuild each time (see _on_usd_joint_changed()), so instead
+        this uses one of the model's preallocated slots onto (body0, body1).
+
+        Returns @prim_path as the handle; no USD prim is created.
+        """
+        assert joint_type in ("FixedJoint", "SphericalJoint"), f"Unsupported attachment joint type: {joint_type}"
+        # The joint frames follow USD's convention of being expressed in each body's *scaled* local frame,
+        # whereas MuJoCo's weld anchors live in the unscaled body frame.
+        parent_quat = th.as_tensor(joint_frame_in_parent_frame_quat, dtype=th.float32).cpu()
+        child_quat = th.as_tensor(joint_frame_in_child_frame_quat, dtype=th.float32).cpu()
+        self._attachment_constraints[prim_path] = {
+            "body0": body0,
+            "body1": body1,
+            "anchor0": th.as_tensor(joint_frame_in_parent_frame_pos, dtype=th.float32).cpu() * self._body_scale(body0),
+            "anchor1": th.as_tensor(joint_frame_in_child_frame_pos, dtype=th.float32).cpu() * self._body_scale(body1),
+            # Orientation of body1 relative to body0 implied by both sides' joint frames coinciding.
+            "rel_quat": T.quat_multiply(parent_quat, T.quat_inverse(child_quat)),
+            "torquescale": 1.0 if joint_type == "FixedJoint" else 0.0,
+        }
+        if len(self._attachment_constraints) > len(self._attachment_slots):
+            # Pool exhausted -- grow it with a rebuild, which step_physics_once() runs before the next step.
+            self._joints_dirty = True
+        else:
+            self._sync_attachment_slots()
+        return prim_path
+
+    def remove_attachment_constraint(self, handle):
+        if self._attachment_constraints.pop(handle, None) is not None:
+            self._sync_attachment_slots()
+
     def _body_scale(self, prim_path):
         from pxr import Gf
 
         scale = Gf.Transform(raw_world_transform(self.sim.stage.GetPrimAtPath(prim_path))).GetScale()
         return th.tensor(tuple(scale), dtype=th.float32)
+
+    def _mujoco_view_index_maps(self, solver):
+        """
+        Returns:
+            None or 2-tuple: global -> local index functions (-1 if not visible) for equality-constraint rows and
+                bodies in the model @solver reads, or None if they cannot be resolved
+        """
+        if solver.model is self._model:
+            identity = lambda idx: idx
+            return identity, identity
+        # SolverCoupledProxy's MuJoCo entry reads a (possibly compacted) view of the model. Newton has no public
+        # accessor for the entry's index maps.
+        entry = getattr(self._solver, "_entries", {}).get("mjc")
+        eq_local_to_global = (
+            None if entry is None else entry.attribute_local_to_global.get("mujoco:equality_constraint")
+        )
+        if entry is None or eq_local_to_global is None:
+            return None
+        eq_lookup = {int(g): local for local, g in enumerate(eq_local_to_global.numpy().tolist())}
+        body_lookup = entry.body_global_to_local.numpy()
+
+        def body_global_to_local(idx):
+            if not 0 <= idx < len(body_lookup):
+                return idx
+            # A body outside the view is missing (-2), not the world (-1)
+            local = int(body_lookup[idx])
+            return local if local >= 0 else -2
+
+        return lambda idx: eq_lookup.get(int(idx), -1), body_global_to_local
+
+    def _sync_attachment_slots(self):
+        """Writes every live attachment constraint onto the current model's slot pool (in insertion order)
+        and disables the rest.
+        """
+        solver = self._get_mujoco_solver()
+        if solver is None or not self._attachment_slots or solver.mjw_model is None:
+            return
+        import newton
+
+        index_maps = self._mujoco_view_index_maps(solver)
+        if index_maps is None:
+            if self._attachment_constraints:
+                log.warning(
+                    "Cannot map attachment slots into the coupled MuJoCo view; ignoring attachment constraints."
+                )
+            return
+        eq_global_to_local, body_global_to_local = index_maps
+
+        # The solver's maps and arrays use its own model's numbering: a coupled view's when fluid is present
+        eq_map = _wp_to_torch(solver.mjc_eq_to_newton_eq)[0].tolist()
+        local_to_mjc_eq = {int(n): i for i, n in enumerate(eq_map) if n >= 0}
+        body_map = _wp_to_torch(solver.mjc_body_to_newton)[0].tolist()
+        local_to_mjc_body = {int(n): i for i, n in enumerate(body_map)}
+        local_to_mjc_body[-1] = 0
+
+        def mjc_body(prim_path):
+            return local_to_mjc_body.get(body_global_to_local(self._path_body_map.get(prim_path, -2)))
+
+        # The arrays SolverMuJoCo reads; a coupled view holds its own copies of the parent model's
+        attrs = solver.model.mujoco
+        eq_obj1id = solver.mjw_model.eq_obj1id.numpy()
+        eq_obj2id = solver.mjw_model.eq_obj2id.numpy()
+        anchor = attrs.equality_constraint_anchor.numpy()
+        relpose = attrs.equality_constraint_relpose.numpy()
+        torquescale = attrs.equality_constraint_torquescale.numpy()
+        enabled = attrs.equality_constraint_enabled.numpy()
+
+        specs = list(self._attachment_constraints.items())
+        for i, global_slot in enumerate(self._attachment_slots):
+            slot = eq_global_to_local(global_slot)
+            if slot < 0:
+                continue
+            enabled[slot] = False
+            mjc_eq = local_to_mjc_eq.get(slot)
+            if mjc_eq is None or i >= len(specs):
+                continue
+            handle, spec = specs[i]
+            mjc_body0 = mjc_body(spec["body0"])
+            mjc_body1 = mjc_body(spec["body1"])
+            if mjc_body0 is None or mjc_body1 is None:
+                log.warning(f"Attachment constraint {handle} references a body missing from the model; skipping.")
+                continue
+            # MuJoCo weld: obj1's anchor is relpose's translation, obj2's anchor is eq anchor, and
+            # relpose's rotation is obj2's orientation in obj1's frame.
+            eq_obj1id[mjc_eq] = mjc_body0
+            eq_obj2id[mjc_eq] = mjc_body1
+            anchor[slot] = spec["anchor1"].numpy()
+            relpose[slot] = th.cat([spec["anchor0"], spec["rel_quat"]]).numpy()
+            torquescale[slot] = spec["torquescale"]
+            enabled[slot] = True
+
+        solver.mjw_model.eq_obj1id.assign(eq_obj1id)
+        solver.mjw_model.eq_obj2id.assign(eq_obj2id)
+        attrs.equality_constraint_anchor.assign(anchor)
+        attrs.equality_constraint_relpose.assign(relpose)
+        attrs.equality_constraint_torquescale.assign(torquescale)
+        attrs.equality_constraint_enabled.assign(enabled)
+        solver.notify_model_changed(newton.ModelFlags.CONSTRAINT_PROPERTIES)
+        # Matches _notify_dof_properties_changed(): don't replay a graph captured before a notify.
+        self._step_graphs = {}
 
     def _fix_cross_object_constraint_frames(self):
         solver = self._get_mujoco_solver()
@@ -4499,8 +4678,17 @@ class NewtonBackend(PhysicsBackend):
         eq_obj1id = _wp_to_torch(model.eq_obj1id)
         eq_obj2id = _wp_to_torch(model.eq_obj2id)
         body_map = _wp_to_torch(solver.mjc_body_to_newton)[0]
+        # Attachment slots are retargeted at runtime, so they must not shadow the USD joints' rows
+        slot_rows = set()
+        index_maps = self._mujoco_view_index_maps(solver) if self._attachment_slots else None
+        if index_maps is not None:
+            slot_eqs = {index_maps[0](slot) for slot in self._attachment_slots} - {-1}
+            eq_map = _wp_to_torch(solver.mjc_eq_to_newton_eq)[0].tolist()
+            slot_rows = {i for i, n in enumerate(eq_map) if n in slot_eqs}
         pairs = {}
         for i in range(eq_obj1id.shape[0]):
+            if i in slot_rows:
+                continue
             nb0 = int(body_map[int(eq_obj1id[i])])
             nb1 = int(body_map[int(eq_obj2id[i])])
             pairs[(nb0, nb1)] = i
