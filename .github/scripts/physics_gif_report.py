@@ -3,31 +3,33 @@
 Layout read (see OmniGibson/tests/physics/README.md, "Outputs"):
     <out>/<case>/<case>/main_<backend>/<params>/r<repeat>/result.json, rgb.mp4, particles.mp4, ...
 
-One row per configuration, from its first repeat that has a result. The GIF comes from rgb.mp4 (rendered video
-configurations) or else particles.mp4 (particle plots), from the first repeat that has one. GIFs are written to
+One row per configuration, judged over all its repeats exactly as the pytest test is: the configuration's expectation
+(gate / negative control / info) comes from <plan>/summary.json, the judgement from the tested commit's
+_lib/suite_policy.group_outcome (--suite-policy). The GIF comes from rgb.mp4 (rendered video configurations) or else
+particles.mp4 (particle plots), from the first repeat that has one. GIFs are written to
 <dest>/<case>/<config>.gif and referenced in the report as <base-url>/<case>/<config>.gif.
 """
 
 import argparse
+import importlib.util
 import json
 import re
 import subprocess
 from collections import Counter
 from pathlib import Path
 
-VERDICT_ICON = {
-    "PASS": "✅",
-    "XFAIL": "🟡",
-    "CAUGHT": "✅",
-    "NOT_INFORMATIVE": "🟡",
-    "FAIL": "❌",
-    "XPASS": "❌",
-    "FLAKY": "❌",
-    "INVALID": "⚠️",
-    "ERROR": "💥",
-    "NOT_MEASURED": "⚠️",
-    "UNJUDGED": "⚠️",
+COMMENT_LIMIT = 65000  # GitHub rejects comments above 65536 characters
+
+# How pytest treats a configuration's outcome (tests/physics/physics_utils.check_outcome)
+PYTEST_OUTCOME = {
+    "PASS": "passed",
+    "CAUGHT": "passed",
+    "INFO": "passed",
+    "XFAIL": "xfailed",
+    "NOT_INFORMATIVE": "xfailed",
 }
+OUTCOME_ICON = {"passed": "✅", "xfailed": "🟡", "failed": "❌"}
+EXPECT_LABEL = {"pass": "gate", "fail": "negative control", "info": "info"}
 
 
 def duration_s(mp4):
@@ -64,25 +66,34 @@ def to_gif(mp4, gif, width, fps, max_s):
     return speed
 
 
+def load_policy(path):
+    spec = importlib.util.spec_from_file_location("suite_policy", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def collect(out):
-    """{(case, config): {repeat index: run_dir}} for every run directory under @out."""
+    """{(case, config): {"expect", "fail_rules", "runs": {repeat: run_dir}}} from every <plan>/summary.json under @out
+    (run_suite layout: <plan>/<case>/main_<backend>/<params>/r<k>), so the root of @out does not matter."""
     configs = {}
-    for f in list(out.rglob("result.json")) + list(out.rglob("*.mp4")):
-        run_dir = f.parent
-        m = re.fullmatch(r"r(\d+)", run_dir.name)
-        if not m:
-            continue
-        # <case>/<case>/main_<backend>/<params>/r<k>: read from the run dir up, so the root of @out does not matter
-        params_dir, backend_dir = run_dir.parent, run_dir.parent.parent
-        case = backend_dir.parent.name
-        config = f"{backend_dir.name.removeprefix('main_')}/{params_dir.name}"
-        configs.setdefault((case, config), {})[int(m.group(1))] = run_dir
+    for summary in out.rglob("summary.json"):
+        for row in json.loads(summary.read_text()):
+            run_id = row["run_id"]  # <case>/main_<backend>/<params>/r<k>
+            base, rep = run_id.rsplit("/", 1)
+            case, backend, params = base.split("/", 2)
+            c = configs.setdefault(
+                (case, f"{backend.removeprefix('main_')}/{params}"),
+                {"expect": row.get("expect", "pass"), "fail_rules": row.get("fail_rules") or [], "runs": {}},
+            )
+            c["runs"][int(rep.lstrip("r"))] = summary.parent / row["dir"]
     return configs
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, type=Path, help="the suite's --physics-out directory")
+    ap.add_argument("--suite-policy", type=Path, help="tests/physics/_lib/suite_policy.py of the tested commit")
     ap.add_argument("--dest", required=True, type=Path, help="where to write the GIFs")
     ap.add_argument("--base-url", required=True, help="URL the GIFs will be served under (dest's root)")
     ap.add_argument("--report", required=True, type=Path, help="markdown report to write")
@@ -91,24 +102,31 @@ def main():
     ap.add_argument("--fps", type=int, default=10)
     ap.add_argument("--max-seconds", type=float, default=12.0)
     args = ap.parse_args()
+    policy = load_policy(args.suite_policy) if args.suite_policy and args.suite_policy.exists() else None
 
     rows, counts, n_gifs, errors = [], Counter(), 0, []
-    for (case, config), repeats in sorted(collect(args.out).items()):
-        verdict, wall = "NO_RESULT", None
-        for k in sorted(repeats):
-            res = repeats[k] / "result.json"
-            if res.exists():
-                data = json.loads(res.read_text())
-                verdict = data.get("verdict", "NO_RESULT")
-                wall = (data.get("perf") or {}).get("wall_s")
+    for (case, config), c in sorted(collect(args.out).items()):
+        results, wall = [], 0.0
+        for k in sorted(c["runs"]):
+            res = c["runs"][k] / "result.json"
+            data = json.loads(res.read_text()) if res.exists() else None
+            results.append(data)
+            if data:
+                wall += (data.get("perf") or {}).get("wall_s") or 0.0
                 err = [ln for ln in str(data.get("error") or "").splitlines() if ln.strip()]
                 if err:
-                    errors.append(f"- `{case}` `{config}`: `{err[-1].strip()[:300]}`")
-                break
-        counts[verdict] += 1
+                    errors.append(f"- `{case}` `{config}` r{k}: `{err[-1].strip()[:300]}`")
+        if policy:
+            g = policy.group_outcome(c["expect"], c["fail_rules"], results)
+            verdict, outcome = g["verdict"], PYTEST_OUTCOME.get(g["outcome"], "failed")
+        else:  # no suite_policy: the first run's verdict, as for a gate
+            verdict = next(((r or {}).get("verdict") for r in results if r), "NO_RESULT")
+            outcome = PYTEST_OUTCOME.get(verdict, "failed")
+        counts[outcome] += 1
         gif_cell = ""
-        for k in sorted(repeats):
-            mp4 = next((repeats[k] / n for n in ("rgb.mp4", "particles.mp4") if (repeats[k] / n).exists()), None)
+        for k in sorted(c["runs"]):
+            run_dir = c["runs"][k]
+            mp4 = next((run_dir / n for n in ("rgb.mp4", "particles.mp4") if (run_dir / n).exists()), None)
             if mp4 is None:
                 continue
             name = re.sub(r"[^A-Za-z0-9._=+-]+", "_", config) + ".gif"
@@ -118,21 +136,36 @@ def main():
                 note = f"<br><sub>{mp4.stem}, r{k}{f', {speed:.1f}x speed' if speed > 1.01 else ''}</sub>"
                 gif_cell = f'<img src="{args.base_url}/{case}/{name}" width="{args.width}">{note}'
             break
-        wall_cell = f"{wall:.0f} s" if isinstance(wall, (int, float)) else ""
-        rows.append(f"| `{case}` | `{config}` | {VERDICT_ICON.get(verdict, '❔')} {verdict} | {wall_cell} | {gif_cell} |")
+        runs = f" ({len(results)} runs)" if len(results) > 1 else ""
+        row = (
+            f"| `{case}` | `{config}` | {EXPECT_LABEL.get(c['expect'], c['expect'])} | {OUTCOME_ICON[outcome]} "
+            f"{verdict}{runs} | {f'{wall:.0f} s' if wall else ''} | {gif_cell} |"
+        )
+        rows.append((outcome != "failed", case, row))  # failures first
 
     lines = ["## Physics suite results", ""]
     if args.header:
         lines += [args.header, ""]
     if rows:
-        lines.append(" · ".join(f"{VERDICT_ICON.get(v, '❔')} {v}: {n}" for v, n in counts.most_common()))
-        lines += ["", f"{len(rows)} configurations, {n_gifs} GIFs.", ""]
-        lines += ["| case | configuration | verdict | wall | video |", "|---|---|---|---|---|", *rows]
+        lines.append(
+            " · ".join(f"{OUTCOME_ICON[o]} {o}: {counts[o]}" for o in ("passed", "xfailed", "failed") if counts[o])
+            + f" ({len(rows)} configurations, {n_gifs} GIFs; outcomes as pytest counts them)"
+        )
+        lines += ["", "| case | configuration | kind | verdict | wall | video |", "|---|---|---|---|---|---|"]
+        lines += [r for *_, r in sorted(rows)]
         if errors:
-            lines += ["", f"<details><summary>{len(errors)} run{'s' * (len(errors) != 1)} raised an error</summary>", "", *errors, "", "</details>"]
+            n = len(errors)
+            lines += ["", f"<details><summary>{n} run{'s' * (n != 1)} raised an error</summary>", "", *errors]
+            lines += ["", "</details>"]
     else:
-        lines.append("No run outputs were found: the suite crashed before running anything, or the selection was empty.")
-    args.report.write_text("\n".join(lines) + "\n")
+        lines.append(
+            "No run outputs were found: the suite crashed before running anything, or the selection was empty."
+        )
+    text = "\n".join(lines) + "\n"
+    if len(text) > COMMENT_LIMIT:
+        note = "\n\n**Truncated** (GitHub's comment size limit): the full report is in the run's summary.\n"
+        text = text[: COMMENT_LIMIT - len(note)].rsplit("\n", 1)[0] + note
+    args.report.write_text(text)
     print(f"{len(rows)} configurations, {n_gifs} GIFs -> {args.dest}")
 
 

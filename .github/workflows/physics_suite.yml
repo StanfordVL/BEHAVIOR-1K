@@ -242,6 +242,7 @@ jobs:
             physics-out/**/*.png
             physics-out/_timing.json
             OmniGibson/physics.xml
+            OmniGibson/tests/physics/_lib/suite_policy.py
           if-no-files-found: warn
 
       - name: Remove scratch conda environment
@@ -303,6 +304,7 @@ jobs:
           mkdir -p outputs
           python3 ci/.github/scripts/physics_gif_report.py \
             --out outputs \
+            --suite-policy outputs/OmniGibson/tests/physics/_lib/suite_policy.py \
             --dest gifs \
             --base-url "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GIF_BRANCH}/pr-${PR}/${GITHUB_RUN_ID}" \
             --report report.md \
