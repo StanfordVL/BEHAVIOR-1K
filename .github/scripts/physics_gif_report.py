@@ -138,7 +138,7 @@ def main():
             break
         runs = f" ({len(results)} runs)" if len(results) > 1 else ""
         row = (
-            f"| `{case}` | `{config}` | {EXPECT_LABEL.get(c['expect'], c['expect'])} | {OUTCOME_ICON[outcome]} "
+            f"| `{case}` | `{config}` | {EXPECT_LABEL.get(c['expect'], c['expect'])} | {'ℹ️' if c['expect'] == 'info' else OUTCOME_ICON[outcome]} "
             f"{verdict}{runs} | {f'{wall:.0f} s' if wall else ''} | {gif_cell} |"
         )
         rows.append((outcome != "failed", case, row))  # failures first
@@ -149,7 +149,7 @@ def main():
     if rows:
         lines.append(
             " · ".join(f"{OUTCOME_ICON[o]} {o}: {counts[o]}" for o in ("passed", "xfailed", "failed") if counts[o])
-            + f" ({len(rows)} configurations, {n_gifs} GIFs; outcomes as pytest counts them)"
+            + f" ({len(rows)} configurations, {n_gifs} GIFs; as pytest counts them: ℹ️ info configurations never fail)"
         )
         lines += ["", "| case | configuration | kind | verdict | wall | video |", "|---|---|---|---|---|---|"]
         lines += [r for *_, r in sorted(rows)]
