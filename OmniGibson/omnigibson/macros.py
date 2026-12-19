@@ -188,6 +188,12 @@ gm.PHYSICS_BACKEND = os.getenv("OMNIGIBSON_PHYSICS_BACKEND") or "physx"
 # See omnigibson.render_backends.SUPPORTED_BACKEND_COMBINATIONS for compatible physics backends.
 gm.RENDER_BACKEND = os.getenv("OMNIGIBSON_RENDER_BACKEND") or "kit"
 
+# TEMPORARY, until Newton fixes it (physics_backends/newton_convex_manifold_fix.py): Newton >= 1.8 gives an object
+# resting on a beveled convex collision piece (e.g. a table top) one contact point instead of a face manifold
+_convex_fix = os.getenv("OMNIGIBSON_NEWTON_CONVEX_MANIFOLD_WORKAROUND", "True")
+gm.NEWTON_CONVEX_MANIFOLD_WORKAROUND = _convex_fix.lower() in ("true", "1", "t")
+del _convex_fix
+
 # Whether the Newton backend replays its physics substep from a captured CUDA graph (GPU only)
 gm.USE_NEWTON_STEP_GRAPH = os.getenv("OMNIGIBSON_NEWTON_STEP_GRAPH", "True").lower() in ("true", "1", "t")
 

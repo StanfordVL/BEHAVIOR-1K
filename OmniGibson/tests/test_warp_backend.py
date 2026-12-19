@@ -181,3 +181,59 @@ def test_warp_preserves_linear_omnipbr_diffuse_constant():
     UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
 
     assert extract_scene(stage, []).materials[0].base_color == pytest.approx(color)
+
+
+def test_warp_batched_cameras_keep_scene_order():
+    camera = {
+        "sensor_type": "VisionSensor",
+        "name": "top",
+        "modalities": ["rgb", "depth_linear", "normal", "seg_instance"],
+        "position": [0, 0, 3],
+        "orientation": [0, 0, 0, 1],
+        "sensor_kwargs": {"image_width": 96, "image_height": 72},
+    }
+    env = og.Environment(
+        configs={
+            "scene": {"type": "Scene"},
+            "env": {
+                "device": "cuda:0",
+                "num_envs": 2,
+                "physics_frequency": 120,
+                "rendering_frequency": 60,
+                "action_frequency": 60,
+                "external_sensors": [camera],
+                "flatten_obs_space": False,
+            },
+            "render": {"viewer_width": 128, "viewer_height": 96},
+            "objects": [
+                {
+                    "type": "PrimitiveObject",
+                    "name": "box",
+                    "primitive_type": "Cube",
+                    "position": [0, 0, 1],
+                    "size": 0.5,
+                    "fixed_base": True,
+                }
+            ],
+        }
+    )
+    try:
+        env.external_sensors[1]["top"].set_position_orientation(
+            position=th.tensor([0.0, 0.0, 3.5], device=env.device), frame="scene"
+        )
+        # Start both captures with empty reflection history.
+        for sensors in env.external_sensors:
+            sensors["top"]._render_product.history = None
+        obs, info = env.get_obs(th.tensor([1, 0]))
+        assert og.sim.render_backend._batch_denoiser is not None
+        for i, scene in enumerate([1, 0]):
+            image = obs[i]["external"]["top"]
+            assert image["depth_linear"][36, 48].item() == pytest.approx(1.75 + 0.5 * scene, abs=1e-4)
+            labels = info[i]["external"]["top"]["seg_instance"]
+            assert labels[image["seg_instance"][36, 48].item()] == "box"
+            env.external_sensors[scene]["top"]._render_product.history = None
+            single, _ = env.external_sensors[scene]["top"].get_obs()
+            for modality in image:
+                th.testing.assert_close(image[modality], single[modality])
+    finally:
+        og.clear()

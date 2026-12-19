@@ -9,7 +9,7 @@ import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros, gm
 from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
-from omnigibson.objects.usd_object import USDObject
+from omnigibson.objects.usd_object import USDObject, _as_key
 from omnigibson.utils.asset_utils import (
     check_minimum_behavior_1k_assets_version,
     get_all_object_category_models,
@@ -376,6 +376,13 @@ class DatasetObject(USDObject):
         if hotfix is not None:
             log.info(f"Applying USD hotfix for {self.category}/{self.model}")
             hotfix(stage, default_prim)
+
+    def _prepare_to_load_cache_key(self, source_path):
+        # _apply_usd_hotfixes reads the model, _get_preapply_scale the bounding box
+        return super()._prepare_to_load_cache_key(source_path) + (
+            self.model,
+            _as_key(self._load_config.get("bounding_box", None)),
+        )
 
     def _get_preapply_scale(self, default_prim):
         # If bounding_box is set, scale hasn't been computed yet (that happens in _post_load).

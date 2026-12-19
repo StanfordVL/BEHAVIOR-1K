@@ -18,6 +18,10 @@ Warp uses one sample per pixel for RGB and combines denoising with information f
 
 Vision sensors can request `rgb`, `depth`, `depth_linear`, `normal`, `seg_semantic`, `seg_instance`, and `seg_instance_id`. Depth is in meters. `depth` measures distance from the camera, and `depth_linear` measures distance along its forward axis. Pixels with no hit have infinite depth and the background label. Normals use world coordinates. The geometry maps use the first surface hit at each pixel center, including glass and reconstructed water. Tiled cameras and live cloth are outside the current scope.
 
+Warp automatically batches camera observations in `env.step()` and `env.get_obs()`. You can use different resolutions or request a subset of environments. Each camera keeps its own reflection history. Calling `sensor.get_obs()` directly still captures one camera.
+
+In vector environments, each scene uses up to 64 area lights. Lights in that scene take priority over shared stage lights. The dome light is shared. The viewer uses the first 64 area lights on the stage.
+
 ## Check it
 
 Run the smoke test from `OmniGibson/` with the `newton` environment active.
