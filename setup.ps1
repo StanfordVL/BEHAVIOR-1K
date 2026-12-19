@@ -273,7 +273,7 @@ if ($NewEnv) {
     Write-Host "Installing numpy..."
     pip install "numpy<2"
     
-    pip install torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 --index-url "https://download.pytorch.org/whl/cu$CudaVerShort"
+    pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 --index-url "https://download.pytorch.org/whl/cu$CudaVerShort"
     
     Write-Host "PyTorch installation completed"
 }

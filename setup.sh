@@ -3,7 +3,7 @@ set -e
 
 # Bump whenever a change to this script requires rebuilding existing envs (Python/Isaac Sim/torch/CUDA
 # pins, conda packages, ...). CI rebuilds its env from scratch when this differs from the image's env.
-BEHAVIOR_ENV_VERSION=2
+BEHAVIOR_ENV_VERSION=3
 
 # Parse arguments
 HELP=false
@@ -266,7 +266,10 @@ echo "Installing PyTorch with CUDA $CUDA_VERSION support..."
 # Determine the CUDA version string for pip URL (e.g., cu128, cu126, etc.)
 CUDA_VER_SHORT=$(echo "$CUDA_VERSION" | sed 's/\.//g')  # e.g. convert 12.8 to 128
 
-python -m pip install torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 torchcodec==0.5 --index-url https://download.pytorch.org/whl/cu${CUDA_VER_SHORT}
+# Isaac Sim 6.2 requires torch 2.11.0. Install it from the cu${CUDA_VER_SHORT} index now, so the Isaac Sim install
+# keeps it. Otherwise pip pulls the PyPI build, which targets CUDA 13 and needs driver 580 or newer.
+# torchcodec 0.11 is the release built against torch 2.11, with wheels for x86_64 and aarch64.
+python -m pip install torch==2.11.0 torchvision==0.26.0 torchaudio==2.11.0 torchcodec==0.11.1 --index-url https://download.pytorch.org/whl/cu${CUDA_VER_SHORT}
 
 echo "✓ PyTorch installation completed"
 
@@ -330,6 +333,17 @@ if [ "$OMNIGIBSON" = true ]; then
     else
         echo "ERROR: NVIDIA EULA not accepted. Cannot install Isaac Sim."
         exit 1
+    fi
+
+    # On aarch64, "import isaacsim" fails unless libgomp is preloaded. Save it in the conda env for later runs too.
+    if [ "$ARCH" = "aarch64" ]; then
+        LIBGOMP=$(ls /lib/*/libgomp.so.1 2>/dev/null | paste -sd:)
+        if [ -z "$LIBGOMP" ]; then
+            echo "WARNING: libgomp.so.1 not found in /lib/*/. Install libgomp or set LD_PRELOAD, or 'import isaacsim' will fail."
+        else
+            export LD_PRELOAD="$LD_PRELOAD:$LIBGOMP"
+            [ -z "$CONDA_PREFIX" ] || conda env config vars set LD_PRELOAD="$LD_PRELOAD"
+        fi
     fi
 
     # Check if already installed
