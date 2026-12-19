@@ -4,8 +4,10 @@ Bake visual-only shapes into the simulation stage in ``physics_backends.newton_b
 """
 
 import functools
+import hashlib
 import inspect
-from dataclasses import dataclass
+import io
+from dataclasses import dataclass, field
 
 import numpy as np
 import warp as wp
@@ -271,12 +273,28 @@ def _load_texture_unit(path, size=None):
         return np.asarray(image, dtype=np.float32) / 255.0
 
 
-@functools.lru_cache(maxsize=512)
+@dataclass(frozen=True)
+class _TextureSnapshot:
+    """Only the digest participates in cache lookup. The caller closes the buffer even on a cache hit."""
+
+    digest: bytes
+    buffer: io.BytesIO = field(compare=False, repr=False)
+
+
 def _texture_mean_luminance(path):
-    """Mean of the texture at ``path`` in PIL's "L" mode, in [0, 1]. Cached: every copy of an asset reads the same maps"""
+    """Hash and decode the same bytes. A replacement can reuse the inode, size and timestamps."""
+    with open(path, "rb") as source, io.BytesIO(source.read()) as buffer:
+        digest = hashlib.sha256(buffer.getbuffer()).digest()
+        return _cached_texture_mean_luminance(path, _TextureSnapshot(digest, buffer))
+
+
+# A single house can use over 850 maps. Keep scalar means across rebuilds without retaining image data.
+@functools.lru_cache(maxsize=2048)
+def _cached_texture_mean_luminance(path, snapshot):
+    """Mean of the texture at ``path`` in PIL's "L" mode, in [0, 1]."""
     from PIL import Image, ImageStat
 
-    with Image.open(path) as image:
+    with Image.open(snapshot.buffer) as image:
         return ImageStat.Stat(image.convert("L")).mean[0] / 255.0
 
 
