@@ -21,10 +21,10 @@ on:
         options: [newton, physx]
         default: newton
       selection:
-        description: "videos = rendered-video configurations only (fast); gates = every gating configuration + the videos; full = everything incl. negative controls"
+        description: "full = every configuration of the backend (gates, negative controls, information, videos); gates = the gating configurations + the videos; videos = rendered-video configurations only"
         type: choice
-        options: [videos, gates, full]
-        default: videos
+        options: [full, gates, videos]
+        default: full
       k:
         description: "Optional pytest -k expression, e.g. 'r1_rest or f3_pour'"
         type: string
@@ -44,7 +44,7 @@ on:
       timeout_minutes:
         description: "Timeout of the suite run, in minutes"
         type: string
-        default: "360"
+        default: "720"
   issue_comment:
     types: [created]
 

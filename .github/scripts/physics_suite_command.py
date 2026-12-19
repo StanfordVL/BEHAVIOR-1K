@@ -1,9 +1,9 @@
 """Resolve the physics suite workflow's settings from a workflow_dispatch or a `/physics-suite` PR comment.
 
 Comment syntax (first line of the comment):
-    /physics-suite [videos|gates|full] [newton|physx] [-k EXPR] [--jobs N] [--batch N] [--timeout MIN] [-- PYTEST ARGS]
+    /physics-suite [full|gates|videos] [newton|physx] [-k EXPR] [--jobs N] [--batch N] [--timeout MIN] [-- PYTEST ARGS]
 e.g.
-    /physics-suite
+    /physics-suite                         # every configuration of the Newton backend
     /physics-suite gates physx -k "r1_rest or f3_pour"
     /physics-suite videos -- --physics-param duration=12
 
@@ -18,10 +18,10 @@ import shlex
 import sys
 
 COMMAND = "/physics-suite"
-DEFAULTS = {"backend": "newton", "selection": "videos", "k": "", "extra_args": "", "jobs": "2", "batch": "4",
-            "timeout_minutes": "360"}  # fmt: skip
+DEFAULTS = {"backend": "newton", "selection": "full", "k": "", "extra_args": "", "jobs": "2", "batch": "4",
+            "timeout_minutes": "720"}  # fmt: skip
 USAGE = (
-    "`/physics-suite [videos|gates|full] [newton|physx] [-k EXPR] [--jobs N] [--batch N] [--timeout MIN] "
+    "`/physics-suite [full|gates|videos] [newton|physx] [-k EXPR] [--jobs N] [--batch N] [--timeout MIN] "
     "[-- PYTEST ARGS]`"
 )
 
