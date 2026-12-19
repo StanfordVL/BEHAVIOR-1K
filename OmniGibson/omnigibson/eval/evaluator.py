@@ -524,6 +524,15 @@ class BatchedEvaluator:
         healthy_indices = [env_idx for env_idx in active_env_indices if env_idx not in failures]
         for env_idx in healthy_indices:
             actions[env_idx] = batched_action[env_idx].to(dtype=actions.dtype, device=actions.device)
+        # Validate the actual float32 commands, including prefetched and replayed actions.
+        # A failed environment keeps its existing idle-action behavior and is not scored.
+        if healthy_indices:
+            finite_rows = th.isfinite(actions).all(dim=1).tolist()
+            for env_idx in healthy_indices:
+                if not finite_rows[env_idx]:
+                    failures[env_idx] = ValueError(f"Policy {env_idx} returned a non-finite action")
+                    actions[env_idx].zero_()
+            healthy_indices = [env_idx for env_idx in healthy_indices if env_idx not in failures]
         if healthy_indices:
             sim_start = time.monotonic()
             terminated, truncated, _ = self._apply_actions(actions, healthy_indices)
