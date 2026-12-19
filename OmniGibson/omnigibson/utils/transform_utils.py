@@ -414,17 +414,23 @@ def random_axis_angle(angle_limit: float = 2.0 * math.pi):
 
 
 @torch_compile
-def quat2mat(quaternion):
+def quat2mat(quaternion, scalar_norm=False):
     """
     Convert quaternions into rotation matrices.
 
     Args:
         quaternion (torch.Tensor): A tensor of shape (..., 4) representing batches of quaternions (x, y, z, w).
+        scalar_norm (bool): Preserve the scalar CUDA reduction order for batched camera rotations.
 
     Returns:
         torch.Tensor: A tensor of shape (..., 3, 3) representing batches of rotation matrices.
     """
-    quaternion = quaternion / torch.norm(quaternion, dim=-1, keepdim=True)
+    if scalar_norm:
+        x, y, z, w = quaternion.unbind(-1)
+        norm = (((x.square() + y.square()) + z.square()) + w.square()).sqrt().unsqueeze(-1)
+    else:
+        norm = torch.norm(quaternion, dim=-1, keepdim=True)
+    quaternion = quaternion / norm
 
     outer = quaternion.unsqueeze(-1) * quaternion.unsqueeze(-2)
 

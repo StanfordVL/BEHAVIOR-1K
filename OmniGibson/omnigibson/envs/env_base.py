@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from collections.abc import Iterable
 from copy import deepcopy
+from itertools import chain
 import os
 
 import gymnasium as gym
@@ -92,7 +93,6 @@ class Environment(gym.Env, GymObservable, Recreatable):
             assert og.sim.initial_rendering_dt == rendering_dt, (
                 f"Rendering frequency mismatch! Expected {rendering_dt}, got {og.sim.initial_rendering_dt}"
             )
-            assert og.sim.device == self.device, f"Device mismatch! Expected {self.device}, got {og.sim.device}"
             assert og.sim.viewer_width == viewer_width, (
                 f"Viewer width mismatch! Expected {viewer_width}, got {og.sim.viewer_width}"
             )
@@ -109,6 +109,23 @@ class Environment(gym.Env, GymObservable, Recreatable):
                 viewer_width=viewer_width,
                 viewer_height=viewer_height,
             )
+
+        def _resolve(device):
+            # A bare "cuda" means torch's current CUDA device, which is not necessarily index 0
+            device = th.device(device)
+            if device.type == "cuda" and device.index is None:
+                device = th.device("cuda", th.cuda.current_device())
+            return device
+
+        requested, sim_device = _resolve(self.device), _resolve(og.sim.device)
+        if sim_device.type == "cpu" and requested.type != "cpu":
+            log.warning(
+                f"Requested device {self.device}, but the physics backend runs on {og.sim.device} "
+                f"(set gm.USE_GPU_DYNAMICS=True for PhysX GPU dynamics). Using {og.sim.device}."
+            )
+        else:
+            assert requested == sim_device, f"Device mismatch! Expected {self.device}, got {og.sim.device}"
+        self.device = og.sim.device
 
         # Initialize other placeholders that will be filled in later
         self._task = None
@@ -136,6 +153,7 @@ class Environment(gym.Env, GymObservable, Recreatable):
 
         # Load this environment
         self.load()
+        og.beep()
 
     def reload(self, configs, overwrite_old=True):
         """
@@ -567,6 +585,15 @@ class Environment(gym.Env, GymObservable, Recreatable):
         else:
             env_indices = [int(i) for i in env_indices]
 
+        sensors = (
+            group[i]
+            for group in chain(self._robot_sensor_map.values(), self._ext_sensor_map.values())
+            for i in env_indices
+        )
+        with og.sim.render_backend.camera_batch_observation(sensors):
+            return self._collect_obs(env_indices)
+
+    def _collect_obs(self, env_indices):
         # Pre-allocate result dicts for each requested env
         all_obs = [{} for _ in env_indices]
         all_info = [{} for _ in env_indices]

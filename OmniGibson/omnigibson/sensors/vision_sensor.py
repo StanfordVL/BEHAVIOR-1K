@@ -334,7 +334,9 @@ class VisionSensor(BaseSensor):
             reordered_modalities = self._modalities
 
         raw_modalities = (self.raw_sensor_types[modality] for modality in reordered_modalities)
-        with og.sim.render_backend.camera_observation(self._render_product, raw_modalities):
+        with og.sim.render_backend.camera_observation(self._render_product, raw_modalities) as captured:
+            if captured is not None:
+                return captured
             for modality in reordered_modalities:
                 if modality == "pointcloud":
                     raw_obs = og.sim.render_backend.get_modality_data(self._annotators[modality], device=og.sim.device)
@@ -503,6 +505,8 @@ class VisionSensor(BaseSensor):
         return th.from_numpy(obs) if "bbox_" not in modality else obs
 
     def _preprocess_gpu_obs(self, obs, modality):
+        if isinstance(obs, th.Tensor):
+            return obs
         # All segmentation modalities return uint32 warp arrays on gpu, but PyTorch doesn't support it
         if "seg_" in modality:
             obs = obs.view(lazy.warp.int32)
@@ -573,26 +577,16 @@ class VisionSensor(BaseSensor):
 
         return VisionSensor.SEMANTIC_REMAPPER.remap(replicator_mapping, semantic_class_id_to_name(), img, image_keys)
 
-    def _remap_instance_segmentation(self, img, id_to_labels, id=False):
-        """
-        Remap the instance segmentation image to our own instance IDs.
-        Also, correct the id_to_labels input with our new labels and return it.
-
-        Args:
-            img (th.tensor): Instance segmentation image to remap
-            id_to_labels (dict): Dictionary of instance IDs to class labels
-            id (bool): Whether to remap for instance ID segmentation
-        Returns:
-            th.tensor: Remapped instance segmentation image
-            dict: Corrected id_to_labels dictionary
-        """
+    @staticmethod
+    def _iter_instance_labels(id_to_labels, scenes=None, id=False):
+        """Yield normalized instance labels in the order provided by the renderer."""
+        if scenes is None:
+            scenes = og.sim.scenes
         # Sometimes 0 and 1 show up in the image, but they are not in the id_to_labels mapping
         id_to_labels.update({"0": "BACKGROUND"})
         if not id:
             id_to_labels.update({"1": "UNLABELLED"})
 
-        # Preprocess id_to_labels and update instance registry
-        replicator_mapping = {}
         for key, value in id_to_labels.items():
             key = int(key)
             if value in ["BACKGROUND", "UNLABELLED"]:
@@ -606,15 +600,10 @@ class VisionSensor(BaseSensor):
                     else:
                         # Case 2: Check if this is an object, e.g. '/World/scene_0/breakfast_table', '/World/scene_0/dishtowel'
                         obj = None
-                        if self.scene is not None:
-                            # If this is a camera within a scene, we check the object registry of the scene
-                            obj = self.scene.object_registry("prim_path", value)
-                        else:
-                            # If this is the viewer camera, we check each object registry
-                            for scene in og.sim.scenes:
-                                obj = scene.object_registry("prim_path", value)
-                                if obj:
-                                    break
+                        for scene in scenes:
+                            obj = scene.object_registry("prim_path", value)
+                            if obj is not None:
+                                break
                         if obj is not None:
                             # This is an object, so we remap the instance segmentation label to the object name
                             value = obj.name
@@ -675,6 +664,25 @@ class VisionSensor(BaseSensor):
                 # TODO: This is a temporary fix unexpected labels e.g. INVALID introduced in new Isaac Sim versions
                 value = "unlabelled"
 
+            yield key, value
+
+    def _remap_instance_segmentation(self, img, id_to_labels, id=False):
+        """
+        Remap the instance segmentation image to our own instance IDs.
+        Also, correct the id_to_labels input with our new labels and return it.
+
+        Args:
+            img (th.tensor): Instance segmentation image to remap
+            id_to_labels (dict): Dictionary of instance IDs to class labels
+            id (bool): Whether to remap for instance ID segmentation
+        Returns:
+            th.tensor: Remapped instance segmentation image
+            dict: Corrected id_to_labels dictionary
+        """
+        replicator_mapping = {}
+        # The viewer camera can see objects in every scene.
+        scenes = (self.scene,) if self.scene is not None else og.sim.scenes
+        for key, value in self._iter_instance_labels(id_to_labels, scenes, id=id):
             self._register_instance(value, id=id)
             replicator_mapping[key] = value
 

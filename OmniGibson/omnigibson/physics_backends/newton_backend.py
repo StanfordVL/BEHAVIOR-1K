@@ -1,7 +1,9 @@
 import math
 from collections import deque
 
+import numpy as np
 import torch as th
+from packaging.version import Version
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
@@ -11,7 +13,7 @@ import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
-from omnigibson.utils.usd_utils import _live_matrix_from_pose
+from omnigibson.utils.usd_utils import _apply_live_pose, _live_matrix_from_pose
 
 log = create_module_logger(module_name=__name__)
 
@@ -179,6 +181,61 @@ def _gather_body_states_kernel():
 
     _GATHER_BODY_STATES_KERNEL = gather_body_states
     return gather_body_states
+
+
+def _reset_mpm_grid(mpm, particle_q):
+    """
+    Reallocates @mpm's fixed grid around @particle_q. Newton 1.8+ allocates the grid and the fields sized to it only in
+    its constructor, so redo that allocation; 1.7 rebuilds a cleared scratchpad on its next step.
+    """
+    import newton
+    import warp as wp
+    from packaging.version import Version
+
+    if mpm._scratchpad is None or Version(newton.__version__).release < (1, 8):
+        mpm._scratchpad = None
+        return
+    from newton._src.solvers.implicit_mpm.solver_implicit_mpm import ImplicitMPMScratchpad, LastStepData
+
+    mpm._last_step_data = LastStepData()
+    with wp.ScopedDevice(mpm.model.device):
+        mpm._scratchpad = ImplicitMPMScratchpad()
+        mpm._rebuild_scratchpad(mpm._particles_to_cells(particle_q))
+        mpm._require_velocity_space_fields(mpm._scratchpad, mpm._mpm_model.has_compliant_particles)
+        mpm._require_collision_space_fields(mpm._scratchpad, mpm._last_step_data)
+        mpm._require_strain_space_fields(mpm._scratchpad, mpm._last_step_data)
+        if mpm._sparse_rebuildable and mpm.collider_basis[:3] != "pic":
+            mpm._last_step_data.require_keyed_impulses(mpm._scratchpad.collider_node_count, mpm.model.device)
+    mpm._velocity_nodes_per_strain_sample = (
+        mpm._scratchpad.velocity_nodes_per_element if mpm.strain_basis != "Q1" and mpm.velocity_basis == "Q1" else -1
+    )
+
+
+def _mpm_grid_allocated(mpm):
+    """Whether @mpm has a fixed grid allocated."""
+    scratch = mpm._scratchpad
+    return scratch is not None and scratch.grid is not None
+
+
+def _skip_shapeless_body_excludes(newton):
+    """
+    Speeds up building SolverMuJoCo on newton < 1.9.
+
+    Older newton adds useless contact excludes for bodies with no colliding shapes, ~300k in a house scene, which take
+    over an hour to build. Newton 1.9 skips them, so remove this once we upgrade.
+    """
+    solver_cls = newton.solvers.SolverMuJoCo
+    find = solver_cls._find_body_collision_filter_pairs
+    if Version(newton.__version__) >= Version("1.9.0rc1") or getattr(find, "_og_patched", False):
+        return
+
+    def find_skipping_shapeless(model, selected_bodies, colliding_shapes):
+        with_shapes = set(model.shape_body.numpy()[np.asarray(colliding_shapes, dtype=np.int64)].tolist())
+        selected_bodies = np.asarray(selected_bodies)
+        return find(model, selected_bodies[[int(body) in with_shapes for body in selected_bodies]], colliding_shapes)
+
+    find_skipping_shapeless._og_patched = True
+    solver_cls._find_body_collision_filter_pairs = staticmethod(find_skipping_shapeless)
 
 
 def _interpolate_body_poses(body_q_a, body_q_b, t):
@@ -420,13 +477,14 @@ class NewtonArticulationHandle:
         _assign(self._backend._control.joint_f, idx, efforts)
 
     def get_joint_position_targets(self, joint_indices=None, clone=True):
-        return _wp_to_torch(self._backend._control.joint_target_q)[self._idx(joint_indices)].unsqueeze(0)
+        # Position targets are coordinate-indexed, as joint_q (newton 1.9 dropped the DOF-indexed layout)
+        return _wp_to_torch(self._backend._control.joint_target_q)[self._idx_q(joint_indices)].unsqueeze(0)
 
     def get_joint_velocity_targets(self, joint_indices=None, clone=True):
         return _wp_to_torch(self._backend._control.joint_target_qd)[self._idx(joint_indices)].unsqueeze(0)
 
     def set_joint_position_targets(self, positions, joint_indices=None, indices=None):
-        idx = self._idx(joint_indices)
+        idx = self._idx_q(joint_indices)
         _assign(self._backend._control.joint_target_q, idx, positions)
 
     def set_joint_velocity_targets(self, velocities, joint_indices=None, indices=None):
@@ -434,7 +492,7 @@ class NewtonArticulationHandle:
         _assign(self._backend._control.joint_target_qd, idx, velocities)
 
     def get_applied_actions(self):
-        pos = _wp_to_torch(self._backend._control.joint_target_q)[self._global_qd_idx].unsqueeze(0)
+        pos = _wp_to_torch(self._backend._control.joint_target_q)[self._global_q_idx].unsqueeze(0)
         vel = _wp_to_torch(self._backend._control.joint_target_qd)[self._global_qd_idx].unsqueeze(0)
         return _AppliedActions(pos, vel)
 
@@ -783,7 +841,7 @@ class _NewtonBatchArticulationView:
         target = _wp_to_torch(self._backend._control.joint_target_q)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
         for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+            target[self._handles[row]._global_q_idx] = data[row]
 
     def set_dof_velocity_targets_fast(self, data, indices):
         target = _wp_to_torch(self._backend._control.joint_target_qd)
@@ -1249,6 +1307,9 @@ class NewtonBackend(PhysicsBackend):
     # Arm joints need more: 1e-2 let held objects slip in the hand and go NaN.
     _ARM_JOINT_ARMATURE_FLOOR = 1.0e-1
     _JOINT_FRICTION_FLOOR = 2.0e-1
+    # Disabled WELD equality slots preallocated on every rebuild for create_attachment_constraint() (by default two
+    # arms' worth of assisted grasps for two robots). Can be increased but requires a rebuild of the graph.
+    _MIN_ATTACHMENT_SLOTS = 4
 
     def __init__(self, sim=None):
         super().__init__(sim)
@@ -1282,6 +1343,8 @@ class NewtonBackend(PhysicsBackend):
         self._post_step_cb = None
         self._joint_break_cb = None
         self._path_body_map = {}
+        self._world_transform_attachments = (0, {})
+        self._world_transform_cache = None
         self._body_path_map = {}
         # Prim paths opted into contact reporting; RigidContactAPI rows are exactly these bodies, as on PhysX
         self._contact_reporting_paths = set()
@@ -1327,7 +1390,15 @@ class NewtonBackend(PhysicsBackend):
         self._breakable_joints = {}
         self._already_broken_joints = set()
         self._joints_settle_steps_remaining = 0
+        self._attachment_constraints = {}
+        self._attachment_slots = []
         self._mass_properties_dirty = False
+        # Joint gains / limits / friction and body masses / COMs written since the last step, for the solver to pick up
+        # (one notify for all)
+        self._dof_properties_dirty = False
+        self._inertial_properties_dirty = False
+        # Joints whose friction was authored on the stage while playing, checked against the model before the next step
+        self._joints_friction_authored = set()
         # MacroPhysicalParticleSystem particles are individual rigid-body prims under their system (not scene
         # objects), imported by _rebuild_impl() after every object so object body indices stay stable.
         self._known_macro_particle_paths = frozenset()
@@ -1339,6 +1410,7 @@ class NewtonBackend(PhysicsBackend):
         # sync_to_render_layer()'s per-body cache, rebuilt whenever the model generation changes
         self._render_sync_cache = None
         self._render_sync_generation = None
+        self._attachment_slot_count = self._MIN_ATTACHMENT_SLOTS
         self._warned_cpu_device = False
 
     def enable_contact_reporting(self, prim):
@@ -1390,6 +1462,7 @@ class NewtonBackend(PhysicsBackend):
                 self.sim.stage.DefinePrim(prim_path, "Xform")
 
     def create_physics_context(self, physics_dt, rendering_dt, device):
+        self._world_transform_cache = None
         self._sim_context = StandaloneSimulationContext(
             backend=self,
             physics_dt=physics_dt,
@@ -1611,9 +1684,22 @@ class NewtonBackend(PhysicsBackend):
             self._macro_particles_dirty = False
             self._fluid_particles_dirty = False
             self._joints_dirty = True
+        if self._joints_friction_authored:
+            self._joints_dirty |= not self._authored_joint_friction_in_model()
+            self._joints_friction_authored = set()
         if self._joints_dirty:
             self._joints_dirty = False
             self._rebuild()
+        if self._dof_properties_dirty or self._inertial_properties_dirty:
+            import newton
+
+            flags = (newton.ModelFlags.JOINT_DOF_PROPERTIES if self._dof_properties_dirty else 0) | (
+                newton.ModelFlags.BODY_INERTIAL_PROPERTIES if self._inertial_properties_dirty else 0
+            )
+            self._dof_properties_dirty = self._inertial_properties_dirty = False
+            if self._solver is not None:
+                self._solver.notify_model_changed(flags)
+                self._step_graphs = {}
 
         if self._pre_step_cb is not None:
             self._pre_step_cb()
@@ -1886,6 +1972,85 @@ class NewtonBackend(PhysicsBackend):
             ancestor_prim = ancestor_prim.GetParent()
         return raw_matrix
 
+    def get_world_transforms_with_scale(self, prims, body_q):
+        """Read world transforms from one Newton pose snapshot and USD transform cache."""
+        if self._rebuilding or self.is_stopped():
+            cache = lazy.pxr.UsdGeom.XformCache(lazy.pxr.Usd.TimeCode.Default())
+            return [cache.GetLocalToWorldTransform(prim) for prim in prims]
+
+        if self._world_transform_cache is None:
+            self._world_transform_cache = lazy.pxr.UsdGeom.XformCache(lazy.pxr.Usd.TimeCode.Default()), {}, {}, None
+        cache, authored_mounts, camera_offsets, batch = self._world_transform_cache
+        prims = tuple(prims)
+        body_count = len(body_q)
+        if batch is None or batch[0] != body_count or batch[1] != prims:
+            mounts, views = self._prepare_world_transform_batch(
+                prims, body_count, cache, authored_mounts, camera_offsets
+            )
+            batch = body_count, prims, mounts, views
+            self._world_transform_cache = cache, authored_mounts, camera_offsets, batch
+
+        _, _, mounts, views = batch
+        live_mounts = [
+            _apply_live_pose(transform, (body_q[index, :3], body_q[index, 3:])) for index, transform in mounts
+        ]
+        copy_matrix = lazy.pxr.Gf.Matrix4d
+        matrices = []
+        for mount, local in views:
+            if mount is None:
+                matrices.append(copy_matrix(local))
+            elif local is None:
+                matrices.append(live_mounts[mount])
+            else:
+                matrices.append(local * live_mounts[mount])
+        return matrices
+
+    def _prepare_world_transform_batch(self, prims, body_count, cache, authored_mounts, camera_offsets):
+        # Resolve mounts and camera offsets once per camera set and USD cache lifetime.
+        previous_count, previous_attachments = self._world_transform_attachments
+        if previous_count != body_count:
+            previous_attachments = {}
+        attachments = {}
+        stage = self.sim.stage
+        mount_slots = {}
+        mounts, views = [], []
+        for prim in prims:
+            path = prim.GetPath()
+            if path in previous_attachments:
+                attachment = previous_attachments[path]
+            else:
+                attachment = None
+                ancestor = prim
+                while ancestor and ancestor.IsValid():
+                    ancestor_path = ancestor.GetPath()
+                    index = self._path_body_map.get(ancestor_path.pathString)
+                    if index is not None and index < body_count:
+                        attachment = ancestor_path, index
+                        break
+                    ancestor = ancestor.GetParent()
+            attachments[path] = attachment
+            if attachment is None:
+                views.append((None, cache.GetLocalToWorldTransform(prim)))
+                continue
+
+            ancestor_path, index = attachment
+            if ancestor_path not in authored_mounts:
+                authored = cache.GetLocalToWorldTransform(stage.GetPrimAtPath(ancestor_path))
+                authored_mounts[ancestor_path] = authored.GetInverse(), lazy.pxr.Gf.Transform(authored)
+            inverse, transform = authored_mounts[ancestor_path]
+            if ancestor_path not in mount_slots:
+                mount_slots[ancestor_path] = len(mounts)
+                mounts.append((index, transform))
+            local = None
+            if path != ancestor_path:
+                offset_key = path, ancestor_path
+                if offset_key not in camera_offsets:
+                    camera_offsets[offset_key] = cache.GetLocalToWorldTransform(prim) * inverse
+                local = camera_offsets[offset_key]
+            views.append((mount_slots[ancestor_path], local))
+        self._world_transform_attachments = body_count, attachments
+        return mounts, views
+
     def get_local_transform_with_scale(self, prim_path):
         prim = self.sim.stage.GetPrimAtPath(prim_path)
         return lazy.pxr.UsdGeom.Xformable(prim).GetLocalTransformation(lazy.pxr.Usd.TimeCode.Default())
@@ -2015,9 +2180,7 @@ class NewtonBackend(PhysicsBackend):
         import newton
         import warp as wp
 
-        # Every joint target here is indexed by DOF (qd). newton>=1.7 defaults to coordinate-shaped targets, which shifts
-        # every target after a free joint (7 coords, 6 DOFs) by one slot.
-        newton.use_coord_layout_targets = False
+        _skip_shapeless_body_excludes(newton)
 
         self._joints_dirty = False
         self._step_graphs = {}
@@ -2029,9 +2192,16 @@ class NewtonBackend(PhysicsBackend):
             self._rebuilding = False
 
     def _on_usd_joint_changed(self, notice, stage):
+        # USD's transform cache does not invalidate itself when the stage changes.
+        self._world_transform_cache = None
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
+            # Joint friction authored for the first time while playing (objects initializing) resyncs, but its setter
+            # writes the model too: rebuild only if the model doesn't have it by the next step
+            if path.IsPropertyPath() and path.name == "physxJoint:jointFriction" and not self.is_stopped():
+                self._joints_friction_authored.add(str(path.GetPrimPath()))
+                continue
             prim = stage.GetPrimAtPath(path.GetPrimPath())
             # Removed visual particles (e.g. wiped-off dust) have no physics, and rebuilding for them reset the cloth
             if (not prim or not prim.IsValid()) and self._is_visual_particle_path(path.GetPrimPath()):
@@ -2039,6 +2209,21 @@ class NewtonBackend(PhysicsBackend):
             if not prim or not prim.IsValid() or prim.IsA(lazy.pxr.UsdPhysics.Joint):
                 self._joints_dirty = True
                 return
+
+    def _authored_joint_friction_in_model(self):
+        """Whether every joint in _joints_friction_authored has its stage friction in the model already."""
+        model = self._model
+        friction = _wp_to_torch(model.joint_friction)
+        qd_start = model.joint_qd_start.numpy()
+        for path in self._joints_friction_authored:
+            j = self._path_joint_map.get(path)
+            value = self.sim.stage.GetPrimAtPath(path).GetAttribute("physxJoint:jointFriction").Get()
+            if j is None or value is None:
+                return False
+            stop = qd_start[j + 1] if j + 1 < model.joint_count else model.joint_dof_count
+            if not th.allclose(friction[qd_start[j] : stop], th.tensor(float(value), device=friction.device)):
+                return False
+        return True
 
     def _is_visual_particle_path(self, path):
         """Whether @path (an Sdf.Path) names a particle of an active visual particle system."""
@@ -2325,7 +2510,37 @@ class NewtonBackend(PhysicsBackend):
         if self._breakable_joints:
             self._joints_settle_steps_remaining = 1
 
+        # Drop attachments whose bodies are gone (e.g. the robot was removed mid-grasp), so that they neither hold a
+        # slot nor weld whatever is later added at the same prim paths.
+        for handle in [
+            h
+            for h, spec in self._attachment_constraints.items()
+            if spec["body0"] not in path_body_map or spec["body1"] not in path_body_map
+        ]:
+            log.warning(f"Dropping attachment constraint {handle}: its bodies are no longer in the scene.")
+            del self._attachment_constraints[handle]
+
+        # Allocate slots for create_attachment_constraint() so that we don't require a rebuild later. Grow
+        # geometrically so that each attachment past the pool doesn't cost another rebuild.
+        if len(self._attachment_constraints) > self._attachment_slot_count:
+            self._attachment_slot_count = max(2 * self._attachment_slot_count, len(self._attachment_constraints))
+        self._attachment_slots = []
+        if builder.body_count > 0:
+            for _ in range(self._attachment_slot_count):
+                slot = builder.add_custom_values(
+                    **{
+                        "mujoco:equality_constraint_type": int(newton.solvers.SolverMuJoCo.EqType.WELD),
+                        "mujoco:equality_constraint_body1": -1,
+                        "mujoco:equality_constraint_body2": 0,
+                        "mujoco:equality_constraint_enabled": False,
+                        "mujoco:equality_constraint_label": "og_attachment_slot",
+                    }
+                )
+                self._attachment_slots.append(slot["mujoco:equality_constraint_type"])
+
         self._path_body_map = path_body_map
+        self._world_transform_attachments = (0, {})
+        self._world_transform_cache = None
         self._body_path_map = {idx: path for path, idx in path_body_map.items()}
         self._path_joint_map = path_joint_map
         self._path_cloth_particle_map = path_cloth_particle_map
@@ -2560,11 +2775,12 @@ class NewtonBackend(PhysicsBackend):
             n_dof = (
                 self._model.joint_dof_count if j == self._model.joint_count - 1 else int(joint_qd_start[j + 1])
             ) - qd_start
-            default_target_q[qd_start : qd_start + n_dof] = joint_q[q_start : q_start + n_dof]
+            default_target_q[q_start : q_start + n_dof] = joint_q[q_start : q_start + n_dof]
         _wp_to_torch(self._model.joint_target_q).copy_(default_target_q)
 
         if self._model.joint_dof_count > 0:
-            self._model.request_state_attributes("mujoco:qfrc_actuator")
+            if hasattr(self._model, "request_state_attributes"):  # removed in Newton 1.9 (solver observables)
+                self._model.request_state_attributes("mujoco:qfrc_actuator")
         self._state_0 = self._model.state()
         self._state_1 = self._model.state()
         mpm_state = getattr(self._state_0, "mpm", None)
@@ -2579,7 +2795,15 @@ class NewtonBackend(PhysicsBackend):
         )
         self._control = self._model.control()
         self._model.rigid_contact_max = self._RIGID_CONTACT_MAX
-        self._contacts = self._model.contacts()
+        # Model.contacts() was removed in Newton 1.9
+        if hasattr(self._model, "contacts"):
+            self._contacts = self._model.contacts()
+        else:
+            self._contacts = newton.Contacts(
+                self._model.rigid_contact_max,
+                getattr(self._model, "soft_contact_max", 0) or 0,
+                device=self._model.device,
+            )
 
         if self._model.joint_count > 0:
             _wp_to_torch(self._state_0.joint_q).copy_(joint_q)
@@ -2748,6 +2972,8 @@ class NewtonBackend(PhysicsBackend):
             )
 
         self._elevate_low_friction_geom_priority(low_friction_body_idx)
+        # Re-apply any attachment constraints that were live before this rebuild onto the fresh pool.
+        self._sync_attachment_slots()
         self._fix_cross_object_constraint_frames()
 
         for handle in self._articulation_handles.values():
@@ -2757,12 +2983,18 @@ class NewtonBackend(PhysicsBackend):
 
         self._contact_report_contacts = None
         if has_rigid:
-            self._contact_report_contacts = newton.Contacts(
-                self._RIGID_CONTACT_MAX,
-                0,
-                device=self._model.device,
-                requested_attributes={"force"},
-            )
+            try:
+                self._contact_report_contacts = newton.Contacts(
+                    self._RIGID_CONTACT_MAX,
+                    0,
+                    device=self._model.device,
+                    requested_attributes={"force"},
+                )
+            except TypeError:  # Newton 1.9: Contacts has no force attribute; the force array is allocated here
+                self._contact_report_contacts = newton.Contacts(self._RIGID_CONTACT_MAX, 0, device=self._model.device)
+                self._contact_report_contacts.force = wp.zeros(
+                    self._RIGID_CONTACT_MAX, dtype=wp.spatial_vector, device=self._model.device
+                )
         self._contacts_dirty = True
 
         self._known_object_paths = frozenset(obj.prim_path for obj in objects)
@@ -2867,9 +3099,18 @@ class NewtonBackend(PhysicsBackend):
 
     def _make_collision_pipeline(self, newton, rigid_contact_max):
         """Rigid shape contacts for MuJoCo; MPM resolves particle-collider contact itself."""
+        self._prepare_collision_kernels()
         return newton.CollisionPipeline(
             self._model, broad_phase="explicit", rigid_contact_max=rigid_contact_max, soft_contact_max=0
         )
+
+    @staticmethod
+    def _prepare_collision_kernels():
+        """Workarounds that must be in place before Newton builds its collision kernels."""
+        if gm.NEWTON_CONVEX_MANIFOLD_WORKAROUND:
+            from omnigibson.physics_backends import newton_convex_manifold_fix
+
+            newton_convex_manifold_fix.apply()
 
     def _make_mpm_solver(self, model, config, cloth_particles=None):
         """
@@ -2908,7 +3149,7 @@ class NewtonBackend(PhysicsBackend):
                     # Bodies keep their masses so the fluid's push accounts for how they give way
                 )
                 # The constructor's grid spans the cloth particles too, so reallocate it on the next step
-                solver._scratchpad = None
+                _reset_mpm_grid(solver, model.particle_q)
             solver._mpm_model.collider.material_projection_threshold.fill_(self._FLUID_PROJECTION_THRESHOLD)
             return solver
         finally:
@@ -3684,14 +3925,14 @@ class NewtonBackend(PhysicsBackend):
         positions = _wp_to_torch(self._state_0.particle_q)[:, :3]
         positions = th.cat([positions[start:end] for start, end in spans])
         lower, upper = positions.min(dim=0).values, positions.max(dim=0).values
-        if mpm._scratchpad is None or self._fluid_grid_bounds is None:
+        if not _mpm_grid_allocated(mpm) or self._fluid_grid_bounds is None:
             # The grid gets allocated around the particles' current bounds on the next step
             self._fluid_grid_bounds = (lower, upper)
             return
         grid_lower, grid_upper = self._fluid_grid_bounds
         reach = mpm.grid_padding * mpm.voxel_size - self._FLUID_GRID_EDGE_MARGIN
         if bool((lower < grid_lower - reach).any() or (upper > grid_upper + reach).any()):
-            mpm._scratchpad = None
+            _reset_mpm_grid(mpm, self._state_0.particle_q)
             self._fluid_grid_bounds = (lower, upper)
 
     def _notify_fluid_particles_changed(self, mpm, grid_changed):
@@ -3701,7 +3942,7 @@ class NewtonBackend(PhysicsBackend):
         mpm.notify_model_changed(newton.ModelFlags.MODEL_PROPERTIES)
         if grid_changed:
             # A "fixed" grid is allocated once around the active particles, so new particles may fall outside it
-            mpm._scratchpad = None
+            _reset_mpm_grid(mpm, self._state_0.particle_q)
             self._fluid_grid_bounds = None
         # The surfaces' particle masks follow the particle flags
         self._fluid_surface_cache.get("flags", {}).clear()
@@ -4002,11 +4243,8 @@ class NewtonBackend(PhysicsBackend):
         self._notify_inertial_properties_changed()
 
     def _notify_inertial_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.BODY_INERTIAL_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step, as joint properties are: loading a robot sets each link's COM in turn
+        self._inertial_properties_dirty = True
 
     def _apply_robot_effort_limits(self, idx):
         """
@@ -4034,11 +4272,9 @@ class NewtonBackend(PhysicsBackend):
         _assign(model.joint_effort_limit, idx, th.where(is_robot, limit, current))
 
     def _notify_dof_properties_changed(self):
-        if self._solver is not None:
-            import newton
-
-            self._solver.notify_model_changed(newton.ModelFlags.JOINT_DOF_PROPERTIES)
-            self._step_graphs = {}
+        # Applied before the next step: each notify reruns MuJoCo's set_const (~1 s), and loading writes joint gains,
+        # limits and friction one joint at a time
+        self._dof_properties_dirty = True
 
     def create_articulation_view(self, prim_path):
         handle = NewtonArticulationHandle(self, prim_path)
@@ -4244,7 +4480,12 @@ class NewtonBackend(PhysicsBackend):
             return
         solver = self._get_mujoco_solver()
         if solver is not None and self._contact_report_contacts is not None:
-            solver.update_contacts(self._contact_report_contacts, self._state_0)
+            # Newton 1.9 removed update_contacts; its public replacement (solver observables) is marked experimental,
+            # so the method behind it fills the contact geometry and forces here
+            if hasattr(solver, "_populate_contact_observables"):
+                solver._populate_contact_observables(self._contact_report_contacts, self._contact_report_contacts.force)
+            else:
+                solver.update_contacts(self._contact_report_contacts, self._state_0)
         self._contacts_dirty = False
 
     def _contact_matrix_data(self):
@@ -4257,11 +4498,154 @@ class NewtonBackend(PhysicsBackend):
         force = _wp_to_torch(self._contact_report_contacts.force)[:n, :3]
         return shape0, shape1, force
 
+    def create_attachment_constraint(
+        self,
+        prim_path,
+        joint_type,
+        body0,
+        body1,
+        joint_frame_in_parent_frame_pos,
+        joint_frame_in_parent_frame_quat,
+        joint_frame_in_child_frame_pos,
+        joint_frame_in_child_frame_quat,
+    ):
+        """
+        Assisted grasping attaches and detaches objects many times per episode. The base implementation's
+        USD joint would trigger a full model rebuild each time (see _on_usd_joint_changed()), so instead
+        this uses one of the model's preallocated slots onto (body0, body1).
+
+        Returns @prim_path as the handle; no USD prim is created.
+        """
+        assert joint_type in ("FixedJoint", "SphericalJoint"), f"Unsupported attachment joint type: {joint_type}"
+        # The joint frames follow USD's convention of being expressed in each body's *scaled* local frame,
+        # whereas MuJoCo's weld anchors live in the unscaled body frame.
+        parent_quat = th.as_tensor(joint_frame_in_parent_frame_quat, dtype=th.float32).cpu()
+        child_quat = th.as_tensor(joint_frame_in_child_frame_quat, dtype=th.float32).cpu()
+        self._attachment_constraints[prim_path] = {
+            "body0": body0,
+            "body1": body1,
+            "anchor0": th.as_tensor(joint_frame_in_parent_frame_pos, dtype=th.float32).cpu() * self._body_scale(body0),
+            "anchor1": th.as_tensor(joint_frame_in_child_frame_pos, dtype=th.float32).cpu() * self._body_scale(body1),
+            # Orientation of body1 relative to body0 implied by both sides' joint frames coinciding.
+            "rel_quat": T.quat_multiply(parent_quat, T.quat_inverse(child_quat)),
+            "torquescale": 1.0 if joint_type == "FixedJoint" else 0.0,
+        }
+        if len(self._attachment_constraints) > len(self._attachment_slots):
+            # Pool exhausted -- grow it with a rebuild, which step_physics_once() runs before the next step.
+            self._joints_dirty = True
+        else:
+            self._sync_attachment_slots()
+        return prim_path
+
+    def remove_attachment_constraint(self, handle):
+        if self._attachment_constraints.pop(handle, None) is not None:
+            self._sync_attachment_slots()
+
     def _body_scale(self, prim_path):
         from pxr import Gf
 
         scale = Gf.Transform(raw_world_transform(self.sim.stage.GetPrimAtPath(prim_path))).GetScale()
         return th.tensor(tuple(scale), dtype=th.float32)
+
+    def _mujoco_view_index_maps(self, solver):
+        """
+        Returns:
+            None or 2-tuple: global -> local index functions (-1 if not visible) for equality-constraint rows and
+                bodies in the model @solver reads, or None if they cannot be resolved
+        """
+        if solver.model is self._model:
+            identity = lambda idx: idx
+            return identity, identity
+        # SolverCoupledProxy's MuJoCo entry reads a (possibly compacted) view of the model. Newton has no public
+        # accessor for the entry's index maps.
+        entry = getattr(self._solver, "_entries", {}).get("mjc")
+        eq_local_to_global = (
+            None if entry is None else entry.attribute_local_to_global.get("mujoco:equality_constraint")
+        )
+        if entry is None or eq_local_to_global is None:
+            return None
+        eq_lookup = {int(g): local for local, g in enumerate(eq_local_to_global.numpy().tolist())}
+        body_lookup = entry.body_global_to_local.numpy()
+
+        def body_global_to_local(idx):
+            if not 0 <= idx < len(body_lookup):
+                return idx
+            # A body outside the view is missing (-2), not the world (-1)
+            local = int(body_lookup[idx])
+            return local if local >= 0 else -2
+
+        return lambda idx: eq_lookup.get(int(idx), -1), body_global_to_local
+
+    def _sync_attachment_slots(self):
+        """Writes every live attachment constraint onto the current model's slot pool (in insertion order)
+        and disables the rest.
+        """
+        solver = self._get_mujoco_solver()
+        if solver is None or not self._attachment_slots or solver.mjw_model is None:
+            return
+        import newton
+
+        index_maps = self._mujoco_view_index_maps(solver)
+        if index_maps is None:
+            if self._attachment_constraints:
+                log.warning(
+                    "Cannot map attachment slots into the coupled MuJoCo view; ignoring attachment constraints."
+                )
+            return
+        eq_global_to_local, body_global_to_local = index_maps
+
+        # The solver's maps and arrays use its own model's numbering: a coupled view's when fluid is present
+        eq_map = _wp_to_torch(solver.mjc_eq_to_newton_eq)[0].tolist()
+        local_to_mjc_eq = {int(n): i for i, n in enumerate(eq_map) if n >= 0}
+        body_map = _wp_to_torch(solver.mjc_body_to_newton)[0].tolist()
+        local_to_mjc_body = {int(n): i for i, n in enumerate(body_map)}
+        local_to_mjc_body[-1] = 0
+
+        def mjc_body(prim_path):
+            return local_to_mjc_body.get(body_global_to_local(self._path_body_map.get(prim_path, -2)))
+
+        # The arrays SolverMuJoCo reads; a coupled view holds its own copies of the parent model's
+        attrs = solver.model.mujoco
+        eq_obj1id = solver.mjw_model.eq_obj1id.numpy()
+        eq_obj2id = solver.mjw_model.eq_obj2id.numpy()
+        anchor = attrs.equality_constraint_anchor.numpy()
+        relpose = attrs.equality_constraint_relpose.numpy()
+        torquescale = attrs.equality_constraint_torquescale.numpy()
+        enabled = attrs.equality_constraint_enabled.numpy()
+
+        specs = list(self._attachment_constraints.items())
+        for i, global_slot in enumerate(self._attachment_slots):
+            slot = eq_global_to_local(global_slot)
+            if slot < 0:
+                continue
+            enabled[slot] = False
+            mjc_eq = local_to_mjc_eq.get(slot)
+            if mjc_eq is None or i >= len(specs):
+                continue
+            handle, spec = specs[i]
+            mjc_body0 = mjc_body(spec["body0"])
+            mjc_body1 = mjc_body(spec["body1"])
+            if mjc_body0 is None or mjc_body1 is None:
+                log.warning(f"Attachment constraint {handle} references a body missing from the model; skipping.")
+                continue
+            # MuJoCo weld: obj1's anchor is relpose's translation, obj2's anchor is eq anchor, and
+            # relpose's rotation is obj2's orientation in obj1's frame.
+            eq_obj1id[mjc_eq] = mjc_body0
+            eq_obj2id[mjc_eq] = mjc_body1
+            anchor[slot] = spec["anchor1"].numpy()
+            relpose[slot] = th.cat([spec["anchor0"], spec["rel_quat"]]).numpy()
+            torquescale[slot] = spec["torquescale"]
+            enabled[slot] = True
+
+        solver.mjw_model.eq_obj1id.assign(eq_obj1id)
+        solver.mjw_model.eq_obj2id.assign(eq_obj2id)
+        attrs.equality_constraint_anchor.assign(anchor)
+        attrs.equality_constraint_relpose.assign(relpose)
+        attrs.equality_constraint_torquescale.assign(torquescale)
+        attrs.equality_constraint_enabled.assign(enabled)
+        solver.notify_model_changed(newton.ModelFlags.CONSTRAINT_PROPERTIES)
+        # Matches _notify_dof_properties_changed(): don't replay a graph captured before a notify.
+        self._step_graphs = {}
 
     def _fix_cross_object_constraint_frames(self):
         solver = self._get_mujoco_solver()
@@ -4294,8 +4678,17 @@ class NewtonBackend(PhysicsBackend):
         eq_obj1id = _wp_to_torch(model.eq_obj1id)
         eq_obj2id = _wp_to_torch(model.eq_obj2id)
         body_map = _wp_to_torch(solver.mjc_body_to_newton)[0]
+        # Attachment slots are retargeted at runtime, so they must not shadow the USD joints' rows
+        slot_rows = set()
+        index_maps = self._mujoco_view_index_maps(solver) if self._attachment_slots else None
+        if index_maps is not None:
+            slot_eqs = {index_maps[0](slot) for slot in self._attachment_slots} - {-1}
+            eq_map = _wp_to_torch(solver.mjc_eq_to_newton_eq)[0].tolist()
+            slot_rows = {i for i, n in enumerate(eq_map) if n in slot_eqs}
         pairs = {}
         for i in range(eq_obj1id.shape[0]):
+            if i in slot_rows:
+                continue
             nb0 = int(body_map[int(eq_obj1id[i])])
             nb1 = int(body_map[int(eq_obj2id[i])])
             pairs[(nb0, nb1)] = i

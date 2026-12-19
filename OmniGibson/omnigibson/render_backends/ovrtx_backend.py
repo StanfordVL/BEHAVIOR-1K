@@ -7,6 +7,7 @@ once, when the viewer is built.
 """
 
 import omnigibson as og
+import omnigibson.lazy as lazy
 from omnigibson.render_backends.newton_viewer_backend import NewtonViewerRenderBackend
 from omnigibson.utils.ui_utils import create_module_logger
 
@@ -50,15 +51,13 @@ def _copy_scene_lights_into_rtx_viewer(viewer):
     Returns:
         int: Number of lights copied
     """
-    from pxr import Gf, Usd, UsdGeom
-
     copied = 0
     for prim in og.sim.stage.Traverse():
         if prim.GetTypeName() not in _USD_LIGHT_TYPES:
             if prim.GetTypeName() == "GeometryLight":
                 log.warning(f"Skipping GeometryLight {prim.GetPath()}: its emitting mesh isn't on the RTX stage")
             continue
-        if UsdGeom.Imageable(prim).ComputeVisibility() == UsdGeom.Tokens.invisible:
+        if lazy.pxr.UsdGeom.Imageable(prim).ComputeVisibility() == lazy.pxr.UsdGeom.Tokens.invisible:
             continue
 
         dst = viewer.stage.DefinePrim(f"/root/_OGSceneLights/light_{copied}", prim.GetTypeName())
@@ -74,10 +73,10 @@ def _copy_scene_lights_into_rtx_viewer(viewer):
                 continue
             dst.CreateAttribute(name, attr.GetTypeName()).Set(value)
 
-        world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
-        dst_xf = UsdGeom.Xformable(dst)
+        world = lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
+        dst_xf = lazy.pxr.UsdGeom.Xformable(dst)
         dst_xf.ClearXformOpOrder()
-        dst_xf.AddTransformOp().Set(Gf.Matrix4d(world))
+        dst_xf.AddTransformOp().Set(lazy.pxr.Gf.Matrix4d(world))
         copied += 1
 
     log.info(f"Copied {copied} scene light(s) into the RTX viewer stage")
@@ -86,18 +85,23 @@ def _copy_scene_lights_into_rtx_viewer(viewer):
 
 class OVRTXRenderBackend(NewtonViewerRenderBackend):
     """
-    Ray-traced rendering through Newton's headless ``ViewerRTX`` (ovrtx), lit by the scene's own UsdLux lights.
+    Ray-traced rendering through Newton's ``ViewerRTX`` (ovrtx), lit by the scene's own UsdLux lights.
     """
 
     fov_fixed_at_build = True
 
-    def _create_viewer(self, width, height):
-        import newton
-
+    def _create_viewer(self, width, height, *, headless=True):
         # Default environment, not "studio": mutating the studio rig's light prims after construction crashed OVRTX
-        viewer = newton.viewer.ViewerRTX(width=width, height=height, headless=True)
+        # Scene and sensor viewers share the OVRTX runtime. Complete each frame before another viewer submits work.
+        viewer = lazy.newton.viewer.ViewerRTX(width=width, height=height, headless=headless, async_rendering=False)
         _copy_scene_lights_into_rtx_viewer(viewer)
         return viewer
+
+    def _window_for_viewer(self, viewer):
+        return viewer._window
+
+    def _read_viewer_rgb(self, viewer):
+        return viewer._capture_screenshot_pixels()[..., :3]
 
     def _rebind_viewer(self, viewer, model):
         # ViewerRTX serializes its stage once at init, so set_model() on a live one renders black

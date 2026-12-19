@@ -1,0 +1,13 @@
+# F7: furniture_sink/bnpjjy faucet (ParticleSource) running into a container in the basin. G1 stream, G2 catch >= 80%.
+# Review round (2026-12-02): stream flux = water leaving the outlet zone (index-free; not the emitter schedule), PhysX reference, repeat 3,
+# negative controls (faucet off -> G1; catch moved off the stream -> G2).
+# FINAL plan, Generated from physics_suite/plans/f7_faucet.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: f0cdb9d667f1ae94
+name: f7_faucet
+requirement: A running faucet (insource, 291 tasks) gives a steady stream that a container below can catch; the particle count stays bounded.
+timeout_s: 1200
+runs:
+  - {case: f7_faucet, checkouts: [main], backends: [newton, physx], grid: {catch: [bowl_shallow]}, repeat: 3, repeat_policy: always}
+  - {case: f7_faucet, checkouts: [main], backends: [newton, physx], grid: {catch: [bowl_shallow], faucet_on: [false]}, repeat_policy: always, expect: fail, fail_rules: [G1], why: 'negative control: faucet never turned on'}
+  - {case: f7_faucet, checkouts: [main], backends: [newton, physx], grid: {catch: [bowl_shallow], catch_offset_m: [0.15]}, repeat_policy: always, expect: fail, fail_rules: [G2], why: 'negative control: catch container moved off the stream'}
+  - {case: f7_faucet, checkouts: [main], backends: [newton], params: {catch: bowl_shallow, render: kit, kit_fluid_mode: surface, rgb_tint: false}, repeat_policy: always, expect: info, why: 'rendered RGB video (render=kit, water drawn as a surface by framework/kit_fluid_patch.py): not a gate'}
