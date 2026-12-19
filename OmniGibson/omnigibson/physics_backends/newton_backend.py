@@ -1298,7 +1298,7 @@ class NewtonBackend(PhysicsBackend):
         self._cloth_velocities_set = set()
         # body index -> its FIXED world joint
         self._kinematic_world_joints = None
-        # Kinematic moves pending for the next og.sim.step(), spread over its physics steps
+        # Kinematic moves to apply during the next og.sim.step(), spread across its physics steps
         self._kinematic_moves = {}
         self._kinematic_move_steps = self._kinematic_move_steps_left = 0
         # Whether the model was stepped since its last rebuild
@@ -1638,9 +1638,9 @@ class NewtonBackend(PhysicsBackend):
                 body_q_begin = _wp_to_torch(self._state_0.body_q).clone() if self._fluid_coupled is not None else None
                 for i in range(self._PARTICLE_SUBSTEPS):
                     if self._kinematic_moves:
-                        done = self._kinematic_move_steps - self._kinematic_move_steps_left
+                        steps_done = self._kinematic_move_steps - self._kinematic_move_steps_left
                         self._apply_kinematic_moves(
-                            (done + (i + 1) / self._PARTICLE_SUBSTEPS) / self._kinematic_move_steps
+                            (steps_done + (i + 1) / self._PARTICLE_SUBSTEPS) / self._kinematic_move_steps
                         )
                     if self._held_cloth_particles is not None:
                         self._hold_cloth_particles()
@@ -1922,15 +1922,15 @@ class NewtonBackend(PhysicsBackend):
         body_q = _wp_to_torch(self._state_0.body_q)
         target = th.tensor([*world.ExtractTranslation(), *quat.GetImaginary(), quat.GetReal()], dtype=th.float32)
         target = target.to(body_q.device)
-        # Moves still under way restart from where they got to
-        done = self._kinematic_move_steps - self._kinematic_move_steps_left
-        if done > 0 and self._kinematic_moves:
-            moved, _, pos, quat = self._kinematic_move_poses(done / self._kinematic_move_steps)
-            for b, p in zip(moved, th.cat([pos, quat], dim=1)):
-                self._kinematic_moves[b] = (self._kinematic_moves[b][0], p, self._kinematic_moves[b][2])
+        # If an og.sim.step() is already partway through, restart every ongoing move from its current pose
+        steps_done = self._kinematic_move_steps - self._kinematic_move_steps_left
+        if steps_done > 0 and self._kinematic_moves:
+            self._apply_kinematic_moves(steps_done / self._kinematic_move_steps)
+            for b, (j, _, tgt) in self._kinematic_moves.items():
+                self._kinematic_moves[b] = (j, body_q[b].clone(), tgt)
         start = self._kinematic_moves[body_idx][1] if body_idx in self._kinematic_moves else body_q[body_idx].clone()
         self._kinematic_moves[body_idx] = (joint_idx, start, target)
-        # Over every physics step of the next og.sim.step(): crammed into the first, the body darts and then waits
+        # Smooth the move over all physics steps of the next og.sim.step(), instead of jumping in the first one
         self._kinematic_move_steps = round(self.sim.get_sim_step_dt() / self.get_physics_dt())
         self._kinematic_move_steps_left = self._kinematic_move_steps
         # Readers see the target right away, as on PhysX
@@ -1946,20 +1946,15 @@ class NewtonBackend(PhysicsBackend):
         """Whether step_physics_once() splits each step into substeps (the cloth path)."""
         return bool(self._path_cloth_particle_map)
 
-    def _kinematic_move_poses(self, frac):
-        """Body indices, joint indices and poses (pos, quat) @frac of the way through every pending kinematic move."""
+    def _apply_kinematic_moves(self, frac):
+        """Places every body moved by set_kinematic_world_pose() @frac of the way to its target pose."""
+        import newton
+
         body_idx = list(self._kinematic_moves)
         joint_idx, start, target = zip(*(self._kinematic_moves[b] for b in body_idx))
         start, target = th.stack(start), th.stack(target)
         pos = start[:, :3] + frac * (target[:, :3] - start[:, :3])
         quat = T.quat_slerp(start[:, 3:], target[:, 3:], th.full((len(body_idx), 1), frac, device=start.device))
-        return body_idx, joint_idx, pos, quat
-
-    def _apply_kinematic_moves(self, frac):
-        """Places every body moved by set_kinematic_world_pose() @frac of the way to its target pose."""
-        import newton
-
-        body_idx, joint_idx, pos, quat = self._kinematic_move_poses(frac)
         joint_X_c = _wp_to_torch(self._model.joint_X_c)[list(joint_idx)]
         # A fixed joint places its child at X_p * inv(X_c), so X_p = pose * X_c
         u, w, v = quat[:, :3], quat[:, 3:], joint_X_c[:, :3]
