@@ -7,6 +7,8 @@ import functools
 import hashlib
 import inspect
 import io
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -23,6 +25,15 @@ class VisualImportResult:
     mesh_sources: tuple
 
 
+def _visual_meshes(stage, root_path):
+    for prim in Usd.PrimRange(stage.GetPrimAtPath(root_path)):
+        if prim.GetTypeName() != "Mesh":
+            continue
+        if _is_enabled_collider(prim) or not _is_effectively_visible(prim) or not _has_render_purpose(prim):
+            continue
+        yield prim
+
+
 def add_usd_visual_shapes(newton, builder, stage, root_path, path_body_map, *, label_prefix=None):
     """Add USD meshes (under ``root_path`` on the current stage) as render-only shapes."""
     visual_shape_indices = []
@@ -37,13 +48,7 @@ def add_usd_visual_shapes(newton, builder, stage, root_path, path_body_map, *, l
         density=0.0,
     )
 
-    root_prim = stage.GetPrimAtPath(root_path)
-    for prim in Usd.PrimRange(root_prim):
-        if prim.GetTypeName() != "Mesh":
-            continue
-        if _is_enabled_collider(prim) or not _is_effectively_visible(prim) or not _has_render_purpose(prim):
-            continue
-
+    for prim in _visual_meshes(stage, root_path):
         body_path = _nearest_imported_body_path(prim, path_body_map)
         if body_path is None:
             continue
@@ -298,6 +303,62 @@ def _cached_texture_mean_luminance(path, snapshot):
         return ImageStat.Stat(image.convert("L")).mean[0] / 255.0
 
 
+def _scalar_map_paths(stage, root_path):
+    from newton._src.usd import utils as usd_utils
+
+    for prim in _visual_meshes(stage, root_path):
+        # Material subsets have their own selection rules. Let the importer handle them.
+        if any(child.IsA(UsdGeom.Subset) for child in prim.GetChildren()):
+            continue
+        props = usd_utils.resolve_material_properties_for_prim(prim)
+        paths = _vray_maps_for_texture(props, prim)
+        if paths and "metalness" in paths:
+            yield paths["metalness"]
+            if props.get("roughness") is None and "glossiness" in paths:
+                yield paths["glossiness"]
+
+
+def _prefetch_mean(path):
+    try:
+        _texture_mean_luminance(path)
+    except Exception:
+        # Only the normal material reader should decide how to handle a failed read.
+        # lru_cache retains no entry when the call raises.
+        pass
+
+
+def prefetch_vray_maps(stage, root_paths, resources):
+    """Start independent image reads in import order. Only the caller accesses the USD stage."""
+    cache = _cached_texture_mean_luminance.cache_info()
+    capacity = (cache.maxsize or 0) - cache.currsize
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    if capacity < 2 or cpus < 2:
+        return {}
+
+    pending = {}
+    tasks = {}
+    pool = resources.enter_context(ThreadPoolExecutor(max_workers=min(4, cpus - 1)))
+    for root in root_paths:
+        try:
+            paths = dict.fromkeys(_scalar_map_paths(stage, root))
+        except Exception:
+            # Some objects have no imported body. Defer validation to the regular import path.
+            continue
+        for path in paths:
+            if not path or not os.path.isfile(path):
+                continue
+            if path not in tasks:
+                if len(tasks) >= capacity:
+                    continue
+                try:
+                    tasks[path] = pool.submit(_prefetch_mean, path)
+                except RuntimeError:
+                    # Worker creation can fail in a process with a thread limit.
+                    return pending
+            pending.setdefault(root, []).append(tasks[path])
+    return pending
+
+
 @functools.lru_cache(maxsize=512)
 def _bake_vray_maps(diffuse_path, reflection_path, glossiness_path):
     """(albedo uint8 RGBA, metallic, roughness) for a VRay material, or None if it has no real reflection layer."""
@@ -325,10 +386,14 @@ def _bake_vray_maps(diffuse_path, reflection_path, glossiness_path):
     return albedo, float(weight.mean()), roughness
 
 
-def _with_vray_reflection(props, prim):
+def _vray_maps_for_texture(props, prim):
     if props is None or not isinstance(props.get("texture"), str) or props.get("metallic") is not None:
-        return props
-    paths = _bound_vray_texture_paths(prim)
+        return None
+    return _bound_vray_texture_paths(prim)
+
+
+def _with_vray_reflection(props, prim):
+    paths = _vray_maps_for_texture(props, prim)
     if not paths:
         return props
     if "metalness" in paths:
