@@ -671,6 +671,7 @@ def extract_scene(stage, body_labels, extra_materials=None, max_texture_size=Non
                 if softness > 0.0 or angle < (180.0 if prim.IsA(UsdLux.SphereLight) else 90.0):
                     entry["cone_angle"] = angle
                     entry["cone_softness"] = softness
+            entry["prim_path"] = str(prim.GetPath())
             lights.rects.append(entry)
         elif prim.IsA(UsdLux.DomeLight):
             light = UsdLux.DomeLight(prim)

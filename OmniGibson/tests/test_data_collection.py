@@ -365,7 +365,8 @@ def _get_test_cfg():
         "scene": {
             "type": "InteractiveTraversableScene",
             "scene_model": "Rs_int",
-            "load_object_categories": ["floors", "breakfast_table"],
+            # Keep the scene small: the floors, plus the categories laying_wood_floors samples online
+            "load_object_categories": ["floors", "breakfast_table", "plywood", "hammer", "ripsaw", "pruner"],
         },
         "robots": [
             {
@@ -753,8 +754,8 @@ def test_lerobot_playback_and_dataset():
         ("observation.rgb.external_sensor0", (5, 3, *shape)),
         ("observation.rgb.eef_link_camera_0", (3, *shape)),
         ("observation.rgb.eyes_camera_0", (3, *shape)),
-        ("observation.depth_linear.eef_link_camera_0", (3, *shape)),
-        ("observation.depth_linear.eyes_camera_0", (3, *shape)),
+        ("observation.depth_linear.eef_link_camera_0", (1, *shape)),
+        ("observation.depth_linear.eyes_camera_0", (1, *shape)),
     ):
         assert key in batch
         expected_shape = (batch_size, *shape)
