@@ -18,7 +18,7 @@ concurrency:
 jobs:
   profile:
     name: "Profile: ${{ matrix.label }}"
-    runs-on: ${{ matrix.runs_on || fromJSON('["self-hosted", "linux", "gpu", "dataset-enabled"]') }}
+    runs-on: [self-hosted, linux, gpu, dataset-enabled]
 
     strategy:
       fail-fast: false
@@ -41,12 +41,7 @@ jobs:
             args: "-g -s Rs_int -r 1 -d"
             label: "Rs_int + 1 Robot (deep profile)"
             deep_profile: true
-          # Scenes
-          - name: scene-house
-            args: "-r 1 -s house_single_floor"
-            label: "house_single_floor + 1 Robot"
-            # The house runs out of memory on the 11 GB 2080 Tis; the titanrtx runners have 24 GB
-            runs_on: [self-hosted, linux, gpu, dataset-enabled, titanrtx]
+          # No house_single_floor row for now: it runs out of GPU memory on CI (2080 Ti and Titan RTX alike)
           # Non-physics features (GPU dynamics)
           - name: feature-fluids
             args: "-g -r 1 -w"
@@ -175,7 +170,6 @@ jobs:
               ("profiling-baseline-empty-1robot",     "Empty scene + 1 Robot",                "Baselines (GPU dynamics)"),
               ("profiling-baseline-rs-int",           "Rs_int",                               "Baselines (GPU dynamics)"),
               ("profiling-baseline-rs-int-1robot",    "Rs_int + 1 Robot",                     "Baselines (GPU dynamics)"),
-              ("profiling-scene-house",               "house_single_floor + 1 Robot",         "Scenes"),
               ("profiling-feature-fluids",            "1 Robot + fluids",                     "Non-physics features (GPU dynamics)"),
               ("profiling-feature-particles",         "1 Robot + macro particles",            "Non-physics features (GPU dynamics)"),
           ]
