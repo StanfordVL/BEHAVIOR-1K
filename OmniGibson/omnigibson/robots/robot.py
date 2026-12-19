@@ -3331,9 +3331,16 @@ class Robot(USDObject, GymObservable):
         arm = self.default_arm if arm == "default" else arm
 
         candidates_set, robot_contact_links = self._find_gripper_contacts(arm=arm)
-        # If we're using assisted grasping, we further filter candidates via ray-casting (when there are any: an empty
-        # set stays empty, so the raycasts are skipped then)
-        if self.grasping_mode == "assisted" and len(candidates_set) > 0:
+        # If we're using assisted grasping, we further filter candidates via ray-casting
+        if self.grasping_mode == "assisted":
+            if not candidates_set:
+                # No ray can add a contact. Preserve the usual point and pose
+                # checks and any model updates that a real query would trigger.
+                prepare = getattr(og.sim.physics_backend, "prepare_raycast_batch", None)
+                if prepare is not None:
+                    points, _, _, n_start = self._gripper_ray_inputs(arm)
+                    prepare(n_start * (len(points) - n_start))
+                    return None
             candidates_set_raycast = self._find_gripper_raycast_collisions(arm=arm)
             candidates_set = candidates_set.intersection(candidates_set_raycast)
 
@@ -3390,6 +3397,21 @@ class Robot(USDObject, GymObservable):
         # Get object and its contacted link
         return ag_obj, ag_obj_link_name
 
+    def _gripper_ray_inputs(self, arm):
+        """Resolve and validate one arm's local grasp points and current link poses, in ray order."""
+        starts = self.assisted_grasp_start_points[arm]
+        assert starts is not None, "In order to use assisted grasping, assisted_grasp_start_points must not be None!"
+        ends = self.assisted_grasp_end_points[arm]
+        assert ends is not None, "In order to use assisted grasping, assisted_grasp_end_points must not be None!"
+        size = len(starts) + len(ends)
+        points = th.zeros(size, 3, device=og.sim.device)
+        positions = th.zeros(size, 3, device=og.sim.device)
+        quats = th.zeros(size, 4, device=og.sim.device)
+        for i, point in enumerate((*starts, *ends)):
+            positions[i], quats[i] = self.links[point.link_name].get_position_orientation()
+            points[i] = point.position
+        return points, positions, quats, len(starts)
+
     def _find_gripper_raycast_collisions(self, arm="default"):
         """
         For arm @arm, calculate any prims that are not part of the robot
@@ -3406,39 +3428,8 @@ class Robot(USDObject, GymObservable):
         """
         assert self.is_manipulation
         arm = self.default_arm if arm == "default" else arm
-        # First, make sure start and end grasp points exist (i.e.: aren't None)
-        assert self.assisted_grasp_start_points[arm] is not None, (
-            "In order to use assisted grasping, assisted_grasp_start_points must not be None!"
-        )
-        assert self.assisted_grasp_end_points[arm] is not None, (
-            "In order to use assisted grasping, assisted_grasp_end_points must not be None!"
-        )
-
-        # Iterate over all start and end grasp points and calculate their x,y,z positions in the world frame
-        # (per arm appendage)
-        # Since we'll be calculating the cartesian cross product between start and end points, we stack the start points
-        # by the number of end points and repeat the individual elements of the end points by the number of start points
-        n_start_points = len(self.assisted_grasp_start_points[arm])
-        n_end_points = len(self.assisted_grasp_end_points[arm])
-        start_and_end_points = th.zeros(n_start_points + n_end_points, 3, device=og.sim.device)
-        link_positions = th.zeros(n_start_points + n_end_points, 3, device=og.sim.device)
-        link_quats = th.zeros(n_start_points + n_end_points, 4, device=og.sim.device)
-        idx = 0
-        for grasp_start_point in self.assisted_grasp_start_points[arm]:
-            # Get world coordinates of link base frame
-            link_pos, link_orn = self.links[grasp_start_point.link_name].get_position_orientation()
-            link_positions[idx] = link_pos
-            link_quats[idx] = link_orn
-            start_and_end_points[idx] = grasp_start_point.position
-            idx += 1
-
-        for grasp_end_point in self.assisted_grasp_end_points[arm]:
-            # Get world coordinates of link base frame
-            link_pos, link_orn = self.links[grasp_end_point.link_name].get_position_orientation()
-            link_positions[idx] = link_pos
-            link_quats[idx] = link_orn
-            start_and_end_points[idx] = grasp_end_point.position
-            idx += 1
+        start_and_end_points, link_positions, link_quats, n_start_points = self._gripper_ray_inputs(arm)
+        n_end_points = len(start_and_end_points) - n_start_points
 
         # Transform start / end points into world frame (batched call for efficiency sake)
         start_and_end_points = link_positions + (T.quat2mat(link_quats) @ start_and_end_points.unsqueeze(-1)).squeeze(

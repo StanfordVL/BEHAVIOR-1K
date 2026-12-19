@@ -5221,13 +5221,19 @@ class NewtonBackend(PhysicsBackend):
     def raycast_closest_batch(self, origins, dirs, distances):
         return self._raycast_closest_rays(origins, dirs, distances)
 
+    def prepare_raycast_batch(self, n_rays):
+        """Refresh the model's query transforms and return whether the batch can have hits."""
+        if self._model is None or self._model.shape_count == 0 or n_rays == 0:
+            return False
+        self._ensure_bvh_fresh()
+        return True
+
     def _raycast_closest_rays(self, origins, dirs, distances):
         import warp as wp
 
         n_rays = len(origins)
-        if self._model is None or self._model.shape_count == 0 or n_rays == 0:
+        if not self.prepare_raycast_batch(n_rays):
             return [{"hit": False} for _ in range(n_rays)]
-        self._ensure_bvh_fresh()
 
         dev = self._model.device
         out_dist = wp.zeros(n_rays, dtype=wp.float32, device=dev)
