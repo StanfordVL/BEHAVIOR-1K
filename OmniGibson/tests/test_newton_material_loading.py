@@ -11,6 +11,13 @@ from pxr import Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
 from omnigibson.physics_backends import newton_visuals as visuals
 
 
+def test_rebuild_without_simulator():
+    from omnigibson.physics_backends.newton_backend import NewtonBackend
+
+    with ExitStack() as resources, pytest.raises(RuntimeError, match="active simulator"):
+        NewtonBackend()._rebuild_impl(None, None, resources)
+
+
 @pytest.fixture
 def material(tmp_path, monkeypatch):
     from newton._src.usd import utils as usd_utils
@@ -19,12 +26,15 @@ def material(tmp_path, monkeypatch):
     mesh = UsdGeom.Mesh.Define(stage, "/Object/Visual")
     mat = UsdShade.Material.Define(stage, "/Material")
     shader = UsdShade.Shader.Define(stage, "/Material/Shader")
+    assert mesh and mat and shader
     shader.SetSourceAssetSubIdentifier("OmniGibsonVRayMtl", "mdl")
     for name, value in (("metalness", 31), ("glossiness", 167)):
         path = tmp_path / f"{name}.png"
         Image.new("L", (4, 3), value).save(path)
         shader.CreateInput(f"{name}_texture", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(str(path)))
-    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+    binding = UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim())
+    assert binding
+    binding.Bind(mat)
     props = {"texture": "albedo.png"}
     owner = get_ident()
 

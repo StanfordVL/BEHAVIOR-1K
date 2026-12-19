@@ -2341,6 +2341,8 @@ class NewtonBackend(PhysicsBackend):
 
         from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes, prefetch_vray_maps
 
+        if self.sim is None:
+            raise RuntimeError("A Newton model rebuild requires an active simulator.")
         for instancer_path in list(self._path_fluid_particle_map):
             self._sync_fluid_system_from_model(instancer_path)
         captured_state = self._capture_state()
