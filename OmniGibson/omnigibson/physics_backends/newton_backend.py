@@ -1772,6 +1772,15 @@ class NewtonBackend(PhysicsBackend):
         self._step_graphs[key] = graph
         return graph
 
+    def _can_capture_rigid_collision(self):
+        # Newton 1.9 checks a pinned flag for invalid texture SDF scaling only outside capture.
+        # Keep its host check for these pipelines and any we do not recognize.
+        return (
+            not self._rigid_collide_graph_disabled
+            and gm.RENDER_BACKEND == "none"
+            and getattr(self._collision_pipeline, "_unit_scale_sdf_rescaled_host", True) is None
+        )
+
     def step_physics_once(self, current_time):
         if self._mass_properties_dirty or self._macro_particles_dirty or self._fluid_particles_dirty:
             self._mass_properties_dirty = False
@@ -1880,8 +1889,7 @@ class NewtonBackend(PhysicsBackend):
             else:
                 # Replay this substep from a CUDA graph when one is available.
                 step_dt = self.get_physics_dt()
-                # The collision pipeline goes into the step graph too, unless capturing it failed once
-                rigid_collide = self._collision_pipeline is not None and not self._rigid_collide_graph_disabled
+                rigid_collide = self._can_capture_rigid_collision()
                 graph = self._step_graph(step_dt, rigid_collide=rigid_collide)
                 if graph is None and rigid_collide and self._rigid_collide_graph_disabled:
                     # Capturing the collision pipeline failed just now: capture the solver step alone
