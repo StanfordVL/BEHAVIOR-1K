@@ -213,8 +213,12 @@ class RenderBackend(ABC):
 
     # ---- Camera capture pipeline ----
 
+    def camera_batch_observation(self, sensors):
+        """Scope camera captures from the same environment observation."""
+        return contextlib.nullcontext()
+
     def camera_observation(self, camera_resource, raw_modalities):
-        """Scope work shared by the annotators of one camera observation."""
+        """Yield a complete (obs, info) pair when available, or None to read the camera's annotators."""
         return contextlib.nullcontext()
 
     @abstractmethod
