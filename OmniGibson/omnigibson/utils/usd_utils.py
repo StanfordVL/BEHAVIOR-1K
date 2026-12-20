@@ -2160,8 +2160,12 @@ def _get_world_transform_with_scale(prim_path):
 
 
 def _live_matrix_from_pose(raw_matrix, live_pose):
+    return _apply_live_pose(lazy.pxr.Gf.Transform(raw_matrix), live_pose)
+
+
+def _apply_live_pose(transform, live_pose):
+    """Replace translation and rotation in an authored transform, retaining its scale."""
     position, orientation = live_pose
-    transform = lazy.pxr.Gf.Transform(raw_matrix)
     transform.SetRotation(
         lazy.pxr.Gf.Rotation(lazy.pxr.Gf.Quatd(orientation[3].item(), lazy.pxr.Gf.Vec3d(*orientation[:3].tolist())))
     )
