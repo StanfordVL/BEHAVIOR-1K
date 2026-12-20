@@ -1362,8 +1362,9 @@ class NewtonBackend(PhysicsBackend):
         self._cloth_velocities_set = set()
         # body index -> its FIXED world joint
         self._kinematic_world_joints = None
-        # Kinematic moves pending for the next step
+        # Kinematic moves to apply during the next og.sim.step(), spread across its physics steps
         self._kinematic_moves = {}
+        self._kinematic_move_steps = self._kinematic_move_steps_left = 0
         # Whether the model was stepped since its last rebuild
         self._stepped_since_rebuild = False
         # Fluid/granular particles, keyed by instancer path (system prim path + instancer name, unique per scene)
@@ -1725,7 +1726,10 @@ class NewtonBackend(PhysicsBackend):
                 held_flags = self._freeze_held_cloth_particles()
                 for i in range(self._PARTICLE_SUBSTEPS):
                     if self._kinematic_moves:
-                        self._apply_kinematic_moves((i + 1) / self._PARTICLE_SUBSTEPS)
+                        steps_done = self._kinematic_move_steps - self._kinematic_move_steps_left
+                        self._apply_kinematic_moves(
+                            (steps_done + (i + 1) / self._PARTICLE_SUBSTEPS) / self._kinematic_move_steps
+                        )
                     if self._held_cloth_particles is not None:
                         self._hold_cloth_particles()
                     self._state_0.clear_forces()
@@ -1741,7 +1745,9 @@ class NewtonBackend(PhysicsBackend):
                         self._solver.step(self._state_0, self._state_1, self._control, self._contacts, substep_dt)
                         self._clamp_cloth_proxy_forces()
                     self._state_0, self._state_1 = self._state_1, self._state_0
-                self._kinematic_moves = {}
+                self._kinematic_move_steps_left -= 1
+                if self._kinematic_move_steps_left <= 0:
+                    self._kinematic_moves = {}
                 if self._held_cloth_particles is not None:
                     _wp_to_torch(self._vbd_solver().model.particle_flags)[self._held_cloth_particles[0]] = held_flags
                     self._held_cloth_steps_left -= 1
@@ -2090,9 +2096,17 @@ class NewtonBackend(PhysicsBackend):
         body_q = _wp_to_torch(self._state_0.body_q)
         target = th.tensor([*world.ExtractTranslation(), *quat.GetImaginary(), quat.GetReal()], dtype=th.float32)
         target = target.to(body_q.device)
-        # Keep the pose this step started from
+        # If an og.sim.step() is already partway through, restart every ongoing move from its current pose
+        steps_done = self._kinematic_move_steps - self._kinematic_move_steps_left
+        if steps_done > 0 and self._kinematic_moves:
+            self._apply_kinematic_moves(steps_done / self._kinematic_move_steps)
+            for b, (j, _, tgt) in self._kinematic_moves.items():
+                self._kinematic_moves[b] = (j, body_q[b].clone(), tgt)
         start = self._kinematic_moves[body_idx][1] if body_idx in self._kinematic_moves else body_q[body_idx].clone()
         self._kinematic_moves[body_idx] = (joint_idx, start, target)
+        # Smooth the move over all physics steps of the next og.sim.step(), instead of jumping in the first one
+        self._kinematic_move_steps = round(self.sim.get_sim_step_dt() / self.get_physics_dt())
+        self._kinematic_move_steps_left = self._kinematic_move_steps
         # Readers see the target right away, as on PhysX
         body_q[body_idx] = target
         self._bvh_dirty = True
