@@ -3108,7 +3108,7 @@ class NewtonBackend(PhysicsBackend):
             integrator="implicitfast",
             iterations=100,
             ls_iterations=50,
-            # Pyramidal / impratio 1 friction let resting objects creep: piled in a basket, held in a gripper, on a slope
+            # Pyramidal / impratio 1 friction let resting objects creep: piled in a basket, in a gripper, on a slope
             cone="elliptic",
             impratio=5.0,
             tolerance=1e-6,
