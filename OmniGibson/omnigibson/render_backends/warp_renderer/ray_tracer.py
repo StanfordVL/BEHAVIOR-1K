@@ -1714,7 +1714,8 @@ def _make_render_kernel(
     packed = trace_ray is trace_packed
     scoped = trace_ray is trace_scene
     scene_type = PackedGeometry if packed else Geometry
-    registers = 128 if packed else RENDER_MAX_REGISTERS
+    # Split passes carry less live state, so they can use the default cap and keep more warps resident.
+    registers = 128 if packed and bounce is None else RENDER_MAX_REGISTERS
 
     @wp.kernel(enable_backward=False, cuda_max_registers=registers, module="unique")
     def render_kernel(
