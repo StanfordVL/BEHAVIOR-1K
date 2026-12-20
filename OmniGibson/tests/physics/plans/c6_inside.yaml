@@ -1,0 +1,11 @@
+# C6 towel in a drawer that is pushed shut (Newton VBD cloth, #2400, on main). PhysX: not run (#2042).
+# FINAL plan, Generated from physics_suite/plans/c6_inside.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 8ac60eaba6a6797e
+name: c6_inside
+requirement: 'A towel in a drawer that is pushed shut: no explosion, Inside true, drawer closes fully.'
+timeout_s: 3600
+runs:
+  - {case: c6_inside, checkouts: [main], backends: [newton], grid: {towel: [true], render: [none]}, params: {}, repeat: 2}
+  - {case: c6_inside, checkouts: [main], backends: [newton], grid: {towel: [true], render: [kit]}, params: {kit_fluid_patch: false}, expect: info, why: 'rendered RGB video (render=kit; cloth points written back to USD for Kit, which changes the physics, so G rules are skipped): not a gate'}
+  - {case: c6_inside, checkouts: [main], backends: [newton], grid: {towel: [false], render: [none]}, params: {}}
+  - {case: c6_inside, checkouts: [main], backends: [newton], grid: {towel: [true], render: [none], close_speed: [0.0]}, params: {}, expect: fail, fail_rules: [G1, G4], why: 'negative control: the drawer is never pushed'}

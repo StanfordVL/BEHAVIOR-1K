@@ -99,8 +99,8 @@ jobs:
         backend: [physx]
         test_file:
           - test_controllers
-          # - test_curobo
-          # - test_data_collection  # TODO: https://github.com/StanfordVL/BEHAVIOR-1K/issues/2016
+          # - test_curobo  # curobo is built against torch 2.7, then setup.sh installs Isaac Sim 6.2 (torch 2.11)
+          - test_data_collection
           - test_dump_load_states
           - test_envs
           - test_multiple_envs_dummy_api
@@ -221,7 +221,10 @@ jobs:
       # isaacsim-core pins an older newton; install OmniGibson's pin on top (as setup.sh does)
       - name: Install Newton
         if: matrix.backend == 'newton'
-        run: conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
+        run: |
+          # newton 1.9's mujoco-core shares the mujoco/ package dir with the image's older mujoco
+          conda run -n "$CONDA_ENV" --no-capture-output pip uninstall -y mujoco
+          conda run -n "$CONDA_ENV" --no-capture-output pip install -e .[newton] --no-build-isolation
 
       - name: Print env
         run: printenv

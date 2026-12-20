@@ -1,0 +1,13 @@
+# G1 angle of repose (review fix round): reference = Mohr-Coulomb range of Newton's Drucker-Prager yield, plate
+# friction >= grain friction (validity), rest / on-plate as rules, frictionless negative control, PhysX reference run.
+# FINAL plan, Generated from physics_suite/plans/g1_repose.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: 78d9e82f1bdb2aee
+name: g1_repose
+requirement: Poured grains form a pile whose flank stands at the angle of repose atan(mu_granular) (+-5 deg).
+timeout_s: 2400
+runs:
+  - {case: g1_repose, checkouts: [main], backends: [newton], grid: {system: [white_rice]}, params: {voxel: 0.05}, repeat: 3}
+  - {case: g1_repose, checkouts: [main], backends: [newton], grid: {negative_control: [frictionless]}, params: {system: white_rice, voxel: 0.05}, expect: fail, fail_rules: [G1], why: 'negative control: frictionless grains'}
+  - {case: g1_repose, checkouts: [main], backends: [physx], grid: {system: [white_rice]}, expect: info, why: 'no granular physics on PhysX: OmniGibson hard-codes GranularSystem.self_collision = False (grains pass through each other, no internal friction), so there is no angle of repose to compare with; expected INVALID (reference_defined)'}
+  - {case: g1_repose, checkouts: [main], backends: [newton], grid: {voxel: [0.025]}, params: {system: white_rice}, expect: info, why: 'resolution check: at 5 cm voxels the fitted flank spans only ~4 voxels (flank_width_voxels); the same pile at 2.5 cm shows how much of the angle is grid-limited'}
+  - {case: g1_repose, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {system: white_rice, voxel: 0.05, kit_fluid_patch: true, kit_fluid_mode: beads}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

@@ -669,9 +669,12 @@ def _launch_simulator(*args, **kwargs):
                 objs (Iterable[USDObject]): list of objects to add
                 scenes (Iterable[BaseScene]): list of scenes corresponding to each object to load
             """
-            with self.adding_objects(objs=objs):
-                for obj, scene in zip(objs, scenes):
-                    scene.add_object(obj, _batched_call=True)
+            objs = list(objs)
+            # Nothing to add (e.g. scene.restore() at every reset): skip refreshing every object's handles
+            if len(objs) > 0:
+                with self.adding_objects(objs=objs):
+                    for obj, scene in zip(objs, scenes):
+                        scene.add_object(obj, _batched_call=True)
 
         @contextlib.contextmanager
         def removing_objects(self, objs):
