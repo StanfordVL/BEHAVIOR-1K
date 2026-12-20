@@ -1,0 +1,12 @@
+# M1 macro particles at rest (review fix round): big bowl (all dice start inside), authored + simulated masses,
+# inertia, negative-density control, PhysX reference.
+# FINAL plan, Generated from physics_suite/plans/m1_diced.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: ded24faca851cb7f
+name: m1_diced
+requirement: 'Diced food (macro particles) in a bowl: count conserved, all masses positive (#2065), no creep.'
+timeout_s: 1800
+runs:
+  - {case: m1_diced, checkouts: [main], backends: [newton], grid: {container: [big_bowl]}, params: {duration: 30, n_particles: 20}, repeat: 3}
+  - {case: m1_diced, checkouts: [main], backends: [physx], grid: {container: [big_bowl]}, params: {duration: 30, n_particles: 20}}
+  - {case: m1_diced, checkouts: [main], backends: [newton, physx], grid: {negative_control: [negative_density]}, params: {duration: 10, n_particles: 20, container: big_bowl}, expect: fail, fail_rules: [G1], why: 'negative control: negative density'}
+  - {case: m1_diced, checkouts: [main], backends: [newton], grid: {render: [kit]}, params: {duration: 10, n_particles: 20, container: big_bowl}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}

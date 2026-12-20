@@ -5,13 +5,17 @@ Properties show the authored values for the selected prim without editing the st
 """
 
 from functools import lru_cache
+from itertools import zip_longest
 from time import monotonic
+
+import pyglet
 
 from omnigibson import lazy
 
 ROW_HEIGHT = 30
 HEADER_HEIGHT = 32
 FOOTER_HEIGHT = 54
+TABLE_HEADER_HEIGHT = 26
 MARGIN = 10
 TREE_INDENT = 16
 EXPAND_WIDTH = 26
@@ -19,8 +23,6 @@ EXPAND_WIDTH = 26
 
 class StageBrowser:
     def __init__(self, stage, viewer):
-        import pyglet
-
         self.stage = stage
         self._viewer = viewer
         self.selected = None
@@ -98,7 +100,7 @@ class StageBrowser:
         prim = self.stage.GetPrimAtPath(self.selected) if self.selected else None
         if not prim:
             return
-        properties = [f"Path  {self.selected}", f"Type  {prim.GetTypeName() or '(untyped)'}"]
+        properties = [("Path", self.selected), ("Type", prim.GetTypeName() or "(untyped)")]
         for prop in prim.GetAuthoredProperties():
             if isinstance(prop, lazy.pxr.Usd.Attribute):
                 type_name = str(prop.GetTypeName())
@@ -106,7 +108,7 @@ class StageBrowser:
             else:
                 targets = prop.GetTargets()
                 value = ", ".join(map(str, targets)) if len(targets) <= 4 else f"{len(targets)} targets"
-            properties.append(f"{prop.GetName()}  {value if value is not None else '—'}")
+            properties.append((prop.GetName(), "—" if value is None else str(value)))
         self._properties = tuple(properties)
 
     @staticmethod
@@ -114,7 +116,7 @@ class StageBrowser:
         top = height - HEADER_HEIGHT
         split = FOOTER_HEIGHT + int(0.45 * (top - FOOTER_HEIGHT))
         tree_count = (top - split) // ROW_HEIGHT
-        properties_count = (split - HEADER_HEIGHT - FOOTER_HEIGHT) // ROW_HEIGHT
+        properties_count = max(0, (split - HEADER_HEIGHT - TABLE_HEADER_HEIGHT - FOOTER_HEIGHT) // ROW_HEIGHT)
         return top, split, tree_count, properties_count
 
     def press(self, x, y, width, height):
@@ -144,7 +146,7 @@ class StageBrowser:
         if split <= y < top:
             self._refresh_tree()
             self._tree_scroll = self._scroll(self._tree_scroll, delta, len(self._rows), tree_count)
-        elif FOOTER_HEIGHT <= y < split - HEADER_HEIGHT:
+        elif FOOTER_HEIGHT <= y < split - HEADER_HEIGHT - TABLE_HEADER_HEIGHT:
             lines = self._property_lines(width)
             self._properties_scroll = self._scroll(self._properties_scroll, delta, len(lines), properties_count)
 
@@ -184,7 +186,7 @@ class StageBrowser:
         self._arrow.draw()
 
     def _text(self, text, x, y, width, color=(240, 244, 252, 255)):
-        if width < 14:
+        if not text or width < 14:
             return
         self._label.text = self._fit(text, round(width * self._viewer.window.scale))
         self._label.color = color
@@ -200,20 +202,38 @@ class StageBrowser:
         self._refresh_properties()
         if width == self._wrapped_width:
             return self._wrapped
-        lines = []
-        available = round((width - 2 * MARGIN) * scale)
-        for value in self._properties or ("Select a prim to inspect it",):
-            while value:
-                fitted = self._fit(value, available)
-                if fitted == value:
-                    lines.append(value)
-                    break
-                length = len(fitted) - 1
-                lines.append(value[:length])
-                value = value[length:]
-        self._wrapped = lines
+        column = self._property_column(width)
+        self._wrapped = [
+            (index, *cells)
+            for index, (name, value) in enumerate(self._properties)
+            for cells in zip_longest(
+                self._wrap_cell(name, round((column - 2 * MARGIN) * scale)),
+                self._wrap_cell(value, round((width - column - 2 * MARGIN) * scale)),
+                fillvalue="",
+            )
+        ]
         self._wrapped_width = width
         return self._wrapped
+
+    @staticmethod
+    def _property_column(width):
+        return round(width * 0.45)
+
+    def _wrap_cell(self, text, width):
+        for line in text.splitlines() or ("",):
+            if not line:
+                yield line
+            while line:
+                fitted = self._fit(line, width)
+                if fitted == line:
+                    yield line
+                    break
+                length = max(1, len(fitted) - 1)
+                prefix = line[:length]
+                boundary = max(prefix.rfind(" ") + 1, prefix.rfind(":") + 1, prefix.rfind("/"))
+                length = boundary or length
+                yield line[:length].rstrip()
+                line = line[length:]
 
     def draw(self, x, width, height, draw_heading):
         top, split, tree_count, properties_count = self._limits(height)
@@ -235,6 +255,24 @@ class StageBrowser:
             self._text(name, x + text_x, bottom + ROW_HEIGHT / 2, width - text_x - MARGIN)
         self._rect(x, split - HEADER_HEIGHT, width, HEADER_HEIGHT, (37, 43, 53))
         draw_heading("Properties", x, split, width)
+        if not properties:
+            self._text(
+                "Select a prim to inspect it", x + MARGIN, split - HEADER_HEIGHT - ROW_HEIGHT / 2, width - 2 * MARGIN
+            )
+            return
+        column = self._property_column(width)
+        table_top = split - HEADER_HEIGHT - TABLE_HEADER_HEIGHT
+        self._rect(x, table_top, width, TABLE_HEADER_HEIGHT, (49, 57, 69))
+        header_y = table_top + TABLE_HEADER_HEIGHT / 2
+        self._text("Property", x + MARGIN, header_y, column - 2 * MARGIN)
+        self._text("Value", x + column + MARGIN, header_y, width - column - 2 * MARGIN)
         self._properties_scroll = self._scroll(self._properties_scroll, 0, len(properties), properties_count)
-        for index, value in enumerate(properties[self._properties_scroll : self._properties_scroll + properties_count]):
-            self._text(value, x + MARGIN, split - HEADER_HEIGHT - (index + 0.5) * ROW_HEIGHT, width - 2 * MARGIN)
+        visible = properties[self._properties_scroll : self._properties_scroll + properties_count]
+        for index, (row, name, value) in enumerate(visible):
+            bottom = table_top - (index + 1) * ROW_HEIGHT
+            if row % 2 == 0:
+                self._rect(x, bottom, width, ROW_HEIGHT, (33, 38, 47))
+            self._text(name, x + MARGIN, bottom + ROW_HEIGHT / 2, column - 2 * MARGIN, (192, 204, 222, 255))
+            self._text(value, x + column + MARGIN, bottom + ROW_HEIGHT / 2, width - column - 2 * MARGIN)
+        bottom = table_top - len(visible) * ROW_HEIGHT
+        self._rect(x + column, bottom, 1, table_top + TABLE_HEADER_HEIGHT - bottom, (65, 75, 91))

@@ -1,0 +1,19 @@
+# R4 drop (fix round 2, 2026-12-02): energy from midpoint height + step velocity (exact in free fall; gated part is
+# potential + translational), sustained penetration (depth below rest held for 3 steps; the impact step alone is info),
+# rest depth p95 over the settled last 1 s of a 5 s run, measured only from hull vertices above the table footprint.
+# Release heights are a FIXED grid spanning one 120 Hz step of travel (v dt = 26 mm at 3.1 m/s): 0.5, 0.5065, 0.513,
+# 0.5195 m (v dt / 4 apart), each its own gated config. The former +-13 mm random jitter made Newton's verdict depend on
+# the draw (review2 B-1: bowl launches at 0.5049 / 0.5108 m, not at 0.4989 m). No randomness: repeats only per policy.
+# Negative controls: collision-free slab (total tunnelling -> G2, both backends); table rest offset -4 mm (Newton
+# only: physxCollision:restOffset read as the shape margin, objects rest 4.16 mm in -> G5 FAIL; on PhysX
+# RigidPrim.set_rest_offset had no effect, rest depth 0.0044 mm as without it, so no PhysX entry; review2 M-12).
+# FINAL plan, Generated from physics_suite/plans/r4_drop.yaml by tools/sync_to_repo.py; edit the source.
+# source sha256: c9ce09210e14e22c
+name: r4_drop
+requirement: An object dropped 0.5 m onto a table does not sink into it (<= 1 mm), gains no energy, does not fly off and comes to rest.
+timeout_s: 900
+runs:
+  - {case: r4_drop, checkouts: [main], backends: [newton, physx], grid: {drop_m: [0.5, 0.5065, 0.513, 0.5195]}, repeat: 3}
+  - {case: r4_drop, checkouts: [main], backends: [newton, physx], grid: {support: [no_collision]}, expect: fail, fail_rules: [G2], why: 'negative control: collision-free slab, every object falls through (total tunnelling)'}
+  - {case: r4_drop, checkouts: [main], backends: [newton], grid: {support_rest_offset_m: [-0.004]}, expect: fail, fail_rules: [G5], why: 'negative control (Newton only): table rest offset -4 mm, objects rest 4.16 mm inside the top (moderate penetration); PhysX ignores the setter'}
+  - {case: r4_drop, checkouts: [main], backends: [newton], grid: {objects: [[bowl]], render: [kit]}, params: {kit_fluid_patch: false, drop_m: 0.5108}, expect: info, why: 'rendered RGB video (render=kit): not a gate'}
