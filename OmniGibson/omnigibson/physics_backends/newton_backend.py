@@ -4946,7 +4946,10 @@ class NewtonBackend(PhysicsBackend):
         layout = self._contact_group_layout(group, kind)
         rows, offsets_list, total = layout[0], layout[4], layout[5]
         counts = snap["counts_host"] if snap is not None else None
-        segs = [(k, slot, counts[slot]) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0]
+        cap = snap["shape0"].shape[1] if snap is not None else 0
+        segs = [
+            (k, slot, min(counts[slot], cap)) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0
+        ]
         flat = self._contact_cells_buffer(S * total, len(group), sum(n for _, _, n in segs), rows.device)
         if segs:
             shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segs]).long()
