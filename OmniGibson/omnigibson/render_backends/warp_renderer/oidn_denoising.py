@@ -35,7 +35,8 @@ DEVICE_TYPE_CUDA = 3
 FORMAT_FLOAT3 = 3
 QUALITY = {"fast": 4, "balanced": 5, "high": 6}
 SMALL_GRAPH_PIXEL_BUDGET = 1_500_000
-SMALL_OIDN_IMAGE_PIXELS = 6_400
+CONCURRENT_FILTER_PIXELS = 1 << 20
+MIXED_GRAPH_WORKERS = 12
 
 
 def _lib():
@@ -160,7 +161,7 @@ class BatchDenoiser:
         if len(set(recent)) < 6:
             return count
         capacity = min(limit, (count + 3) // 4 * 4)
-        if capacity < 2 * self.graph_workers and capacity * width * height > SMALL_GRAPH_PIXEL_BUDGET:
+        if capacity * width * height > SMALL_GRAPH_PIXEL_BUDGET:
             return count
         return capacity
 
@@ -168,24 +169,18 @@ class BatchDenoiser:
         n, h, w = color.shape
         images = ((b"color", color), (b"albedo", albedo), (b"normal", normal), (b"output", output))
         main = wp.get_stream(color.device)
-        # Larger graphs can keep twice as many workers busy with at least two views each.
-        graph_workers = self.graph_workers
-        if n >= 4 * graph_workers:
-            graph_workers *= 2
-        elif 8 <= n < 2 * graph_workers and n * h * w <= SMALL_GRAPH_PIXEL_BUDGET:
-            # Replay short workloads without creating extra workers on the first capture.
-            graph_workers = min(self.worker_count, graph_workers)
         capturing = main.is_capturing
-        if graph_workers and n >= 2 * graph_workers and not capturing:
-            if n >= 24 and h * w <= SMALL_OIDN_IMAGE_PIXELS:
-                # Small images leave GPU capacity for more independent filters.
-                graph_workers = max(graph_workers, min(n, 32 if n <= 64 else 48))
+        if self.graph_workers and n > 1 and not capturing:
+            # Small images can run one filter per camera. Bound concurrent pixels for
+            # larger images so worker scratch does not grow with the entire batch.
+            budget = max(self.worker_count, CONCURRENT_FILTER_PIXELS // (h * w))
+            graph_workers = min(n, self.graph_workers, budget)
             key = (main.cuda_stream, color.shape, *(array.ptr for _, array in images))
             self._add_workers(graph_workers)
             self._run_graph(main, key, images, self._submit, (images, n, h, w, graph_workers))
             return output
         worker_count = self.worker_count
-        if not capturing and n >= 2 * (self.graph_workers or len(self.workers)):
+        if not capturing and n >= 2 * len(self.workers):
             # A graph cache miss can still use the workers already warmed by other shapes.
             worker_count = max(worker_count, min(len(self.workers), n // 2))
         self._submit(main, images, n, h, w, worker_count)
@@ -270,7 +265,7 @@ class BatchDenoiser:
             and not main.is_capturing
         ):
             # Keep large batches concurrent when there are at least two images per worker.
-            worker_count = max(self.worker_count, self.graph_workers)
+            worker_count = max(self.worker_count, min(MIXED_GRAPH_WORKERS, self.graph_workers))
             if len(inputs) < 2 * worker_count:
                 worker_count = self.worker_count
             self._add_workers(worker_count)

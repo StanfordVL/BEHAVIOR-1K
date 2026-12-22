@@ -739,8 +739,7 @@ class WarpRenderBackend(NullRenderBackend):
 
     def _reconstruct_rgb(self, batch, cameras, width, height, rgba):
         if self._batch_denoiser is None:
-            # The denoiser doubles this to 64 workers for batches of at least 128 views.
-            self._batch_denoiser = BatchDenoiser(self._renderer.device, m.OIDN_QUALITY, graph_workers=32)
+            self._batch_denoiser = BatchDenoiser(self._renderer.device, m.OIDN_QUALITY, graph_workers=64)
         key = (self._history_epoch, width, height, tuple(id(r) for r in batch))
         history = batch[0].history if batch[0] is not None else None
         if (
@@ -796,7 +795,7 @@ class WarpRenderBackend(NullRenderBackend):
         if len(resources) < 2:
             return {}
         if self._batch_denoiser is None:
-            self._batch_denoiser = BatchDenoiser(self._renderer.device, m.OIDN_QUALITY, graph_workers=12)
+            self._batch_denoiser = BatchDenoiser(self._renderer.device, m.OIDN_QUALITY, graph_workers=64)
         mixed_layout = mixed_timing = mixed_stream = None
         group_sizes = tuple((size, len(group)) for size, group in groups.items())
         if (
