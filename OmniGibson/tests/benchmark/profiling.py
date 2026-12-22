@@ -26,10 +26,9 @@ parser.add_argument("-g", "--gpu_dynamics", action="store_true")
 parser.add_argument("-p", "--macro_particle_system", action="store_true")
 parser.add_argument("-d", "--deep-profiling", action="store_true")
 parser.add_argument(
-    "--texture-budget-gb",
-    type=float,
-    default=None,
-    help="Cap RTX texture streaming memory at this many GB (Kit's default budget is 60%% of VRAM)",
+    "--limit-texture-memory",
+    action="store_true",
+    help="Cap RTX texture streaming memory at 3 GiB (Kit's default budget is 60%% of VRAM)",
 )
 
 PROFILING_FIELDS = ["FPS", "Isaac step time", "Non-Isaac step time", "Memory usage", "Vram usage"]
@@ -146,13 +145,13 @@ def main():
     # overtakes the profiler and we don't get any useful data.
     og.launch()
 
-    if args.texture_budget_gb is not None:
-        # Kit expresses the texture streaming budget as a fraction of total VRAM; convert from GB so the cap is the
+    if args.limit_texture_memory:
+        # Kit expresses the texture streaming budget as a fraction of total VRAM; convert from GiB so the cap is the
         # same on every GPU
-        total_vram_gb = th.cuda.get_device_properties(0).total_memory / 1024**3
+        total_vram_gib = th.cuda.get_device_properties(0).total_memory / 1024**3
         lazy.carb.settings.get_settings().set_float(
             "/rtx-transient/resourcemanager/texturestreaming/memoryBudget",
-            min(args.texture_budget_gb / total_vram_gb, 1.0),
+            min(3.0 / total_vram_gib, 1.0),
         )
 
     if args.deep_profiling:
