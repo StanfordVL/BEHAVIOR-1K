@@ -106,8 +106,9 @@ def get_projection_onto_plane(points, plane_centroid, plane_normal):
     Returns:
         (k,3)-array: Points' positions projected onto the plane
     """
-    distances_to_plane = get_distance_to_plane(points, plane_centroid, plane_normal)
-    return points - th.outer(distances_to_plane, plane_normal)
+    # The sign matters here, unlike in get_distance_to_plane: points can lie on either side of the plane
+    signed_distances_to_plane = (points - plane_centroid) @ plane_normal
+    return points - th.outer(signed_distances_to_plane, plane_normal)
 
 
 def draw_debug_markers(hit_positions, radius=0.01):
