@@ -194,10 +194,11 @@ class Reconstruction:
         device = renderer.device
         w, h = self.trace_size(width, height)
         n = len(cameras)
-        data = np.array(
-            [[*cam["pos"], *camera_rotation(cam).flatten(), np.tan(np.radians(cam["fov"]) * 0.5)] for cam in cameras],
-            dtype=np.float32,
-        )
+        # Pack the unjittered pose for reprojection without flattening each basis into Python scalars.
+        data = np.empty((n, 13), dtype=np.float32)
+        data[:, :3] = [cam["pos"] for cam in cameras]
+        data[:, 3:12].reshape(n, 3, 3)[:] = [camera_rotation(cam) for cam in cameras]
+        data[:, 12] = np.tan(np.radians([cam["fov"] for cam in cameras]) * 0.5)
         pose = wp.array(data, dtype=float, device=device)
         jx, jy = _offset(self.frame)
         # Shift rays on a 3x3 grid and correct for rounding on non-square images.

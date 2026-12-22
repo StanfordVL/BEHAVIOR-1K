@@ -969,14 +969,15 @@ class WarpRenderBackend(NullRenderBackend):
         return self._rgb_frames(rendered_batches, wait=wait)
 
     def _rgb_frames(self, rendered_batches, *, wait):
-        if wait:
-            wp.synchronize_stream(self._renderer.device)
         # Each RGBA batch owns its storage. Torch views keep it alive after the observation scope ends.
         torch_output = wp.get_device(self.sim.device) == self._renderer.device
         frames = {}
         for batch, pixels in rendered_batches:
             views = wp.to_torch(pixels).unbind() if torch_output else (pixels[i] for i in range(len(batch)))
             frames.update((id(resource), view) for resource, view in zip(batch, views, strict=True))
+        # Build views while the GPU finishes rendering. No pixels are read above.
+        if wait:
+            wp.synchronize_stream(self._renderer.device)
         return frames
 
     def _capture_mixed_rgb_groups(self, groups, camera_parameters, motion_masks, body_q, *, share_trace):
