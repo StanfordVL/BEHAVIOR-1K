@@ -16,6 +16,7 @@ from typing import Literal
 import uuid
 
 from omnigibson.utils.python_utils import multi_dim_linspace
+import pymeshlab  # Not imported lazily: imported mid scene load, it remeshed the same cloth differently across runs
 import torch as th
 from omnigibson.utils.ui_utils import create_module_logger
 import trimesh
@@ -192,8 +193,6 @@ class ClothPrim(GeomPrim):
         particle_distance = self.cloth_system.particle_contact_offset * 2 / 1.5
 
         # Repetitively re-mesh at lower resolution until we have a mesh that has less than MAX_CLOTH_PARTICLES vertices
-        import pymeshlab  # We import this here because it takes a few seconds to load.
-
         for _ in range(10):
             ms = pymeshlab.MeshSet()
             ms.load_new_mesh(tmp_fpath)
