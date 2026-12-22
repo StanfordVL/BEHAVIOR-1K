@@ -28,6 +28,20 @@ For opaque rigid objects in vector environments, Warp can share a ray search tre
 
 With the default three bounces, the shared tree renderer traces one bounce per pass and queues only rays that continue. This works at any batch size. The two queues reuse GPU memory across batches and need about 441 MiB for 64 views at 224 × 224. A single launch that mixes resolutions still traces each path in one pass.
 
+## Faster RGB rendering
+
+Native resolution is the default. To use fewer rays, set this before creating the environment.
+
+```python
+from omnigibson.render_backends.warp_backend import m as warp_settings
+
+warp_settings.ADAPTIVE_RGB = True
+```
+
+This traces RGB at 40% of each image dimension and reconstructs the requested size using surface color, depth and earlier frames. It applies to the viewer and all RGB cameras. Depth, normals and segmentation still use the requested resolution.
+
+This mode uses its own frame history in place of reflection history and settled accumulation. Changing the camera group or resolution starts a new history. Thin objects can fade and moving objects can leave trails. Use native RGB when these details matter.
+
 ## Check it
 
 Run the smoke test from `OmniGibson/` with the `newton` environment active.

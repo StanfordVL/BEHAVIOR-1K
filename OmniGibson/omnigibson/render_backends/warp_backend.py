@@ -33,6 +33,7 @@ from omnigibson.render_backends.warp_renderer.oidn_denoising import (
     finish_mixed_rgb,
     warp_with_oidn,
 )
+from omnigibson.render_backends.warp_renderer.rgb_reconstruction import Reconstruction
 from omnigibson.render_backends.warp_renderer.temporal_accumulation import (
     ReflectionHistory,
     SettledHistory,
@@ -51,6 +52,7 @@ m = create_module_macros(module_path=__file__)
 _SENSOR_NAMES = {raw: name for name, raw in VisionSensor.RAW_SENSOR_TYPES.items()}
 
 # Camera sampling and denoising.
+m.ADAPTIVE_RGB = False
 m.SAMPLES_PER_PIXEL = 1
 m.OIDN_QUALITY = "fast"
 m.REFLECTION_HISTORY = True
@@ -205,6 +207,7 @@ class WarpRenderBackend(NullRenderBackend):
         self._viewer_camera_frames = {}
         self._closed = False
         self._view_distance = 3.0
+        self.adaptive_rgb = m.ADAPTIVE_RGB
         self.reflection_history = m.REFLECTION_HISTORY
         self.settled_accumulation = m.SETTLED_ACCUMULATION
         self.kit_reflection_budget = m.KIT_REFLECTION_BUDGET
@@ -436,7 +439,7 @@ class WarpRenderBackend(NullRenderBackend):
         }
 
     def _capture(self, camera, width, height, *, water_mesh=None):
-        if not self.reflection_history:
+        if not self.reflection_history and not self.adaptive_rgb:
             self._viewer_resource.history = None
         pixels = self._render_pixels(camera, width, height, resource=self._viewer_resource, water_mesh=water_mesh)
         return np.zeros((height, width, 3), dtype=np.uint8) if pixels is None else pixels.numpy()[0]
@@ -455,6 +458,8 @@ class WarpRenderBackend(NullRenderBackend):
     def _render_pixels(self, camera, width, height, *, rgba=False, resource=None, water_mesh=None):
         if not self._prepare_camera_geometry(resource, water_mesh):
             return None
+        if self.adaptive_rgb:
+            return self._reconstruct_rgb([resource], [camera], width, height, rgba)
         if self._denoiser is None:
             self._denoiser = Denoiser(device=self._renderer.device, quality=m.OIDN_QUALITY)
         options = {}
@@ -732,7 +737,43 @@ class WarpRenderBackend(NullRenderBackend):
                 )
                 offset = end
 
+    def _reconstruct_rgb(self, batch, cameras, width, height, rgba):
+        if self._batch_denoiser is None:
+            # The denoiser doubles this to 64 workers for batches of at least 128 views.
+            self._batch_denoiser = BatchDenoiser(self._renderer.device, m.OIDN_QUALITY, graph_workers=32)
+        key = (self._history_epoch, width, height, tuple(id(r) for r in batch))
+        history = batch[0].history if batch[0] is not None else None
+        if (
+            not isinstance(history, Reconstruction)
+            or history.key != key
+            or any(r.history is not history for r in batch)
+        ):
+            history = Reconstruction(key)
+            for resource in batch:
+                if resource is not None:
+                    resource.history = history
+        return history.render(
+            self._renderer, self._render_camera_rgb, self._batch_denoiser, cameras, width, height, rgba
+        )
+
     def _capture_rgb_batches(self, resources, camera_parameters, body_q, *, wait=True):
+        if self.adaptive_rgb:
+            if len(resources) < 2:
+                return {}
+            by_size = defaultdict(list)
+            for resource in resources:
+                by_size[resource.resolution].append(resource)
+            rendered = []
+            for (width, height), group in by_size.items():
+                size = self._camera_batch_size(
+                    *Reconstruction.trace_size(width, height), camera_limit=32 * m.CAMERA_BATCH_SIZE
+                )
+                for start in range(0, len(group), size):
+                    batch = group[start : start + size]
+                    cameras = [camera_parameters[id(r)] for r in batch]
+                    rendered.append((batch, self._reconstruct_rgb(batch, cameras, width, height, True)))
+            return self._rgb_frames(rendered, wait=wait)
+
         # Cameras can skip captures independently and still share a render batch.
         snapshots = {}
         device_snapshots = {}
@@ -1426,7 +1467,7 @@ class WarpRenderBackend(NullRenderBackend):
         if frame is None:
             width, height = resource.resolution
             camera = self._camera_parameters(path, width, height)
-            if not self.reflection_history:
+            if not self.reflection_history and not self.adaptive_rgb:
                 resource.history = None
             pixels = self._render_pixels(camera, width, height, rgba=True, resource=resource)
             if pixels is None:
