@@ -212,6 +212,7 @@ class Settings:
     marker_material: wp.array(dtype=wp.bool)
     third_bounce_survival: wp.float32
     optical_bounce_survival: wp.float32
+    mirror_guides: wp.int32
     reflection_history: wp.int32
     moved_bodies: wp.array(dtype=wp.bool)
     motion_body_offsets: wp.array(dtype=wp.int32)
@@ -2243,8 +2244,9 @@ def _make_render_kernel(
                             else:
                                 if wp.static(kit_reflection_budget):
                                     budget_opaque_reflection = True
-                                if cfg.reflection_history != 0 and blocker.geom >= 0 and luminance(emitted) <= 0.0:
-                                    # Use the reflected geometric normal without introducing material texture into OIDN.
+                                if cfg.mirror_guides != 0 and blocker.geom >= 0 and luminance(emitted) <= 0.0:
+                                    # Reuse the mirror hit to guide denoising and reproject the virtual image.
+                                    # Only the native history filter needs a material ID and motion mask.
                                     p0 = corner_pts(geo, blocker.geom, blocker.face, 0)
                                     p1 = corner_pts(geo, blocker.geom, blocker.face, 1)
                                     p2 = corner_pts(geo, blocker.geom, blocker.face, 2)
@@ -2255,15 +2257,18 @@ def _make_render_kernel(
                                             normal = -normal
                                         guide_normal = reflect(normal, s.n)
                                         guide_depth = path_len + blocker.t
-                                        moving = False
-                                        if hit.geom == GEOM_DYNAMIC:
-                                            moving = bool(cfg.moved_bodies[motion_start + geo.d_body[hit.face]])
-                                        if blocker.geom == GEOM_DYNAMIC:
-                                            moving = moving or cfg.moved_bodies[motion_start + geo.d_body[blocker.face]]
-                                        if not moving:
-                                            reflection_id = material_of(geo, hit) * mats.base.shape[0] + material_of(
-                                                geo, blocker
-                                            )
+                                        if cfg.reflection_history != 0:
+                                            moving = False
+                                            if hit.geom == GEOM_DYNAMIC:
+                                                moving = bool(cfg.moved_bodies[motion_start + geo.d_body[hit.face]])
+                                            if blocker.geom == GEOM_DYNAMIC:
+                                                moving = (
+                                                    moving or cfg.moved_bodies[motion_start + geo.d_body[blocker.face]]
+                                                )
+                                            if not moving:
+                                                reflection_id = material_of(geo, hit) * mats.base.shape[
+                                                    0
+                                                ] + material_of(geo, blocker)
 
                 if cfg.reflection_history != 0 and depth == 0 and reflection_id < 0 and s.rough >= 0.05:
                     stable = True
@@ -3746,6 +3751,7 @@ class WarpRenderer:
         cfg.optical_bounce_survival = float(p.get("optical_bounce_survival", cfg.third_bounce_survival))
         moved_bodies = p.get("reflection_history_bodies")
         cfg.reflection_history = int(moved_bodies is not None and cfg.spp == 1)
+        cfg.mirror_guides = int(cfg.reflection_history or p.get("mirror_guides", False))
         if cfg.reflection_history:
             cfg.moved_bodies = moved_bodies
             cfg.motion_body_stride = int(p.get("reflection_history_body_stride", 0))

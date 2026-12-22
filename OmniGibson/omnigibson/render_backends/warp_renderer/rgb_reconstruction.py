@@ -44,12 +44,17 @@ def _restore_texture(
     r = tex(color, c, y, x + 1)
     up = tex(color, c, y - 1, x)
     down = tex(color, c, y + 1, x)
-    # Mark one-sample silhouettes so the temporal filter responds quickly.
+    # Store depth edges and one-sample silhouettes in the scratch alpha channel.
     d = z[c, y, x]
     thin = False
+    edge = False
     for axis in range(2):
         a = z[c, wp.max(0, y - axis), wp.max(0, x - 1 + axis)]
         b = z[c, wp.min(z.shape[1] - 1, y + axis), wp.min(z.shape[2] - 1, x + 1 - axis)]
+        # Keep the original response for isolated silhouettes against a distant background.
+        nearby = wp.min(a, b) > 0.5 * d and wp.max(a, b) < 2.0 * d
+        if nearby and wp.max(wp.abs(a - d), wp.abs(b - d)) > 0.025 + 0.04 * d:
+            edge = True
         if d > 0.0 and (a <= 0.0 or a > d * 1.08) and (b <= 0.0 or b > d * 1.08):
             thin = True
     mean = 0.25 * (l + r + up + down)
@@ -82,7 +87,7 @@ def _restore_texture(
             lower = 0.0
             upper = 1.0
         out[c, y, x, k] = wp.uint8(int(wp.clamp(v[k] + delta, lower, upper) * 255.0 + 0.5))
-    out[c, y, x, 3] = wp.uint8(int(thin))
+    out[c, y, x, 3] = wp.uint8(int(thin) + 2 * int(edge))
 
 
 @wp.kernel
@@ -132,8 +137,22 @@ def _resolve(
     confidence = wp.exp(-2.7 * radius)
     closest = tex(color, c, j, i)
     a = wp.lerp(sample(color, c, v, u), closest, 0.82 * confidence)
-    thin = color[c, j, i, 3] == wp.uint8(1)
+    edge = int(color[c, j, i, 3]) >= 2
+    thin = int(color[c, j, i, 3]) % 2 == 1
     dep = depth[c, j, i]
+    if edge:
+        # Reproject near silhouettes with the foreground depth and corresponding body pose.
+        for axis in range(2):
+            offset = wp.where(axis == 0, dx, dy)
+            if wp.abs(offset) > 0.4:
+                step = wp.where(offset > 0.0, 1, -1)
+                nx = wp.clamp(i + (1 - axis) * step, 0, sw - 1)
+                ny = wp.clamp(j + axis * step, 0, sh - 1)
+                near = depth[c, ny, nx]
+                if near > 0.0 and near < 0.96 * dep:
+                    dep = near
+                    i = nx
+                    j = ny
     # Project the current surface point into the previous camera.
     t = cur[c, 12] / float(h)
     f = wp.normalize(wp.vec3((2.0 * float(x) + 1.0 - float(w)) * t, (float(h) - 2.0 * float(y) - 1.0) * t, -1.0)) * dep
@@ -163,7 +182,7 @@ def _resolve(
         weight = (0.98 - 0.27 * confidence) / (1.0 + wp.min(motion * 0.098, 0.28) + 8.0 * confidence * error)
         if delta > 0.025 + 0.04 * dep:
             weight = weight * 0.81
-        if error > 0.003:
+        if error > 0.003 and (not edge or error > 0.045):
             i = int(wp.floor(u))
             j = int(wp.floor(v))
             lo = wp.vec3(1.0)
@@ -177,7 +196,12 @@ def _resolve(
                 history[k] = wp.clamp(history[k], lo[k] - 0.03, hi[k] + 0.03)
         # Keep the response fast for large changes or motion. Reduce the gain when
         # the reprojected history agrees with the current neighborhood.
-        if thin:
+        if edge:
+            # Alternating foreground and background samples can make narrow bars flicker.
+            weight = (0.95 - 0.54 * confidence) / (1.0 + 1.2 * error)
+            if delta > 0.025 + 0.04 * dep:
+                weight *= 0.74
+        elif thin:
             weight *= 0.65
         elif delta <= 0.025 + 0.04 * dep:
             change = wp.length_sq(a - history)

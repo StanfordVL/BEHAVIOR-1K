@@ -756,7 +756,14 @@ class WarpRenderBackend(NullRenderBackend):
 
         def trace(inputs, masks):
             return self._render_camera_rgb(
-                cameras, width, height, None, share_camera_seed=True, camera_inputs=inputs, record_bodies=record_bodies
+                cameras,
+                width,
+                height,
+                None,
+                share_camera_seed=True,
+                camera_inputs=inputs,
+                record_bodies=record_bodies,
+                mirror_guides=True,
             )
 
         if camera_inputs is None:
