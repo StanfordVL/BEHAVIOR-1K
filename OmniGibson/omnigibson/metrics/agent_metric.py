@@ -58,8 +58,7 @@ class AgentMetric(MetricBase):
         results.update(
             {
                 "normalized_agent_distance": {
-                    k: (self.human_stats[k] / v if v != 0 else float("inf"))
-                    for k, v in results["agent_distance"].items()
+                    k: (self.human_stats[k] / v if v != 0 else 0.0) for k, v in results["agent_distance"].items()
                 }
             }
         )
