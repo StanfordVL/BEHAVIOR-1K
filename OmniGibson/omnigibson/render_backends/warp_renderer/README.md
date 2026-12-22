@@ -20,7 +20,13 @@ Vision sensors can request `rgb`, `depth`, `depth_linear`, `normal`, `seg_semant
 
 Warp automatically batches camera observations in `env.step()` and `env.get_obs()`. You can use different resolutions or request a subset of environments. Each camera keeps its own reflection history. Calling `sensor.get_obs()` directly still captures one camera.
 
-In vector environments, each scene uses up to 64 area lights. Lights in that scene take priority over shared stage lights. The dome light is shared. The viewer uses the first 64 area lights on the stage.
+In vector environments, cameras under a scene see only that scene and shared stage geometry. This applies to reflections, shadows, depth, normals and segmentation too. The viewer and cameras outside the scenes see the full stage.
+
+Each scene uses up to 64 area lights. Lights in that scene take priority over shared stage lights. The dome light is shared. The viewer uses the first 64 area lights on the stage.
+
+For opaque rigid objects in vector environments, Warp can share a ray search tree across copies of the same mesh. Each copy keeps its own pose and material. Scenes with glass, water or separate static geometry use the standard mesh queries. Depth, normals and segmentation always use the standard queries.
+
+With the default three bounces, the shared tree renderer traces one bounce per pass and queues only rays that continue. This works at any batch size. The two queues reuse GPU memory across batches and need about 441 MiB for 64 views at 224 × 224. A single launch that mixes resolutions still traces each path in one pass.
 
 ## Check it
 
