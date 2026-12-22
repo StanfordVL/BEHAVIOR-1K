@@ -1,11 +1,16 @@
 import tempfile
+from types import SimpleNamespace
 
+import pytest
 import torch as th
 from utils import SYSTEM_EXAMPLES
 
 import omnigibson as og
 from omnigibson.object_states import Covered
 from omnigibson.systems import VisualParticleSystem
+from omnigibson.utils.backend_utils import _compute_backend as cb
+from omnigibson.utils.backend_utils import _ComputeNumpyBackend, _ComputeTorchBackend
+from omnigibson.utils.processing_utils import MovingAverageFilter
 
 
 def test_dump_load(env, breakfast_table):
@@ -96,3 +101,25 @@ def test_dump_load_fluid_particles(env):
         assert th.allclose(water.default_particle_instancer.particle_velocities, velocities, atol=1e-3)
 
     env.scene.clear_system("water")
+
+
+@pytest.mark.parametrize("backend", [_ComputeNumpyBackend, _ComputeTorchBackend])
+def test_dump_load_moving_average_filter(monkeypatch, backend):
+    # The filter only needs a compute backend, so this test does not launch the simulator
+    monkeypatch.setattr(og, "sim", SimpleNamespace(device="cpu"))
+    for name, fcn in vars(backend).items():
+        if not name.startswith("__"):
+            monkeypatch.setattr(cb, name, fcn, raising=False)
+
+    control_filter = MovingAverageFilter(obs_dim=2, filter_width=2)
+    target = cb.array([[0.8, -1.2]])
+
+    for serialized in (True, False):
+        for _ in range(2):
+            control_filter.estimate_batch(target)
+        state = control_filter.dump_state(0, serialized=serialized)
+        # Using and resetting the filter after the dump must not change the dumped state
+        control_filter.estimate_batch(cb.array([[0.1, 0.1]]))
+        control_filter.reset(0)
+        control_filter.load_state(0, state, serialized=serialized)
+        assert cb.allclose(control_filter.estimate_batch(target), target)

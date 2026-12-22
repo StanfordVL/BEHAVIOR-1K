@@ -210,7 +210,7 @@ class MovingAverageFilter(Filter):
 
     def _dump_state(self, controller_idx):
         return {
-            "past_samples": cb.to_torch(self.past_samples[controller_idx]),
+            "past_samples": cb.to_torch(cb.copy(self.past_samples[controller_idx])),
             "current_idx": cb.item_int(self.current_idx[controller_idx]),
             "fully_filled": cb.item_bool(self.fully_filled[controller_idx]),
         }
