@@ -1,7 +1,7 @@
 """Reconstruct RGB from jittered, denoised samples and the previous camera image.
 
-Material contrast is restored before upsampling. Reprojection follows camera motion
-only, so independently moving objects may leave trails or lose fine detail.
+Restore material contrast before upsampling. Reproject the previous frame using
+camera motion and the rigid transform of the visible surface when available.
 """
 
 from dataclasses import dataclass
@@ -86,6 +86,19 @@ def _restore_texture(
 
 
 @wp.kernel
+def _body_motion(
+    current: wp.array(dtype=wp.transform), previous: wp.array(dtype=wp.transform), motion: wp.array(dtype=wp.transform)
+):
+    """Map world points on a moving body back to their positions in the previous image."""
+    i = wp.tid()
+    motion[i] = wp.transform_identity()
+    translation = wp.transform_get_translation(current[i]) - wp.transform_get_translation(previous[i])
+    rotation = wp.transform_get_rotation(current[i]) - wp.transform_get_rotation(previous[i])
+    if wp.length_sq(translation) > 0.0 or wp.length_sq(rotation) > 0.0:
+        motion[i] = wp.transform_multiply(previous[i], wp.transform_inverse(current[i]))
+
+
+@wp.kernel
 def _resolve(
     color: wp.array4d(dtype=wp.uint8),
     depth: wp.array3d(dtype=float),
@@ -99,6 +112,8 @@ def _resolve(
     ox: float,
     oy: float,
     reuse: int,
+    bodies: wp.array3d(dtype=int),
+    transforms: wp.array(dtype=wp.transform),
 ):
     c, y, x = wp.tid()
     w = dst.shape[2]
@@ -127,6 +142,11 @@ def _resolve(
         prev[c, 3], prev[c, 4], prev[c, 5], prev[c, 6], prev[c, 7], prev[c, 8], prev[c, 9], prev[c, 10], prev[c, 11]
     )
     p = r * f + wp.vec3(cur[c, 0] - prev[c, 0], cur[c, 1] - prev[c, 1], cur[c, 2] - prev[c, 2])
+    if transforms.shape[0] > 0:
+        body = bodies[c, j, i]
+        if body >= 0:
+            world = r * f + wp.vec3(cur[c, 0], cur[c, 1], cur[c, 2])
+            p += wp.transform_point(transforms[body], world) - world
     q = wp.transpose(old) * p
     scale = 0.5 * float(h) / prev[c, 12] / wp.max(-q[2], 0.001)
     ix = q[0] * scale + float(w) * 0.5 - 0.5
@@ -170,7 +190,10 @@ def _resolve(
         dst[c, y, x, 3] = wp.uint8(255)
 
 
-def _offset(t):
+def _offset(t, scale):
+    # At 2× the four quarter-pixel offsets land on the four output pixel centers.
+    if scale == 2.0:
+        return ((-0.25, -0.25), (0.25, 0.25), (-0.25, 0.25), (0.25, -0.25))[t % 4]
     # Stratified sequence traversing a 3x3 subpixel grid.
     i = (0, 5, 7, 2, 3, 8, 1, 6, 4)[t % 9]
     return ((i % 3 - 1) / 3, (i // 3 - 1) / 3)
@@ -181,18 +204,24 @@ class Reconstruction:
     """Keep a single previous frame for a stable, ordered group of views."""
 
     key: tuple
+    scale: float
     frame: int = 0
     pose: wp.array | None = None
     depth: wp.array | None = None
     pixels: wp.array | None = None
+    body_poses: wp.array | None = None
+    paths: tuple = ()
+    scenes: wp.array | None = None
 
     @staticmethod
-    def trace_size(width, height):
-        return max(1, round(width / 2.5)), max(1, round(height / 2.5))
+    def trace_size(width, height, scale):
+        if scale not in (2.0, 2.5):
+            raise ValueError("ADAPTIVE_RGB_SCALE must be 2.0 or 2.5.")
+        return max(1, round(width / scale)), max(1, round(height / scale))
 
     def render(self, renderer, render_rgb, denoiser, cameras, width, height, rgba):
         device = renderer.device
-        w, h = self.trace_size(width, height)
+        w, h = self.trace_size(width, height, self.scale)
         n = len(cameras)
         # Pack the unjittered pose for reprojection without flattening each basis into Python scalars.
         data = np.empty((n, 13), dtype=np.float32)
@@ -200,13 +229,27 @@ class Reconstruction:
         data[:, 3:12].reshape(n, 3, 3)[:] = [camera_rotation(cam) for cam in cameras]
         data[:, 12] = np.tan(np.radians([cam["fov"] for cam in cameras]) * 0.5)
         pose = wp.array(data, dtype=float, device=device)
-        jx, jy = _offset(self.frame)
-        # Shift rays on a 3x3 grid and correct for rounding on non-square images.
+        jx, jy = _offset(self.frame, self.scale)
+        # Shift rays across the subpixel grid and correct for rounding on non-square images.
         rotation = data[:, 3:12].reshape(n, 3, 3).copy()
         rotation[:, :, 2] += (rotation[:, :, 1] * jy - rotation[:, :, 0] * jx) * (2 * data[:, 12, None] / h)
         rotation[:, :, 0] *= (width * h) / (height * w)
-        views = [dict(cam, ray_rotation=r) for cam, r in zip(cameras, rotation, strict=True)]
-        job = render_rgb(views, w, h, None, share_camera_seed=True)
+        if n == 1:
+            job = render_rgb([dict(cameras[0], ray_rotation=rotation[0])], w, h, None)
+        else:
+            # Reuse the camera arrays above instead of rebuilding a dictionary and matrix per view.
+            paths = tuple(cam.get("prim_path", "") for cam in cameras)
+            if self.paths != paths:
+                self.scenes = wp.array([renderer.scene_index(path) for path in paths], dtype=wp.int32, device=device)
+                self.paths = paths
+            inputs = renderer.camera_inputs_with_media(
+                wp.array(data[:, :3].copy(), dtype=wp.vec3, device=device),
+                wp.array(rotation, dtype=wp.mat33, device=device),
+                wp.array(data[:, 12].copy(), dtype=float, device=device),
+                self.scenes,
+                nested_media=True,
+            )
+            job = render_rgb(cameras, w, h, inputs)
         denoiser(*job.inputs)
         color = _finish_oidn(renderer, job.aovs, job.inputs[-1], job.scale, None, job.exposure, True)
         depth = job.aovs["depth"]
@@ -214,10 +257,18 @@ class Reconstruction:
         wp.launch(_restore_texture, (n, h, w), [color, enhanced, depth, job.aovs["albedo"]], device=device)
         out = wp.empty((n, height, width, 4 if rgba else 3), dtype=wp.uint8, device=device)
         previous = (self.pose, self.depth, self.pixels) if self.frame else (pose, depth, out)
+        bodies = job.aovs.get("primary_bodies")
+        current = renderer.body_poses if bodies is not None else None
+        transforms = None
+        if current is not None and self.body_poses is not None and current.shape == self.body_poses.shape:
+            transforms = wp.empty_like(current)
+            wp.launch(_body_motion, len(current), [current, self.body_poses, transforms], device=device)
+        self.body_poses = current
+        old_jitter = _offset(self.frame - 1, self.scale)
         wp.launch(
             _resolve,
             (n, height, width),
-            [enhanced, depth, pose, *previous, out, jx, jy, *_offset(self.frame - 1), int(self.frame > 0)],
+            [enhanced, depth, pose, *previous, out, jx, jy, *old_jitter, int(self.frame > 0), bodies, transforms],
             device=device,
         )
         # Camera observations are writable and depth is reused as trace scratch.

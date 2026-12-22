@@ -53,6 +53,8 @@ _SENSOR_NAMES = {raw: name for name, raw in VisionSensor.RAW_SENSOR_TYPES.items(
 
 # Camera sampling and denoising.
 m.ADAPTIVE_RGB = False
+# Output pixels per traced pixel along each axis. Use 2.0 for finer detail or 2.5 for higher throughput.
+m.ADAPTIVE_RGB_SCALE = 2.5
 m.SAMPLES_PER_PIXEL = 1
 m.OIDN_QUALITY = "fast"
 m.REFLECTION_HISTORY = True
@@ -191,7 +193,7 @@ class WarpRenderBackend(NullRenderBackend):
             raise ValueError("Warp rendering currently requires the Newton physics backend.")
         self._model = self._renderer = self._denoiser = self._viewer = None
         self._batch_denoiser = None
-        self._mixed_rgb_graphs = None
+        self._rgb_trace_graphs = None
         self._camera_layout_trials = {}
         self._history_write_buffers = defaultdict(list)
         self._geometry_stream = None
@@ -208,6 +210,7 @@ class WarpRenderBackend(NullRenderBackend):
         self._closed = False
         self._view_distance = 3.0
         self.adaptive_rgb = m.ADAPTIVE_RGB
+        self.adaptive_rgb_scale = m.ADAPTIVE_RGB_SCALE
         self.reflection_history = m.REFLECTION_HISTORY
         self.settled_accumulation = m.SETTLED_ACCUMULATION
         self.kit_reflection_budget = m.KIT_REFLECTION_BUDGET
@@ -258,7 +261,7 @@ class WarpRenderBackend(NullRenderBackend):
                 self._batch_denoiser.close()
                 self._batch_denoiser = None
             self._renderer = self._denoiser = None
-            self._mixed_rgb_graphs = None
+            self._rgb_trace_graphs = None
             self._camera_layout_trials.clear()
             self._history_write_buffers.clear()
             self._selection = None
@@ -737,22 +740,50 @@ class WarpRenderBackend(NullRenderBackend):
                 )
                 offset = end
 
+    def _rgb_trace_settings(self):
+        return (
+            self.kit_reflection_budget,
+            self.glossy_direct_resampling,
+            m.EXPOSURE,
+            m.SAMPLES_PER_PIXEL,
+            m.MAX_OPAQUE_BOUNCES,
+            m.AMBIENT_FILL,
+        )
+
+    def _trace_adaptive_rgb(self, cameras, width, height, camera_inputs):
+        """Replay a warmed ray graph with the current camera poses. Water rebuilds its geometry each frame."""
+        record_bodies = self._renderer.body_poses is not None and m.SAMPLES_PER_PIXEL == 1
+
+        def trace(inputs, masks):
+            return self._render_camera_rgb(
+                cameras, width, height, None, share_camera_seed=True, camera_inputs=inputs, record_bodies=record_bodies
+            )
+
+        if camera_inputs is None:
+            return trace(camera_inputs, ())
+        if self._rgb_trace_graphs is None:
+            self._rgb_trace_graphs = ray_tracer.CameraTraceGraphCache()
+        signature = (width, height, len(cameras), record_bodies, self._rgb_trace_settings())
+        return self._rgb_trace_graphs.launch(
+            self._renderer, signature, camera_inputs, (), trace, lambda: trace(camera_inputs, ())
+        )
+
     def _reconstruct_rgb(self, batch, cameras, width, height, rgba):
         if self._batch_denoiser is None:
             self._batch_denoiser = BatchDenoiser(self._renderer.device, m.OIDN_QUALITY, graph_workers=64)
-        key = (self._history_epoch, width, height, tuple(id(r) for r in batch))
+        key = (self._history_epoch, width, height, self.adaptive_rgb_scale, tuple(id(r) for r in batch))
         history = batch[0].history if batch[0] is not None else None
         if (
             not isinstance(history, Reconstruction)
             or history.key != key
             or any(r.history is not history for r in batch)
         ):
-            history = Reconstruction(key)
+            history = Reconstruction(key, self.adaptive_rgb_scale)
             for resource in batch:
                 if resource is not None:
                     resource.history = history
         return history.render(
-            self._renderer, self._render_camera_rgb, self._batch_denoiser, cameras, width, height, rgba
+            self._renderer, self._trace_adaptive_rgb, self._batch_denoiser, cameras, width, height, rgba
         )
 
     def _capture_rgb_batches(self, resources, camera_parameters, body_q, *, wait=True):
@@ -765,7 +796,8 @@ class WarpRenderBackend(NullRenderBackend):
             rendered = []
             for (width, height), group in by_size.items():
                 size = self._camera_batch_size(
-                    *Reconstruction.trace_size(width, height), camera_limit=32 * m.CAMERA_BATCH_SIZE
+                    *Reconstruction.trace_size(width, height, self.adaptive_rgb_scale),
+                    camera_limit=32 * m.CAMERA_BATCH_SIZE,
                 )
                 for start in range(0, len(group), size):
                     batch = group[start : start + size]
@@ -1047,16 +1079,9 @@ class WarpRenderBackend(NullRenderBackend):
             pixels += view_pixels
 
         denoiser = self._batch_denoiser
-        if self._mixed_rgb_graphs is None:
-            self._mixed_rgb_graphs = ray_tracer.CameraTraceGraphCache()
-        trace_settings = (
-            self.kit_reflection_budget,
-            self.glossy_direct_resampling,
-            m.EXPOSURE,
-            m.SAMPLES_PER_PIXEL,
-            m.MAX_OPAQUE_BOUNCES,
-            m.AMBIENT_FILL,
-        )
+        if self._rgb_trace_graphs is None:
+            self._rgb_trace_graphs = ray_tracer.CameraTraceGraphCache()
+        trace_settings = self._rgb_trace_settings()
         rendered = []
         stream = wp.get_stream(self._renderer.device)
         for group in groups:
@@ -1108,7 +1133,7 @@ class WarpRenderBackend(NullRenderBackend):
                 jobs = direct_trace()
                 mixed_ray_batch.launch(self._renderer)
             else:
-                jobs = self._mixed_rgb_graphs.launch(
+                jobs = self._rgb_trace_graphs.launch(
                     self._renderer, (resolutions, trace_settings), camera_inputs, masks, trace, direct_trace
                 )
             denoiser.denoise_independent([job.inputs for job in jobs])
@@ -1539,7 +1564,7 @@ class WarpRenderBackend(NullRenderBackend):
         if self._batch_denoiser is not None:
             self._batch_denoiser.close()
         self._batch_denoiser = self._batched_rgb = self._batched_geometry = None
-        self._mixed_rgb_graphs = None
+        self._rgb_trace_graphs = None
         self._camera_layout_trials.clear()
         self._history_write_buffers.clear()
         self._geometry_stream = None

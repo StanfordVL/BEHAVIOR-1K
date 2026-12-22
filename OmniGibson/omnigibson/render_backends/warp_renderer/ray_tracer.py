@@ -200,6 +200,7 @@ class ProbeGrid:
 
 @wp.struct
 class Settings:
+    primary_bodies: wp.array3d(dtype=wp.int32)
     scene_indices: wp.array(dtype=wp.int32)
     clear_surface_guides: wp.bool
     water_receiver_guides: wp.bool
@@ -1705,6 +1706,7 @@ def _make_render_kernel(
     interleave_camera_blocks=False,
     mixed_resolutions=False,
     single_view=False,
+    record_bodies=False,
     bounce=None,
 ):
     # A single launch follows the whole path unless we compact surviving rays between bounces.
@@ -1872,6 +1874,7 @@ def _make_render_kernel(
         aov_albedo = wp.vec3(0.0)
         aov_normal = wp.vec3(0.0)
         aov_depth = float(0.0)
+        primary_body = int(-1)
         reflection_id = int(-1)
         gloss = float(0.0)
         marker_glint = wp.vec3(0.0)
@@ -1991,6 +1994,10 @@ def _make_render_kernel(
                 s = shade_surface(geo, mats, hit, o, d)
                 if depth == 0:
                     optical_primary = s.trans > 0.5 or s.rough <= 0.075
+                    if wp.static(record_bodies):
+                        # Reflections and transmitted rays can show a different surface than the moving body.
+                        if hit.geom == GEOM_DYNAMIC and not optical_primary:
+                            primary_body = geo.d_body[hit.face]
                 if mats.has_emission and s.front == 1:
                     emission = mats.emission[material_of(geo, hit)]
                     radiance += wp.cw_mul(throughput, emission)
@@ -2516,6 +2523,8 @@ def _make_render_kernel(
         if cfg.water_receiver_guides:
             filter_normal_out[cam, py, px] = wp.where(wp.length(filter_normal) > 0.0, filter_normal, geometric_guide)
         depth_out[cam, py, px] = aov_depth * inv
+        if wp.static(record_bodies):
+            cfg.primary_bodies[cam, py, px] = primary_body
         if wp.static(marker_reflections):
             marker_out[cam, py, px] = marker_glint
         if cfg.reflection_history != 0:
@@ -2914,7 +2923,7 @@ class MixedRayBatch:
 
 
 class CameraTraceGraphCache:
-    """Reuse native ray launches for recurring groups of distinct camera resolutions."""
+    """Reuse ray launches for recurring camera batches."""
 
     def __init__(self):
         self._geometry = None
@@ -2937,7 +2946,10 @@ class CameraTraceGraphCache:
             return direct()
         active = tuple(mask is not None for mask in masks)
         stride = next((len(mask) for mask in masks if mask is not None), 0)
-        key = stream.cuda_stream, signature, renderer.lights_visible, active, stride
+        # A larger batch can replace the scratch buffers captured by the three ray launches.
+        paths = renderer._path_queues.paths
+        capacity = 0 if paths is None else paths.shape[1]
+        key = stream.cuda_stream, signature, renderer.lights_visible, active, stride, capacity
         self._request += 1
         entry = self._graphs.pop(key, None)
         previous = self._candidates.pop(key, None)
@@ -3028,6 +3040,7 @@ class WarpRenderer:
         self._camera_wave_capacities = {}
         self._camera_wave_views = {}
         self._last_mesh_poses = None
+        self.body_poses = None
 
     # -- setup --
     def _build_materials(self, scene, water_ior, water_roughness, approximate_pane_shadows):
@@ -3465,6 +3478,7 @@ class WarpRenderer:
                 mask[self._mesh_body_indices[changed]] = True
                 moved = wp.array(mask, dtype=wp.bool, device=self.device)
         bq = wp.array(poses, dtype=wp.transform, device=self.device)
+        self.body_poses = bq
         n = len(self.scene.d_pos) * 3
         wp.launch(
             pose_dynamic_kernel,
@@ -3645,7 +3659,6 @@ class WarpRenderer:
     def prepare_camera_inputs(self, cameras, *, nested_media):
         """Upload camera optics and find the dielectric volumes enclosing each camera."""
         device = self.device
-        count = len(cameras)
         positions = wp.array(np.asarray([c["pos"] for c in cameras], np.float32), dtype=wp.vec3, device=device)
         rotations = wp.array(
             np.asarray([camera_rotation(c) for c in cameras], np.float32), dtype=wp.mat33, device=device
@@ -3653,11 +3666,17 @@ class WarpRenderer:
         tangents = wp.array(
             np.asarray([math.tan(math.radians(c["fov"]) / 2) for c in cameras], np.float32), device=device
         )
-        media = self._buffer("initial_media", (count,), wp.vec4i)
-        media_counts = self._buffer("initial_media_count", (count,), wp.int32)
         scene_indices = wp.array(
             [self.scene_index(c.get("prim_path", "")) for c in cameras], dtype=wp.int32, device=device
         )
+        return self.camera_inputs_with_media(positions, rotations, tangents, scene_indices, nested_media)
+
+    def camera_inputs_with_media(self, positions, rotations, tangents, scene_indices, nested_media):
+        """Attach the initial optical media to camera arrays already on the device."""
+        count = len(positions)
+        device = self.device
+        media = self._buffer("initial_media", (count,), wp.vec4i)
+        media_counts = self._buffer("initial_media_count", (count,), wp.int32)
         if nested_media and self.closed_dielectrics >= 2:
             # One bit per closed medium keeps scratch small when many cameras share a stage.
             words = (self.closed_dielectrics + 31) // 32
@@ -3690,6 +3709,7 @@ class WarpRenderer:
         *,
         tonemap=True,
         camera_inputs=None,
+        record_bodies=False,
         camera_capacity=None,
         pack_camera_rays=False,
         cameras_per_warp=4,
@@ -3761,6 +3781,8 @@ class WarpRenderer:
         albedo = self._buffer("albedo", filter_shape, wp.vec3)
         normal = self._buffer("normal", filter_shape, wp.vec3)
         depth = self._buffer("depth", shape, wp.float32)
+        if record_bodies:
+            cfg.primary_bodies = self._buffer("primary_bodies", shape, wp.int32)
         reflection_shape = shape if cfg.reflection_history else (1, 1, 1)
         reflection_id = self._buffer("reflection_id", reflection_shape, wp.int32)
         guide_shape = filter_shape if cfg.water_receiver_guides else (1, 1, 1)
@@ -3833,6 +3855,7 @@ class WarpRenderer:
             split_primary_water=split_primary_water,
             interleave_camera_blocks=interleave_camera_blocks,
             single_view=single_view,
+            record_bodies=record_bodies,
         )
         trace_inputs = [
             cfg,
@@ -3898,6 +3921,8 @@ class WarpRenderer:
             wp.launch(tonemap_kernel, dim=shape, inputs=[color, float(exposure)], outputs=[out], device=dev)
         if return_aovs:
             aovs = dict(radiance=color, albedo=albedo, normal=normal, depth=depth)
+            if record_bodies:
+                aovs["primary_bodies"] = cfg.primary_bodies
             if cfg.water_receiver_guides:
                 aovs["filter_normal"] = filter_normal
             if marker_reflections:
