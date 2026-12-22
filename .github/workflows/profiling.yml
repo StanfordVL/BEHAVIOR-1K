@@ -41,17 +41,12 @@ jobs:
             args: "-g -s Rs_int -r 1 -d"
             label: "Rs_int + 1 Robot (deep profile)"
             deep_profile: true
-          # Scenes
-          - name: scene-house
-            args: "-r 1 -s house_single_floor"
-            label: "house_single_floor + 1 Robot"
+          # No house_single_floor row for now: it runs out of GPU memory on CI (2080 Ti and Titan RTX alike)
           # Non-physics features (GPU dynamics)
           - name: feature-fluids
             args: "-g -r 1 -w"
             label: "1 Robot + fluids"
-          - name: feature-cloth
-            args: "-g -r 1 -c"
-            label: "1 Robot + cloth"
+          # No "1 Robot + cloth" row: PhysX in Isaac Sim 6.2 removed particle cloth (see #2042)
           - name: feature-particles
             args: "-g -r 1 -p"
             label: "1 Robot + macro particles"
@@ -104,11 +99,13 @@ jobs:
         run: |
           rm -f output.json
           conda run -n "$CONDA_ENV" --no-capture-output python tests/benchmark/profiling.py ${{ matrix.args }}
+          # Kit logs uncaught exceptions and still exits 0, so check the script actually produced its results
+          test -s output.json || { echo "profiling.py did not write output.json"; exit 1; }
 
       - name: Convert deep profile to HTML
         if: matrix.deep_profile
         run: |
-          for prof in load.prof step.prof pre_physics_step.prof post_physics_step.prof non_physics_step.prof; do
+          for prof in load.prof step.prof; do
             conda run -n "$CONDA_ENV" --no-capture-output python ../.github/scripts/cprofile_to_html.py \
               --profile "$prof" \
               --output "${prof%.prof}.html"
@@ -132,12 +129,6 @@ jobs:
             OmniGibson/load.html
             OmniGibson/step.prof
             OmniGibson/step.html
-            OmniGibson/pre_physics_step.prof
-            OmniGibson/pre_physics_step.html
-            OmniGibson/post_physics_step.prof
-            OmniGibson/post_physics_step.html
-            OmniGibson/non_physics_step.prof
-            OmniGibson/non_physics_step.html
           if-no-files-found: warn
 
       - name: Remove scratch conda environment
@@ -179,9 +170,7 @@ jobs:
               ("profiling-baseline-empty-1robot",     "Empty scene + 1 Robot",                "Baselines (GPU dynamics)"),
               ("profiling-baseline-rs-int",           "Rs_int",                               "Baselines (GPU dynamics)"),
               ("profiling-baseline-rs-int-1robot",    "Rs_int + 1 Robot",                     "Baselines (GPU dynamics)"),
-              ("profiling-scene-house",               "house_single_floor + 1 Robot",         "Scenes"),
               ("profiling-feature-fluids",            "1 Robot + fluids",                     "Non-physics features (GPU dynamics)"),
-              ("profiling-feature-cloth",             "1 Robot + cloth",                      "Non-physics features (GPU dynamics)"),
               ("profiling-feature-particles",         "1 Robot + macro particles",            "Non-physics features (GPU dynamics)"),
           ]
 
@@ -272,10 +261,7 @@ jobs:
               f"(artifact prefix: `profiling-deep-`). Includes:"
           )
           lines.append("- `load` — environment loading")
-          lines.append("- `step` — full simulation step")
-          lines.append("- `pre_physics_step` — pre-physics step processing")
-          lines.append("- `post_physics_step` — post-physics step processing")
-          lines.append("- `non_physics_step` — non-physics step processing")
+          lines.append("- `step` — full simulation step, including pre-, post- and non-physics step processing")
 
           lines.append("")
           lines.append("<details><summary>Legend</summary>\n")

@@ -24,16 +24,24 @@ class Profiler:
         self._start = None
         self._last_dt = 0.0
         self._cprofiler = CProfile() if deep else None
+        self._cprofiler_active = False
 
     def enable(self):
         if self._cprofiler is not None:
-            self._cprofiler.enable()
+            try:
+                self._cprofiler.enable()
+                self._cprofiler_active = True
+            except ValueError:
+                # Another cProfile (e.g. a caller profiling env loading) is already active; Python 3.12+ allows only
+                # one at a time, so skip function-level profiling for this call and keep the wall-clock timing.
+                pass
         self._start = perf_counter()
 
     def disable(self):
         dt = perf_counter() - self._start
-        if self._cprofiler is not None:
+        if self._cprofiler_active:
             self._cprofiler.disable()
+            self._cprofiler_active = False
         self._last_dt = dt
         self._total_time += dt
         self._call_count += 1
