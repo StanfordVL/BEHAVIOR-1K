@@ -683,6 +683,11 @@ class ParticleInstancer(Serializable):
             setattr(self, "particle_positions", global_positions)
             setattr(self, "particle_orientations", global_orientations)
         else:
+            # JSON archives decode on the host. Move each array once before applying
+            # the scene transform, preserving the per-particle operation order.
+            device = self.scene.pose.device
+            local_positions = local_positions.to(device)
+            local_orientations = local_orientations.to(device)
             global_positions, global_orientations = zip(
                 *[
                     self.scene.convert_scene_relative_pose_to_world(local_pos, local_ori)
