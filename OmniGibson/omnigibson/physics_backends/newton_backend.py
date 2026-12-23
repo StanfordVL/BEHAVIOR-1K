@@ -1,5 +1,6 @@
 import math
 from collections import deque
+from contextlib import ExitStack
 
 import numpy as np
 import torch as th
@@ -2206,7 +2207,8 @@ class NewtonBackend(PhysicsBackend):
         self._step_graph_substeps = 0
         self._rebuilding = True
         try:
-            self._rebuild_impl(newton, wp)
+            with ExitStack() as resources:
+                self._rebuild_impl(newton, wp, resources)
         finally:
             self._rebuilding = False
 
@@ -2353,11 +2355,13 @@ class NewtonBackend(PhysicsBackend):
         break_torque = None if break_torque is None or math.isinf(break_torque) else float(break_torque)
         return break_force, break_torque
 
-    def _rebuild_impl(self, newton, wp):
+    def _rebuild_impl(self, newton, wp, resources):
         from pxr import Gf
 
-        from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes
+        from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes, prefetch_vray_maps
 
+        if self.sim is None:
+            raise RuntimeError("A Newton model rebuild requires an active simulator.")
         for instancer_path in list(self._path_fluid_particle_map):
             self._sync_fluid_system_from_model(instancer_path)
         captured_state = self._capture_state()
@@ -2411,6 +2415,10 @@ class NewtonBackend(PhysicsBackend):
         macro_particle_paths = self._macro_particle_roots()
         particle_systems = sorted({system.prim_path for system in macro_particle_paths.values()})
         import_roots = objects + [_ParticleImportRoot(self.sim.stage.GetPrimAtPath(path)) for path in particle_systems]
+        pending_maps = {}
+        if self.sim.render_backend.requires_physics_visual_shapes and not self._path_body_map and len(objects) > 1:
+            roots = (obj.prim_path for obj in objects if obj.prim_type != PrimType.CLOTH)
+            pending_maps = prefetch_vray_maps(self.sim.stage, roots, resources)
         for obj in import_roots:
             is_particle_root = getattr(obj, "is_particle_root", False)
             if obj.prim_type == PrimType.CLOTH:
@@ -2449,6 +2457,9 @@ class NewtonBackend(PhysicsBackend):
 
             if self.sim.render_backend.requires_physics_visual_shapes:
                 # Main's Kit backend and Warp read scene visuals directly from USD.
+                # The next object's maps can still be decoding while this one is imported.
+                for task in pending_maps.pop(obj.prim_path, ()):
+                    task.result()
                 add_usd_visual_shapes(newton, builder, self.sim.stage, obj.prim_path, info["path_body_map"])
 
             path_body_map.update(info["path_body_map"])
