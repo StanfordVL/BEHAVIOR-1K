@@ -203,9 +203,6 @@ def main():
 
     if args.deep_profiling:
         og.sim._step_profiler.dump_stats("step.prof")
-        og.sim._pre_physics_step_profiler.dump_stats("pre_physics_step.prof")
-        og.sim._post_physics_step_profiler.dump_stats("post_physics_step.prof")
-        og.sim._non_physics_step_profiler.dump_stats("non_physics_step.prof")
 
     og.shutdown()
 
