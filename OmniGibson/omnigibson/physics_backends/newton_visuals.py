@@ -4,12 +4,12 @@ Bake visual-only shapes into the simulation stage in ``physics_backends.newton_b
 """
 
 import functools
-import hashlib
 import inspect
 import io
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from hashlib import blake2b
 
 import numpy as np
 import warp as wp
@@ -280,16 +280,16 @@ def _load_texture_unit(path, size=None):
 
 @dataclass(frozen=True)
 class _TextureSnapshot:
-    """Only the digest participates in cache lookup. The caller closes the buffer even on a cache hit."""
+    """Key the cache by content without keeping the decoded image or its bytes alive."""
 
     digest: bytes
     buffer: io.BytesIO = field(compare=False, repr=False)
 
 
 def _texture_mean_luminance(path):
-    """Hash and decode the same bytes. A replacement can reuse the inode, size and timestamps."""
+    """Read once so a concurrent edit cannot change the contents between lookup and decoding."""
     with open(path, "rb") as source, io.BytesIO(source.read()) as buffer:
-        digest = hashlib.sha256(buffer.getbuffer()).digest()
+        digest = blake2b(buffer.getbuffer()).digest()
         return _cached_texture_mean_luminance(path, _TextureSnapshot(digest, buffer))
 
 
@@ -322,8 +322,7 @@ def _prefetch_mean(path):
     try:
         _texture_mean_luminance(path)
     except Exception:
-        # Only the normal material reader should decide how to handle a failed read.
-        # lru_cache retains no entry when the call raises.
+        # The regular reader handles invalid textures when the object is imported.
         pass
 
 
