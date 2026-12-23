@@ -17,13 +17,13 @@ def _gradient_kernel(stable_fast: bool):
 
     @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
     def det_gradient_grad(
-        qfrc_smooth_in: wp.array2d(dtype=float),
-        qfrc_constraint_in: wp.array2d(dtype=float),
-        efc_Ma_in: wp.array2d(dtype=float),
-        state_changed_count_in: wp.array(dtype=int),
-        ctx_done_in: wp.array(dtype=bool),
-        ctx_grad_out: wp.array2d(dtype=float),
-        ctx_grad_dot_out: wp.array(dtype=float),
+        qfrc_smooth_in: wp.array2d[float],
+        qfrc_constraint_in: wp.array2d[float],
+        efc_Ma_in: wp.array2d[float],
+        state_changed_count_in: wp.array[int],
+        ctx_done_in: wp.array[bool],
+        ctx_grad_out: wp.array2d[float],
+        ctx_grad_dot_out: wp.array[float],
     ):
         worldid, dofid = wp.tid()
         if ctx_done_in[worldid]:
@@ -45,10 +45,10 @@ def _reduction_kernel(stable_fast: bool):
     @wp.kernel(module="unique", enable_backward=False)
     def det_grad_dot(
         nv: int,
-        grad_in: wp.array2d(dtype=float),
-        state_changed_count_in: wp.array(dtype=int),
-        ctx_done_in: wp.array(dtype=bool),
-        ctx_grad_dot_out: wp.array(dtype=float),
+        grad_in: wp.array2d[float],
+        state_changed_count_in: wp.array[int],
+        ctx_done_in: wp.array[bool],
+        ctx_grad_dot_out: wp.array[float],
     ):
         worldid, lane = wp.tid()
         skip = ctx_done_in[worldid]

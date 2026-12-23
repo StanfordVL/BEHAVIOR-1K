@@ -28,9 +28,7 @@ _METHOD = [
 
 
 @wp.kernel(module="unique", enable_backward=False)
-def det_convert_count(
-    n: int, flag: wp.array(dtype=wp.int32), slot: wp.array(dtype=wp.int32), nacon_out: wp.array(dtype=int)
-):
+def det_convert_count(n: int, flag: wp.array[wp.int32], slot: wp.array[wp.int32], nacon_out: wp.array[int]):
     # flags are all 0 on the fast path, so the counter is left as it is there
     if n > 0:
         nacon_out[0] = nacon_out[0] + slot[n - 1] + flag[n - 1]

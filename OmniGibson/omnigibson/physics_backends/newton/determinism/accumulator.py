@@ -29,7 +29,7 @@ def force_buffer(data, name, nv):
 
 
 @wp.func
-def sa_add(words: wp.array3d(dtype=wp.int64), w: int, i: int, t: float):
+def sa_add(words: wp.array3d[wp.int64], w: int, i: int, t: float):
     if t == 0.0:
         return
     a = wp.abs(t)
@@ -57,7 +57,7 @@ def sa_add(words: wp.array3d(dtype=wp.int64), w: int, i: int, t: float):
 
 
 @wp.func
-def sa_peek(words: wp.array3d(dtype=wp.int64), w: int, i: int) -> float:
+def sa_peek(words: wp.array3d[wp.int64], w: int, i: int) -> float:
     """The sum held at (w, i), rounded once to float32 (NaN if poisoned)."""
     w3 = words[w, i, 3]
     if w3 >= _POISON_MIN or w3 <= -_POISON_MIN:
@@ -70,7 +70,7 @@ def sa_peek(words: wp.array3d(dtype=wp.int64), w: int, i: int) -> float:
 
 
 @wp.func
-def sa_take(words: wp.array3d(dtype=wp.int64), w: int, i: int) -> float:
+def sa_take(words: wp.array3d[wp.int64], w: int, i: int) -> float:
     """sa_peek, then reset the words."""
     v = sa_peek(words, w, i)
     words[w, i, 0] = wp.int64(0)

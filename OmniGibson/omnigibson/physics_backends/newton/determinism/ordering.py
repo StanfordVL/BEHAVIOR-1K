@@ -13,7 +13,7 @@ CHUNK = 8
 
 
 @wp.kernel(module="unique", enable_backward=False)
-def det_sort_branch(count: wp.array(dtype=int), fits: wp.array(dtype=int)):
+def det_sort_branch(count: wp.array[int], fits: wp.array[int]):
     fits[0] = 1
     for world in range(count.shape[0]):
         if count[world] > wp.static(WINDOW):
@@ -22,7 +22,7 @@ def det_sort_branch(count: wp.array(dtype=int), fits: wp.array(dtype=int)):
 
 
 @wp.kernel(module="unique", enable_backward=False)
-def det_sort_take(src: wp.array2d(dtype=int), order_out: wp.array2d(dtype=int), inverse_out: wp.array2d(dtype=int)):
+def det_sort_take(src: wp.array2d[int], order_out: wp.array2d[int], inverse_out: wp.array2d[int]):
     w, i = wp.tid()
     v = i
     if i < src.shape[1]:
@@ -39,7 +39,7 @@ def _pair_rank(compare):
 
     @wp.kernel(module="unique", enable_backward=False)
     def det_sort_pair_rank(
-        count_in: wp.array(dtype=int), keys_in: key_type, capacity: int, chunk: int, rank: wp.array2d(dtype=int)
+        count_in: wp.array[int], keys_in: key_type, capacity: int, chunk: int, rank: wp.array2d[int]
     ):
         worldid, i, c = wp.tid()
         n = wp.min(count_in[worldid], capacity)
@@ -62,10 +62,10 @@ def _pair_rank(compare):
 
 @wp.kernel(module="unique", enable_backward=False)
 def det_sort_scatter(
-    count_in: wp.array(dtype=int),
-    rank: wp.array2d(dtype=int),
-    order_out: wp.array2d(dtype=int),
-    inverse_out: wp.array2d(dtype=int),
+    count_in: wp.array[int],
+    rank: wp.array2d[int],
+    order_out: wp.array2d[int],
+    inverse_out: wp.array2d[int],
 ):
     """Order and inverse from window ranks over the whole capacity (identity past the count); clears the ranks."""
     w, i = wp.tid()

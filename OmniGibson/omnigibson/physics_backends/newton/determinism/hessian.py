@@ -9,6 +9,7 @@ removing and adding a constraint row cancels exactly.
 from functools import cache
 
 import warp as wp
+from mujoco_warp._src.types import vec5
 
 from .accumulator import sa_add, sa_peek
 from .gradient import reduce_grad_dot
@@ -43,19 +44,19 @@ def _update_kernels(compact: bool):
 
     @wp.kernel(module="unique", enable_backward=False)
     def det_jtdaj_add(
-        efc_jtdaj_adr_in: wp.array2d(dtype=int),
-        efc_jtdaj_nrow_in: wp.array2d(dtype=int),
-        efc_jtdaj_nblock_in: wp.array(dtype=int),
-        efc_J_rownnz_in: wp.array2d(dtype=int),
-        efc_J_rowadr_in: wp.array2d(dtype=int),
-        efc_J_colind_in: wp.array3d(dtype=int),
-        efc_J_in: wp.array3d(dtype=float),
-        efc_D_in: wp.array2d(dtype=float),
-        efc_state_in: wp.array2d(dtype=int),
-        dof_cdof_in: wp.array2d(dtype=int),
-        ctx_done_in: wp.array(dtype=bool),
+        efc_jtdaj_adr_in: wp.array2d[int],
+        efc_jtdaj_nrow_in: wp.array2d[int],
+        efc_jtdaj_nblock_in: wp.array[int],
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        ctx_done_in: wp.array[bool],
         njmax_in: int,
-        words: wp.array3d(dtype=wp.int64),
+        words: wp.array3d[wp.int64],
     ):
         # MJW _JTDACJ_sparse (pyramidal): same entries, same per-entry partial sum over the block's QUADRATIC rows
         worldid, slot, lane = wp.tid()
@@ -91,20 +92,20 @@ def _update_kernels(compact: bool):
 
     @wp.kernel(module="unique", enable_backward=False)
     def det_hinc_add(
-        efc_J_rownnz_in: wp.array2d(dtype=int),
-        efc_J_rowadr_in: wp.array2d(dtype=int),
-        efc_J_colind_in: wp.array3d(dtype=int),
-        efc_J_in: wp.array3d(dtype=float),
-        efc_D_in: wp.array2d(dtype=float),
-        efc_state_in: wp.array2d(dtype=int),
-        dof_cdof_in: wp.array2d(dtype=int),
-        quad_changed_ids_in: wp.array2d(dtype=int),
-        quad_changed_count_in: wp.array(dtype=int),
-        ctx_done_in: wp.array(dtype=bool),
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        quad_changed_ids_in: wp.array2d[int],
+        quad_changed_count_in: wp.array[int],
+        ctx_done_in: wp.array[bool],
         write: int,
-        words: wp.array3d(dtype=wp.int64),
-        hbase: wp.array3d(dtype=float),
-        h_out: wp.array3d(dtype=float),
+        words: wp.array3d[wp.int64],
+        hbase: wp.array3d[float],
+        h_out: wp.array3d[float],
     ):
         # MJW _update_gradient_h_incremental_sparse: same terms (sign * Ji * Jj), into the words (write == 0), or
         # rewrite the touched entries from the words (write == 1, a second launch)
@@ -147,10 +148,10 @@ def _update_kernels(compact: bool):
 
 @wp.kernel(module="unique", enable_backward=False)
 def det_h_write_all(
-    ctx_done_in: wp.array(dtype=bool),
-    words: wp.array3d(dtype=wp.int64),
-    hbase: wp.array3d(dtype=float),
-    h_out: wp.array3d(dtype=float),
+    ctx_done_in: wp.array[bool],
+    words: wp.array3d[wp.int64],
+    hbase: wp.array3d[float],
+    h_out: wp.array3d[float],
 ):
     worldid, e = wp.tid()
     if ctx_done_in[worldid]:
@@ -177,24 +178,24 @@ def uses_fixed_point(m, types) -> bool:
 def _noop_jtdacj():
     @wp.kernel(module="unique", enable_backward=False)
     def det_noop_jtdacj(
-        opt_impratio_invsqrt: wp.array(dtype=float),
-        contact_friction_in: wp.array(dtype=wp.types.vector(5, float)),
-        contact_dim_in: wp.array(dtype=int),
-        efc_id_in: wp.array2d(dtype=int),
-        efc_jtdaj_adr_in: wp.array2d(dtype=int),
-        efc_jtdaj_nrow_in: wp.array2d(dtype=int),
-        efc_jtdaj_nblock_in: wp.array(dtype=int),
-        efc_J_rownnz_in: wp.array2d(dtype=int),
-        efc_J_rowadr_in: wp.array2d(dtype=int),
-        efc_J_colind_in: wp.array3d(dtype=int),
-        efc_J_in: wp.array3d(dtype=float),
-        efc_D_in: wp.array2d(dtype=float),
-        efc_state_in: wp.array2d(dtype=int),
-        dof_cdof_in: wp.array2d(dtype=int),
-        ctx_Jaref_in: wp.array2d(dtype=float),
-        ctx_done_in: wp.array(dtype=bool),
+        opt_impratio_invsqrt: wp.array[float],
+        contact_friction_in: wp.array[vec5],
+        contact_dim_in: wp.array[int],
+        efc_id_in: wp.array2d[int],
+        efc_jtdaj_adr_in: wp.array2d[int],
+        efc_jtdaj_nrow_in: wp.array2d[int],
+        efc_jtdaj_nblock_in: wp.array[int],
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        ctx_Jaref_in: wp.array2d[float],
+        ctx_done_in: wp.array[bool],
         groups_per_world: int,
-        h_out: wp.array3d(dtype=float),
+        h_out: wp.array3d[float],
     ):
         pass
 
@@ -205,17 +206,17 @@ def _noop_jtdacj():
 def _noop_hinc():
     @wp.kernel(module="unique", enable_backward=False)
     def det_noop_hinc(
-        efc_J_rownnz_in: wp.array2d(dtype=int),
-        efc_J_rowadr_in: wp.array2d(dtype=int),
-        efc_J_colind_in: wp.array3d(dtype=int),
-        efc_J_in: wp.array3d(dtype=float),
-        efc_D_in: wp.array2d(dtype=float),
-        efc_state_in: wp.array2d(dtype=int),
-        dof_cdof_in: wp.array2d(dtype=int),
-        quad_changed_ids_in: wp.array2d(dtype=int),
-        quad_changed_count_in: wp.array(dtype=int),
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        quad_changed_ids_in: wp.array2d[int],
+        quad_changed_count_in: wp.array[int],
         slots_per_world: int,
-        ctx_h_out: wp.array3d(dtype=float),
+        ctx_h_out: wp.array3d[float],
     ):
         pass
 

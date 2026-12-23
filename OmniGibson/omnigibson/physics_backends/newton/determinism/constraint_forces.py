@@ -20,19 +20,19 @@ def _scatter_kernel(compact: bool):
 
     @wp.kernel(module="unique", enable_backward=False)
     def det_qfrc_blocks(
-        efc_jtdaj_adr_in: wp.array2d(dtype=int),
-        efc_jtdaj_nrow_in: wp.array2d(dtype=int),
-        efc_jtdaj_nblock_in: wp.array(dtype=int),
-        efc_J_rownnz_in: wp.array2d(dtype=int),
-        efc_J_rowadr_in: wp.array2d(dtype=int),
-        efc_J_colind_in: wp.array3d(dtype=int),
-        efc_J_in: wp.array3d(dtype=float),
-        efc_force_in: wp.array2d(dtype=float),
-        dof_cdof_in: wp.array2d(dtype=int),
+        efc_jtdaj_adr_in: wp.array2d[int],
+        efc_jtdaj_nrow_in: wp.array2d[int],
+        efc_jtdaj_nblock_in: wp.array[int],
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_force_in: wp.array2d[float],
+        dof_cdof_in: wp.array2d[int],
         njmax_in: int,
-        changed_in: wp.array(dtype=int),
-        done_in: wp.array(dtype=bool),
-        words: wp.array3d(dtype=wp.int64),
+        changed_in: wp.array[int],
+        done_in: wp.array[bool],
+        words: wp.array3d[wp.int64],
     ):
         worldid, slot, lane = wp.tid()
         if done_in[worldid] or changed_in[worldid] == 0:
@@ -67,10 +67,10 @@ def _scatter_kernel(compact: bool):
 
 @wp.kernel(module="unique", enable_backward=False)
 def det_qfrc_take(
-    changed_in: wp.array(dtype=int),
-    done_in: wp.array(dtype=bool),
-    words: wp.array3d(dtype=wp.int64),
-    qfrc_constraint_out: wp.array2d(dtype=float),
+    changed_in: wp.array[int],
+    done_in: wp.array[bool],
+    words: wp.array3d[wp.int64],
+    qfrc_constraint_out: wp.array2d[float],
 ):
     worldid, dofid = wp.tid()
     if done_in[worldid] or changed_in[worldid] == 0:

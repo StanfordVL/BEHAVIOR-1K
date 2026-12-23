@@ -3089,16 +3089,9 @@ class NewtonBackend(PhysicsBackend):
             from omnigibson.physics_backends.newton import determinism
 
             determinism.apply()
-        solver = newton.solvers.SolverMuJoCo(model, **self._mujoco_solver_kwargs())
-        # Both reductions run within a block. Its size determines the rounding order.
-        if gm.NEWTON_DETERMINISTIC and getattr(solver, "mjw_model", None) is not None:
-            solver.mjw_model.block_dim.linesearch_iterative = 256
-            solver.mjw_model.block_dim.update_gradient_cholesky_blocked = 128
-        return solver
-
-    def _mujoco_solver_kwargs(self):
-        """An undersized nconmax corrupts heap memory and segfaults later at an unrelated location."""
-        return dict(
+        # Undersizing nconmax can corrupt the heap and cause a crash in a later step.
+        solver = newton.solvers.SolverMuJoCo(
+            model,
             solver="newton",
             integrator="implicitfast",
             iterations=100,
@@ -3109,17 +3102,22 @@ class NewtonBackend(PhysicsBackend):
             use_mujoco_contacts=False,
             njmax=32_768,
             nconmax=self._RIGID_CONTACT_MAX,
-            **self._deterministic_kwargs(),
+            deterministic=self._deterministic_mode(),
         )
+        # Each reduction runs in one block. Its size determines the rounding order.
+        if gm.NEWTON_DETERMINISTIC and solver.mjw_model is not None:
+            solver.mjw_model.block_dim.linesearch_iterative = 256
+            solver.mjw_model.block_dim.update_gradient_cholesky_blocked = 128
+        return solver
 
     @staticmethod
-    def _deterministic_kwargs():
-        """Keep Warp's defaults unless the solver and collision pipeline both opt into run-to-run order."""
+    def _deterministic_mode():
+        """The solver and collision pipeline must use the same ordering policy."""
         if not gm.NEWTON_DETERMINISTIC:
-            return {}
+            return None
         import warp as wp
 
-        return dict(deterministic=wp.DeterministicMode.RUN_TO_RUN)
+        return wp.DeterministicMode.RUN_TO_RUN
 
     def _make_collision_pipeline(self, newton, rigid_contact_max):
         """Rigid shape contacts for MuJoCo; MPM resolves particle-collider contact itself."""
@@ -3129,7 +3127,7 @@ class NewtonBackend(PhysicsBackend):
             broad_phase="explicit",
             rigid_contact_max=rigid_contact_max,
             soft_contact_max=0,
-            **self._deterministic_kwargs(),
+            deterministic=self._deterministic_mode(),
         )
 
     @staticmethod

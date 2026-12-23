@@ -7,16 +7,16 @@ from .accumulator import force_buffer, sa_add, sa_take
 
 @wp.kernel(module="unique", enable_backward=False)
 def det_ft_scatter(
-    body_rootid: wp.array(dtype=int),
-    body_weldid: wp.array(dtype=int),
-    body_dofnum: wp.array(dtype=int),
-    body_dofadr: wp.array(dtype=int),
-    dof_parentid: wp.array(dtype=int),
-    xipos_in: wp.array2d(dtype=wp.vec3),
-    subtree_com_in: wp.array2d(dtype=wp.vec3),
-    cdof_in: wp.array2d(dtype=wp.spatial_vector),
-    ft_in: wp.array2d(dtype=wp.spatial_vector),
-    words: wp.array3d(dtype=wp.int64),
+    body_rootid: wp.array[int],
+    body_weldid: wp.array[int],
+    body_dofnum: wp.array[int],
+    body_dofadr: wp.array[int],
+    dof_parentid: wp.array[int],
+    xipos_in: wp.array2d[wp.vec3],
+    subtree_com_in: wp.array2d[wp.vec3],
+    cdof_in: wp.array2d[wp.spatial_vector],
+    ft_in: wp.array2d[wp.spatial_vector],
+    words: wp.array3d[wp.int64],
 ):
     # MJW support._apply_ft_scatter, terms into the words
     worldid, bodyid = wp.tid()
@@ -39,7 +39,7 @@ def det_ft_scatter(
 
 
 @wp.kernel(module="unique", enable_backward=False)
-def det_ft_take(flg_add: int, words: wp.array3d(dtype=wp.int64), qfrc_out: wp.array2d(dtype=float)):
+def det_ft_take(flg_add: int, words: wp.array3d[wp.int64], qfrc_out: wp.array2d[float]):
     worldid, dofid = wp.tid()
     v = sa_take(words, worldid, dofid)
     if flg_add != 0:
