@@ -11,7 +11,7 @@ from functools import cache
 import warp as wp
 from mujoco_warp._src.types import vec5
 
-from .accumulator import sa_add, sa_peek
+from .accumulator import WORD_COUNT, sa_add, sa_peek
 from .gradient import reduce_grad_dot
 
 THREADS = 32  # lanes per row group, as MJW's _JTDAJ_THREADS_PER_GROUP
@@ -31,7 +31,7 @@ def _buffers(data, hessian):
         if device.is_capturing:
             raise RuntimeError("Run an eager solver step before capturing the Hessian update.")
         buffers = (
-            wp.zeros((data.nworld, n * (n + 1) // 2, 4), dtype=wp.int64, device=device),
+            wp.zeros((data.nworld, n * (n + 1) // 2, WORD_COUNT), dtype=wp.int64, device=device),
             wp.zeros(hessian.shape, dtype=float, device=device),
         )
         data._og_hessian = buffers
