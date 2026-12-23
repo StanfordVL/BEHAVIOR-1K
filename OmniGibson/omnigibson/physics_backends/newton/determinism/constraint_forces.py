@@ -1,44 +1,21 @@
-"""qfrc_constraint = J' f over the JTDAJ blocks, summed exactly (sa.py) instead of with Warp's recorded atomics.
+"""Accumulate J transpose times force, preserving the upstream order within each block.
 
-MuJoCo Warp 4.1 (Newton solver, sparse J) computes J' f per iteration in `solver._update_qfrc_constraint`:
-`_init_qfrc_constraint_sparse` writes each dof's DOF-friction force (or 0), then `_update_qfrc_constraint_blocks`
-adds, for every JTDAJ block (the rows of one constraint, stored back to back) and every column of the block, the
-block's partial sum sum_row J[row, col] f[row] with one float atomic per (block, column). With
-DeterminismType.ATOMICS MJW makes those atomics run-to-run deterministic with Warp's RUN_TO_RUN records (record,
-radix sort, reduce by key): about 2.5 ms per step of the 2.9 ms total in a 36-box pile, more than the whole
-default step.
-
-Here `_update_qfrc_constraint_blocks` is replaced (when ATOMICS is set): the same per-(block, column) partial sum, in the
-same row order, goes into 4 int64 words per dof with two integer atomics (exact, so the order of the blocks does not
-matter; 32 lanes share a block's columns), then one kernel adds the rounded sum to the friction value written by the init kernel and resets the words.
-Same skip rules as MJW: worlds that are done, or whose state did not change (`changed[w] == 0`), are left as they are.
+A block contributes a single partial sum per column. Integer atomics combine
+those partial sums before the result is added to the initialized friction force.
 """
+
+from functools import cache
 
 import warp as wp
 
-from .sa import sa_add, sa_take
-
-_buffers: dict = {}
-
-
-def _words(d, nv: int):
-    key = (id(d), d.nworld, nv)
-    buf = _buffers.get(key)
-    if buf is None:
-        if wp.get_device(d.qacc.device).is_capturing:
-            raise RuntimeError(
-                "newton_det: run one eager solver step before CUDA graph capture (J'f scratch not allocated)"
-            )
-        buf = wp.zeros((d.nworld, nv, 4), dtype=wp.int64, device=d.qacc.device)
-        _buffers[key] = buf
-    return buf
-
+from .accumulator import force_buffer, sa_add, sa_take
 
 LANES = 32  # threads per block group: lane k takes columns k, k + 32, ...
 GROUPS = 256  # block groups per world (grid stride over the JTDAJ blocks)
 
 
-def _make_scatter(compact: bool):
+@cache
+def _scatter_kernel(compact: bool):
     COMPACT = compact
 
     @wp.kernel(module="unique", enable_backward=False)
@@ -88,9 +65,6 @@ def _make_scatter(compact: bool):
     return det_qfrc_blocks
 
 
-_scatter = {}
-
-
 @wp.kernel(module="unique", enable_backward=False)
 def det_qfrc_take(
     changed_in: wp.array(dtype=int),
@@ -105,21 +79,18 @@ def det_qfrc_take(
     qfrc_constraint_out[worldid, dofid] = qfrc_constraint_out[worldid, dofid] + v
 
 
-def update_qfrc_constraint_blocks(S, types, orig):
-    """Factory for the replacement of solver._update_qfrc_constraint_blocks (same signature)."""
+def update_qfrc_constraint_blocks(solver, types):
+    orig = solver._update_qfrc_constraint_blocks
 
     def _update_qfrc_constraint_blocks(m, d, ctx, changed):
         if not (m.opt.deterministic & types.DeterminismType.ATOMICS):
             return orig(m, d, ctx, changed)
-        sc = S._sparse_compact(ctx)
+        sc = solver._sparse_compact(ctx)
         dj = ctx.compact_d_full if sc else d
         nv = d.qfrc_constraint.shape[1]
-        words = _words(d, nv)
-        k = _scatter.get(sc)
-        if k is None:
-            k = _scatter[sc] = _make_scatter(sc)
+        words = force_buffer(d, "_og_constraint_forces", nv)
         wp.launch(
-            k,
+            _scatter_kernel(sc),
             dim=(d.nworld, GROUPS, LANES),
             inputs=[
                 dj.efc.jtdaj_adr,
@@ -140,5 +111,4 @@ def update_qfrc_constraint_blocks(S, types, orig):
         )
         wp.launch(det_qfrc_take, dim=(d.nworld, nv), inputs=[changed, ctx.done, words], outputs=[d.qfrc_constraint])
 
-    _update_qfrc_constraint_blocks._newton_det = True
     return _update_qfrc_constraint_blocks

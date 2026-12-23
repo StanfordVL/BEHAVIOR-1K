@@ -2855,7 +2855,7 @@ class NewtonBackend(PhysicsBackend):
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
-                        solver=lambda v: self._make_mujoco_solver(v),
+                        solver=self._make_mujoco_solver,
                         bodies=rigid_body_indices,
                         joints=list(range(self._model.joint_count)),
                     ),
@@ -2902,7 +2902,7 @@ class NewtonBackend(PhysicsBackend):
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
-                        solver=lambda v: self._make_mujoco_solver(v),
+                        solver=self._make_mujoco_solver,
                         bodies=rigid_body_indices,
                         joints=list(range(self._model.joint_count)),
                     ),
@@ -3085,23 +3085,16 @@ class NewtonBackend(PhysicsBackend):
     def _make_mujoco_solver(self, model):
         import newton
 
+        if gm.NEWTON_DETERMINISTIC:
+            from omnigibson.physics_backends.newton import determinism
+
+            determinism.apply()
         solver = newton.solvers.SolverMuJoCo(model, **self._mujoco_solver_kwargs())
-        self._set_mujoco_launch_sizes(solver)
+        # Both reductions run within a block. Its size determines the rounding order.
+        if gm.NEWTON_DETERMINISTIC and getattr(solver, "mjw_model", None) is not None:
+            solver.mjw_model.block_dim.linesearch_iterative = 256
+            solver.mjw_model.block_dim.update_gradient_cholesky_blocked = 128
         return solver
-
-    @staticmethod
-    def _set_mujoco_launch_sizes(solver):
-        """In deterministic mode, fix the thread counts of MuJoCo Warp's line search and blocked Cholesky.
-
-        Both sum inside one thread block, so their rounding depends on the block size. Fixing it keeps the
-        deterministic trajectory independent of the GPU, and 256 / 128 threads (instead of 32) are faster with
-        OmniGibson's single world.
-        """
-        m = getattr(solver, "mjw_model", None)
-        if m is None or not gm.NEWTON_DETERMINISTIC:
-            return
-        m.block_dim.linesearch_iterative = 256
-        m.block_dim.update_gradient_cholesky_blocked = 128
 
     def _mujoco_solver_kwargs(self):
         """An undersized nconmax corrupts heap memory and segfaults later at an unrelated location."""
@@ -3121,20 +3114,7 @@ class NewtonBackend(PhysicsBackend):
 
     @staticmethod
     def _deterministic_kwargs():
-        """SolverMuJoCo kwargs for gm.NEWTON_DETERMINISTIC (applies the exact-sum patches first; they refuse to patch
-        any Warp / Newton / MuJoCo Warp version they were not checked against)."""
-        if not gm.NEWTON_DETERMINISTIC:
-            return {}
-        import warp as wp
-
-        from omnigibson.physics_backends import newton_det
-
-        newton_det.apply()
-        return dict(deterministic=wp.DeterministicMode.RUN_TO_RUN)
-
-    @staticmethod
-    def _collision_deterministic_kwargs():
-        """CollisionPipeline kwargs for gm.NEWTON_DETERMINISTIC (Newton's deterministic contact order)."""
+        """Keep Warp's defaults unless the solver and collision pipeline both opt into run-to-run order."""
         if not gm.NEWTON_DETERMINISTIC:
             return {}
         import warp as wp
@@ -3149,7 +3129,7 @@ class NewtonBackend(PhysicsBackend):
             broad_phase="explicit",
             rigid_contact_max=rigid_contact_max,
             soft_contact_max=0,
-            **self._collision_deterministic_kwargs(),
+            **self._deterministic_kwargs(),
         )
 
     @staticmethod

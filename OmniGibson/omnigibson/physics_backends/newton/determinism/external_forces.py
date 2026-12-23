@@ -1,19 +1,8 @@
-"""Body wrenches to dof space (support.apply_ft, sparse wrenches) summed exactly (sa.py) instead of recorded atomics.
-
-MJW 4.1 `support.apply_ft(m, d, ft, qfrc, flg_add, sparse=True)` (xfrc_applied -> qfrc_applied every step) launches one
-thread per body that walks the body's ancestor dofs and adds cdof . wrench into qfrc with a float atomic per dof; with
-DeterminismType.ATOMICS these are recorded (~0.08 ms per step in a 36-box pile). The dense variant (one thread per dof
-gathering its subtree) is already one writer per dof and is left alone.
-
-Replacement for sparse=True with ATOMICS set: the same per-(body, dof) terms, computed by the same expressions, go into
-4 int64 words per dof; a second kernel writes qfrc = (qfrc if flg_add else 0) + the rounded sum and resets the words.
-"""
+"""Accumulate sparse external wrenches in a separate fixed-point buffer."""
 
 import warp as wp
 
-from .sa import sa_add, sa_take
-
-_buffers: dict = {}
+from .accumulator import force_buffer, sa_add, sa_take
 
 
 @wp.kernel(module="unique", enable_backward=False)
@@ -58,19 +47,13 @@ def det_ft_take(flg_add: int, words: wp.array3d(dtype=wp.int64), qfrc_out: wp.ar
     qfrc_out[worldid, dofid] = v
 
 
-def patch(SUP, types) -> list[str]:
-    orig = SUP.apply_ft
+def apply_ft(support, types):
+    orig = support.apply_ft
 
     def apply_ft(m, d, ft, qfrc, flg_add, sparse=False):
         if not sparse or not (m.opt.deterministic & types.DeterminismType.ATOMICS):
             return orig(m, d, ft, qfrc, flg_add, sparse)
-        key = (id(d), d.nworld, m.nv)
-        b = _buffers.get(key)
-        if b is None:
-            if wp.get_device(d.qacc.device).is_capturing:
-                raise RuntimeError("newton_det: run one eager solver step before CUDA graph capture (apply_ft scratch)")
-            b = _buffers[key] = wp.zeros((d.nworld, m.nv, 4), dtype=wp.int64, device=d.qacc.device)
-        words = b
+        words = force_buffer(d, "_og_external_forces", m.nv)
         wp.launch(
             det_ft_scatter,
             dim=(d.nworld, m.nbody),
@@ -89,5 +72,4 @@ def patch(SUP, types) -> list[str]:
         )
         wp.launch(det_ft_take, dim=(d.nworld, m.nv), inputs=[int(flg_add), words], outputs=[qfrc])
 
-    SUP.apply_ft = apply_ft
-    return ["support.apply_ft (sparse wrenches): exact sum"]
+    return apply_ft

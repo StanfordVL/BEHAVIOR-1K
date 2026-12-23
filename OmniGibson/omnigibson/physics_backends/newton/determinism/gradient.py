@@ -1,27 +1,18 @@
-"""grad and |grad|^2 per world without Warp's recorded atomics.
+"""Compute gradients per DOF and reduce their squared norm in a fixed tree per world.
 
-MJW 4.1 `solver._update_gradient_grad(stable_fast, deterministic)` is launched on (nworld, nv): each thread writes
-grad = Ma - qfrc_smooth - qfrc_constraint and adds grad^2 to grad_dot[world] (zeroed before by
-`_update_gradient_zero_grad_dot`) with a float atomic, which DeterminismType.ATOMICS turns into a recorded atomic
-(~1.5 ms per step in a 36-box pile: two launches per Newton iteration, records sized by capacity).
-
-Replacement (Newton solver; ATOMICS set): the factory returns a kernel with the same signature and launch that only
-writes grad. grad_dot is added by `reduce_grad_dot`, which hmat.py's `_cholesky_factorize_solve` wrapper calls first:
-in MJW both gradient launch sites (`_update_gradient`, `_update_gradient_incremental`) call
-`_cholesky_factorize_solve` right after the gradient and the H update, nothing reads grad_dot in between, and the
-cholesky call's skip_noflip is the gradient's stable_fast. One thread block per world sums grad^2 over its dofs (each
-thread a fixed strided set, float64), then a tile reduction in a fixed tree order (as MJW's own CG kernel
-`_update_gradient_grad_tiled`): run-to-run identical. Same skip rules: done worlds; with stable_fast, worlds whose
-state did not change.
+Both gradient paths call Cholesky before the first read of grad_dot. Its wrapper
+launches the reduction with the same skip flags as the gradient kernel.
 """
+
+from functools import cache
 
 import warp as wp
 
 BLOCK = 128
-_cache = {}
 
 
-def _make(stable_fast: bool):
+@cache
+def _gradient_kernel(stable_fast: bool):
     STABLE_FAST = stable_fast
 
     @wp.kernel(module="unique", enable_backward=False, grid_stride=False)
@@ -47,7 +38,8 @@ def _make(stable_fast: bool):
     return det_gradient_grad
 
 
-def _make_reduce(stable_fast: bool):
+@cache
+def _reduction_kernel(stable_fast: bool):
     STABLE_FAST = stable_fast
 
     @wp.kernel(module="unique", enable_backward=False)
@@ -74,15 +66,10 @@ def _make_reduce(stable_fast: bool):
     return det_grad_dot
 
 
-_reduce = {}
-
-
 def reduce_grad_dot(m, d, ctx, stable_fast: bool):
-    k = _reduce.get(stable_fast)
-    if k is None:
-        k = _reduce[stable_fast] = _make_reduce(stable_fast)
+    kernel = _reduction_kernel(stable_fast)
     changed = ctx.state_changed_count if stable_fast else d.nefc
-    wp.launch_tiled(k, dim=d.nworld, inputs=[m.nv, ctx.grad, changed, ctx.done, ctx.grad_dot], block_dim=BLOCK)
+    wp.launch_tiled(kernel, dim=d.nworld, inputs=[m.nv, ctx.grad, changed, ctx.done, ctx.grad_dot], block_dim=BLOCK)
 
 
 def update_gradient_grad(orig):
@@ -91,10 +78,6 @@ def update_gradient_grad(orig):
     def _update_gradient_grad(stable_fast, deterministic=False):
         if not deterministic:
             return orig(stable_fast, deterministic)
-        k = _cache.get(stable_fast)
-        if k is None:
-            k = _cache[stable_fast] = _make(stable_fast)
-        return k
+        return _gradient_kernel(stable_fast)
 
-    _update_gradient_grad._newton_det = True
     return _update_gradient_grad

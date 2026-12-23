@@ -1,10 +1,9 @@
-"""Exact, order-independent float sums on the GPU (fixed point, 4 x int64 words per value).
+"""Order-independent sums of float32 terms using four signed 40-bit windows.
 
-value = sum_k words[k] * 2^(40 k - 70). Each float32 term t is split exactly into the two 40-bit windows that hold its
-24 significant bits and added with two integer atomics, so the sum does not depend on the order of the additions.
-Terms below 2^-70 (~8.5e-22) are dropped. A term with |t| >= 2^88, inf or nan poisons the sum: word 3 is set to
-2^62 (no sum of fewer than 2^23 finite terms reaches 2^61 there, each adding < 2^38), and the value reads as NaN, as
-the float sum would be. Converted once: float64 sum of the 4 words, then float32.
+Word k has weight 2**(40*k - 70). Integer atomics accumulate each term in
+at most two windows. Values below the resolution of the lowest word truncate
+toward zero. Terms outside the supported range, infinities and NaNs mark
+the result as NaN. The high word reserves bit 62 for this marker.
 """
 
 import warp as wp
@@ -15,6 +14,18 @@ _SA_T3 = wp.constant(1125899906842624.0)  # 2^50
 _SA_TOP = wp.constant(3.094850098213451e26)  # 2^88
 _POISON = wp.constant(wp.int64(4611686018427387904))  # 2^62
 _POISON_MIN = wp.constant(wp.int64(2305843009213693952))  # 2^61
+
+
+def force_buffer(data, name, nv):
+    """Keep each scratch buffer alive for the lifetime of its solver data and CUDA graph."""
+    shape = (data.nworld, nv, 4)
+    words = getattr(data, name, None)
+    if words is None or words.shape != shape:
+        if data.qacc.device.is_capturing:
+            raise RuntimeError("Run an eager solver step before capturing force accumulation.")
+        words = wp.zeros(shape, dtype=wp.int64, device=data.qacc.device)
+        setattr(data, name, words)
+    return words
 
 
 @wp.func
