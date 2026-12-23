@@ -9,6 +9,7 @@ import psutil
 import torch as th
 
 import omnigibson as og
+import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import gm
 from omnigibson.object_states import Covered
@@ -24,6 +25,11 @@ parser.add_argument("-w", "--fluids", action="store_true")
 parser.add_argument("-g", "--gpu_dynamics", action="store_true")
 parser.add_argument("-p", "--macro_particle_system", action="store_true")
 parser.add_argument("-d", "--deep-profiling", action="store_true")
+parser.add_argument(
+    "--limit-texture-memory",
+    action="store_true",
+    help="Cap RTX texture streaming memory at 3 GiB (Kit's default budget is 60%% of VRAM)",
+)
 
 PROFILING_FIELDS = ["FPS", "Isaac step time", "Non-Isaac step time", "Memory usage", "Vram usage"]
 NUM_CLOTH = 5
@@ -139,6 +145,15 @@ def main():
     # overtakes the profiler and we don't get any useful data.
     og.launch()
 
+    if args.limit_texture_memory:
+        # Kit expresses the texture streaming budget as a fraction of total VRAM; convert from GiB so the cap is the
+        # same on every GPU
+        total_vram_gib = th.cuda.get_device_properties(0).total_memory / 1024**3
+        lazy.carb.settings.get_settings().set_float(
+            "/rtx-transient/resourcemanager/texturestreaming/memoryBudget",
+            min(3.0 / total_vram_gib, 1.0),
+        )
+
     if args.deep_profiling:
         load_profiler = cProfile.Profile()
         load_profiler.enable()
@@ -181,12 +196,17 @@ def main():
 
     # Get robots from scene 0 (profiling always uses single scene)
     scene_robots = env.robots[0]
+    # Seed the random actions so every run drives the robot the same way
+    action_rng = th.Generator().manual_seed(0)
     for i in range(300):
         if args.robot:
             action_lo, action_hi = -0.3, 0.3
             env.step(
                 th.stack(
-                    [th.rand(robot.action_dim) * (action_hi - action_lo) + action_lo for robot in scene_robots]
+                    [
+                        th.rand(robot.action_dim, generator=action_rng) * (action_hi - action_lo) + action_lo
+                        for robot in scene_robots
+                    ]
                 ).flatten()
             )
         else:
@@ -248,9 +268,6 @@ def main():
     # Save the simulation profilers
     if args.deep_profiling:
         og.sim._step_profiler.dump_stats("step.prof")
-        og.sim._pre_physics_step_profiler.dump_stats("pre_physics_step.prof")
-        og.sim._post_physics_step_profiler.dump_stats("post_physics_step.prof")
-        og.sim._non_physics_step_profiler.dump_stats("non_physics_step.prof")
 
     og.shutdown()
 

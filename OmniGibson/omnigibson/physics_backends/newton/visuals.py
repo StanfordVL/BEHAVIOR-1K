@@ -271,7 +271,8 @@ def _load_texture_unit(path, size=None):
         return np.asarray(image, dtype=np.float32) / 255.0
 
 
-@functools.lru_cache(maxsize=512)
+# Unbounded (a float per map): a house scene reads ~860 of them on every rebuild, which evicted a 512-entry cache
+@functools.lru_cache(maxsize=None)
 def _texture_mean_luminance(path):
     """Mean of the texture at ``path`` in PIL's "L" mode, in [0, 1]. Cached: every copy of an asset reads the same maps"""
     from PIL import Image, ImageStat
