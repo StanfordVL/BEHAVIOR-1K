@@ -1,6 +1,8 @@
 import argparse
 import json
+import math
 import os
+import warnings
 from collections import defaultdict
 from pathlib import Path
 from omnigibson.macros import gm
@@ -268,6 +270,18 @@ def sanity_check_filename(input_dir: str) -> None:
             print(f"Renamed {file} to {new_file_name}")
 
 
+def _finite_metric_or_zero(value: float, metric_name: str, filename: str) -> float:
+    """Return a finite float metric value, replacing non-finite values with 0.0."""
+    if not math.isfinite(value):
+        warnings.warn(
+            f"Non-finite {metric_name} ({value!r}) in {filename}; treating as 0.0.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return 0.0
+    return value
+
+
 def compute_final_q_score(
     input_dir: str, output_dir: str, final_score_only: bool = True, verbose: bool = False
 ) -> None:
@@ -322,9 +336,15 @@ def compute_final_q_score(
         time_score[task_name][f"{instance_id}_{rollout_id}"] = EVAL_TIMEOUT_MULTIPLIER / (
             EVAL_TIMEOUT_MULTIPLIER - 1.0
         ) - 1 / ((EVAL_TIMEOUT_MULTIPLIER - 1.0) * normalized_time)
-        base_distance_score[task_name][f"{instance_id}_{rollout_id}"] = result["normalized_agent_distance"]["base"]
-        left_distance_score[task_name][f"{instance_id}_{rollout_id}"] = result["normalized_agent_distance"]["left"]
-        right_distance_score[task_name][f"{instance_id}_{rollout_id}"] = result["normalized_agent_distance"]["right"]
+        base_distance_score[task_name][f"{instance_id}_{rollout_id}"] = _finite_metric_or_zero(
+            result["normalized_agent_distance"]["base"], "normalized_agent_distance.base", file
+        )
+        left_distance_score[task_name][f"{instance_id}_{rollout_id}"] = _finite_metric_or_zero(
+            result["normalized_agent_distance"]["left"], "normalized_agent_distance.left", file
+        )
+        right_distance_score[task_name][f"{instance_id}_{rollout_id}"] = _finite_metric_or_zero(
+            result["normalized_agent_distance"]["right"], "normalized_agent_distance.right", file
+        )
         n_rollouts += 1
 
     # Now, compute averaged task score
@@ -384,7 +404,7 @@ def compute_final_q_score(
             "right_distance_score": right_distance_score,
         }
     with open(f"{output_dir}/{track}.{testset}.{team}.{affiliation}.{date}.json", "w") as f:
-        json.dump(output_json, f, indent=4)
+        json.dump(output_json, f, indent=4, allow_nan=False)
 
     print("Total rollouts:", n_rollouts)
     print("Final Q Score:", overall_q_score)
