@@ -8,6 +8,10 @@ from omnigibson.utils.ui_utils import create_module_logger
 # Create module logger
 log = create_module_logger(module_name=__name__)
 
+# Match ATen's default TensorIterator grain size (elements, not bytes). For larger CPU
+# mirrors, a serial NumPy copy avoids waking the PyTorch thread pool before graph launch.
+_NUMPY_COPY_MIN_ELEMENTS = 32_768
+
 
 def _wp_from_torch(t):
     """
@@ -131,9 +135,7 @@ class TensorizedState:
         """
         if cls.VALUES_CPU is None or cls.VALUES_CPU.numel() == 0:
             return
-        # Both arrays are CPU mirrors. For scene-sized relative states torch can dispatch a
-        # whole CPU thread pool for this copy, stalling the next graph launch on shared hosts.
-        if cls.VALUES_CPU.numel() >= 32_768:
+        if cls.VALUES_CPU.numel() >= _NUMPY_COPY_MIN_ELEMENTS:
             np.copyto(cls.PREV_VALUES.numpy(), cls.VALUES_CPU.numpy())
         else:
             cls.PREV_VALUES.copy_(cls.VALUES_CPU)
