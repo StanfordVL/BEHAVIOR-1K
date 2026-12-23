@@ -19,6 +19,7 @@ from omnigibson.utils.backend_utils import _compute_backend as cb
 from omnigibson.utils.backend_utils import add_compute_function
 from omnigibson.macros import gm
 from omnigibson.utils.constants import PRIMITIVE_MESH_TYPES, JointType, PrimType
+from omnigibson.utils.control_cache import ControlReadCache, ControlUpload, TargetWrites
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.python_utils import assert_valid_key, torch_compile
 from omnigibson.utils.ui_utils import create_module_logger, suppress_omni_log
@@ -2250,127 +2251,9 @@ def get_local_pose_with_scale(prim_path):
     return th.tensor(_get_local_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
 
 
-class _DeferredHostCache(dict):
-    """
-    Read cache whose entries may still be pending as private CUDA tensors. The numpy compute backend copies every
-    cached tensor to the host (a GPU sync each); pending entries are copied only when one is first read, and then
-    all of them in a single transfer. The values are the same, only copied later (each pending tensor is a private
-    clone, so nothing changes it in between).
-    """
-
-    def __init__(self):
-        super().__init__()
-        self._pending = {}
-
-    def defer(self, key, tensor):
-        dict.pop(self, key, None)
-        self._pending[key] = tensor.clone()
-
-    def take_pending(self, key):
-        """Moves @key's pending tensor out of this cache, or returns None if it is not pending."""
-        return self._pending.pop(key, None)
-
-    def _materialize(self):
-        pending, self._pending = self._pending, {}
-        by_dtype = collections.defaultdict(list)
-        for key, tensor in pending.items():
-            by_dtype[tensor.dtype].append((key, tensor))
-        for items in by_dtype.values():
-            flat = th.cat([tensor.reshape(-1) for _, tensor in items]).cpu().numpy()
-            offset = 0
-            for key, tensor in items:
-                n = tensor.numel()
-                dict.__setitem__(self, key, flat[offset : offset + n].reshape(tuple(tensor.shape)))
-                offset += n
-
-    def __contains__(self, key):
-        return key in self._pending or dict.__contains__(self, key)
-
-    def __getitem__(self, key):
-        if key in self._pending:
-            self._materialize()
-        return dict.__getitem__(self, key)
-
-    def __setitem__(self, key, value):
-        self._pending.pop(key, None)
-        dict.__setitem__(self, key, value)
-
-
-def _defers_host_copies(tensor):
-    """Whether caching @tensor through the compute backend would copy it from the GPU to the host."""
+def _defers_host_copy(tensor: th.Tensor) -> bool:
+    """Whether converting this tensor to the controller backend would synchronize CUDA."""
     return tensor.is_cuda and cb.arr_type is np.ndarray
-
-
-class _ControlUpload:
-    """One immutable device copy of the last float32 commands and mask on this view and channel."""
-
-    def __init__(self):
-        self._signature = None
-
-    @staticmethod
-    def _upload(packet, device):
-        # PyTorch's pinned allocator tracks the async transfer before recycling this storage.
-        pinned = th.empty(len(packet), dtype=th.uint8, pin_memory=True)
-        pinned.numpy()[:] = packet
-        return pinned.to(device, non_blocking=True)
-
-    def merge(self, packet, current):
-        # The CPU comparison includes every bit (including signed zero and NaN payloads).
-        # Restrict reuse to the same stream. No cross-stream wait or device read is needed.
-        signature = (current.shape, current.device, th.cuda.current_stream(current.device), packet.tobytes())
-        if signature != self._signature:
-            data = self._upload(packet, current.device)
-            size = current.numel() * current.element_size()
-            self._values = data[:size].view(th.float32).view(current.shape)
-            self._written = data[size:].view(th.bool).view(current.shape)
-            self._signature = signature
-        # Always use this substep's fresh snapshot for untouched joints.
-        return th.where(self._written, self._values, current)
-
-
-class _TargetWrites:
-    """
-    One step's writes into a control target array (e.g. dof_velocity_targets), kept apart from the array's current
-    values: those are on the GPU, and reading them to the host waits for it. merged() puts the writes over a snapshot of
-    the current values on the GPU: the same array as writing into a host copy of the current values.
-    """
-
-    def __init__(self, current, upload=None):
-        self.current = current.clone()
-        self.values = None
-        self._upload = upload if current.dtype == th.float32 and not current.requires_grad else None
-
-    def _new_buffers(self):
-        if self._upload is not None:
-            n = self.current.numel()
-            self._packet = np.zeros(5 * n, dtype=np.uint8)
-            self.values = self._packet[: 4 * n].view(np.float32).reshape(self.current.shape)
-            self.written = self._packet[4 * n :].view(np.bool_).reshape(self.current.shape)
-            return
-        # Allocate only on a new write. Most caches are cleared immediately after flush_control.
-        # The pinned allocator waits for outstanding asynchronous transfers before reusing a buffer.
-        self._values = th.zeros(self.current.shape, dtype=self.current.dtype, pin_memory=True)
-        self._written = th.zeros(self.current.shape, dtype=th.bool, pin_memory=True)
-        self.values, self.written = self._values.numpy(), self._written.numpy()
-
-    def __setitem__(self, index, value):
-        if self.values is None:
-            self._new_buffers()
-        self.values[index] = value
-        self.written[index] = True
-
-    def merged(self):
-        if self.values is None:
-            return self.current
-        if self._upload is not None:
-            self.current = self._upload.merge(self._packet, self.current)
-            self.values = self.written = self._packet = None
-            return self.current
-        device = self.current.device
-        written = self._written.to(device, non_blocking=True)
-        self.current = th.where(written, self._values.to(device, non_blocking=True), self.current)
-        self.values = self.written = self._values = self._written = None
-        return self.current
 
 
 class BatchControlViewAPIImpl:
@@ -2394,7 +2277,7 @@ class BatchControlViewAPIImpl:
 
         # Cache for all of the view functions' return values within the same simulation step.
         # Keyed by function name without get_, the value is the return value of the function.
-        self._read_cache = _DeferredHostCache()
+        self._read_cache = ControlReadCache()
 
         # Cache for all of the view functions' write values within the same simulation step.
         # Keyed by the function name without set_, the value is the set of indices that need to be updated.
@@ -2403,7 +2286,7 @@ class BatchControlViewAPIImpl:
         # Per written attribute: (sorted written rows, their compute-backend index array), reused while the rows stay the
         # same (see _written_rows)
         self._written_rows_cache = dict()
-        self._control_uploads = {}
+        self._control_uploads = collections.defaultdict(ControlUpload)
         # Index arrays of written view rows, keyed by the rows (see _row_index)
         self._row_index_cache = dict()
 
@@ -2420,32 +2303,14 @@ class BatchControlViewAPIImpl:
         self._last_state = None
 
     def post_physics_step(self):
-        # Should be called every sim physics step, right after a new physics step occurs
-        # The current poses (if it exists) are now the former poses from the previous timestep
-        # These values are needed to compute velocity estimates
-        if (
-            "root_transforms" in self._read_cache
-            and "link_transforms" in self._read_cache
-            and "dof_positions" in self._read_cache
-        ):
-            # Entries still pending on the GPU move over as they are (private clones nobody has read); the rest are
-            # copied
-            self._last_state = _DeferredHostCache()
-            for key in ("root_transforms", "link_transforms", "dof_positions"):
-                tensor = self._read_cache.take_pending(key)
-                if tensor is not None:
-                    self._last_state._pending[key] = tensor
-                else:
-                    self._last_state[key] = cb.copy(self._read_cache[key])
-        else:
-            # We don't have enough info to populate the history, so simply clear it instead
-            self._last_state = None
-
-        # Clear the internal data since everything is outdated
+        """Preserve a complete pose history for velocity estimation before starting the next step."""
+        self._last_state = self._read_cache.take_history(
+            ("root_transforms", "link_transforms", "dof_positions"), cb.copy
+        )
         self.clear(keep_last_pose=True)
 
     def clear(self, keep_last_pose=False):
-        self._read_cache = _DeferredHostCache()
+        self._read_cache = ControlReadCache()
         self._write_idx_cache = collections.defaultdict(set)
 
         # Clear our last timestep's cached values by default
@@ -2454,7 +2319,7 @@ class BatchControlViewAPIImpl:
 
         # Cache the (now current) transforms so that they're guaranteed to exist throughout the duration of this
         # timestep, and available for caching during the next timestep's post_physics_step() call. GPU tensors
-        # bound for the host are snapshotted on the GPU and copied over only when read (see _DeferredHostCache).
+        # bound for the host are snapshotted on the GPU and copied over only when read (see ControlReadCache).
         if og.sim.is_playing():
             for key, getter in (
                 ("root_transforms", self._view.get_root_transforms),
@@ -2462,7 +2327,7 @@ class BatchControlViewAPIImpl:
                 ("dof_positions", self._view.get_dof_positions),
             ):
                 tensor = getter()
-                if _defers_host_copies(tensor):
+                if _defers_host_copy(tensor):
                     self._read_cache.defer(key, tensor)
                 else:
                     self._read_cache[key] = cb.from_torch(tensor)
@@ -2488,21 +2353,19 @@ class BatchControlViewAPIImpl:
         return cached[1]
 
     def _ensure_targets(self, key, getter):
-        """Caches target array @key (read with @getter) for this step's writes, as a _TargetWrites if it is on the GPU."""
+        """Snapshot the current targets before the first write, keeping them on device when supported."""
         if key in self._read_cache:
             return
         tensor = getter()
-        if _defers_host_copies(tensor) and og.sim.physics_backend.merges_control_targets_on_device:
-            if key not in self._control_uploads:
-                self._control_uploads[key] = _ControlUpload()
-            self._read_cache[key] = _TargetWrites(tensor, self._control_uploads[key])
+        if _defers_host_copy(tensor) and og.sim.physics_backend.merges_control_targets_on_device:
+            self._read_cache[key] = TargetWrites(tensor, self._control_uploads[key])
         else:
             self._read_cache[key] = cb.from_torch(tensor)
 
     def _targets_for_backend(self, key):
         """The cached target array @key with this step's writes, as a torch tensor for the physics backend."""
         targets = self._read_cache[key]
-        return targets.merged() if isinstance(targets, _TargetWrites) else cb.to_torch(targets)
+        return targets.merged() if isinstance(targets, TargetWrites) else cb.to_torch(targets)
 
     def flush_control(self):
         if "dof_position_targets" in self._write_idx_cache:
@@ -2818,6 +2681,17 @@ class BatchControlViewAPIImpl:
             # Base is appended at the final index in _get_all_relative_velocities
             self._read_cache[cache_key] = self._get_all_relative_velocities(estimate=estimate)[:, -1, 3:]
         return self._read_cache[cache_key]
+
+    def pending_joint_history(self):
+        """Return unread positions for deferred velocity estimation, or None to use the eager path."""
+        current = self._read_cache.pending("dof_positions")
+        if current is None or self._last_state is None or "dof_velocities_estimate" in self._read_cache:
+            return None
+        previous = self._last_state.pending("dof_positions")
+        if previous is None:
+            # A previous host read may have exposed a writable array to the caller.
+            previous = self._last_state["dof_positions"].copy()
+        return current, previous, og.sim.get_physics_dt()
 
     def get_all_joint_positions(self):
         """Returns (N, n_dof) joint positions for all robots in this view."""
@@ -3213,19 +3087,9 @@ class ControllableObjectViewAPI:
 
     @classmethod
     def pending_joint_history(cls, prim_path):
-        """Private DOF snapshots for deferred velocity estimation, or None if an eager read is needed.
-
-        The numpy controller backend defers CUDA positions in private clones. A consumer can keep these
-        tensors even after the cache rolls over. Copy a previous host value if already materialized.
-        """
+        """Return joint snapshots and the physics time step for deferred velocity estimation when available."""
         view = cls._VIEWS_BY_PATTERN[get_robot_kinematic_tree_pattern(prim_path)]
-        current = view._read_cache._pending.get("dof_positions")
-        if current is None or view._last_state is None or "dof_velocities_estimate" in view._read_cache:
-            return None
-        previous = view._last_state._pending.get("dof_positions")
-        if previous is None:
-            previous = view._last_state["dof_positions"].copy()
-        return current, previous, og.sim.get_physics_dt()
+        return view.pending_joint_history()
 
     @classmethod
     def get_all_joint_positions(cls, prim_path):

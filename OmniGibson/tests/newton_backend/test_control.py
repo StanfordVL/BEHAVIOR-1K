@@ -8,16 +8,17 @@ import torch as th
 
 from omnigibson.controllers.multi_finger_gripper_controller import MultiFingerGripperController
 from omnigibson.utils.backend_utils import _ComputeNumpyBackend, _compute_backend
-from omnigibson.utils.usd_utils import ControllableObjectViewAPI, _ControlUpload, _TargetWrites
+from omnigibson.utils.control_cache import ControlUpload, TargetWrites
+from omnigibson.utils.usd_utils import ControllableObjectViewAPI
 
 
 @pytest.mark.skipif(not th.cuda.is_available(), reason="requires CUDA")
 def test_reused_commands_preserve_unwritten_joints_and_signed_zero():
-    upload = _ControlUpload()
+    upload = ControlUpload()
 
     def send(command, other):
         current = th.tensor([[1.0, other]], device="cuda")
-        writes = _TargetWrites(current, upload)
+        writes = TargetWrites(current, upload)
         writes[0, 0] = command
         current.zero_()
         return writes.merged()
