@@ -9,6 +9,7 @@ import omnigibson.lazy as lazy
 from omnigibson.macros import gm
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.newton import raycast
+from omnigibson.physics_backends.newton.contact import ContactLayout
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
@@ -1246,7 +1247,7 @@ class _NewtonRigidContactView:
         data = self._backend._contact_body_data()
         if data is None:
             return th.zeros((R, C, 3), device=self._backend.sim.device)
-        return self._backend._batched_contact_result(self, "matrix").clone()
+        return self._backend._batched_contact_result(self, "matrix", data).clone()
 
     def get_net_contact_forces(self, dt):
         R = self.sensor_count
@@ -1255,7 +1256,7 @@ class _NewtonRigidContactView:
         data = self._backend._contact_body_data()
         if data is None:
             return th.zeros((R, 3), device=self._backend.sim.device)
-        return self._backend._batched_contact_result(self, "net").clone()
+        return self._backend._batched_contact_result(self, "net", data).clone()
 
     def get_contact_data(self, dt):
         device = self._backend.sim.device
@@ -4675,7 +4676,7 @@ class NewtonBackend(PhysicsBackend):
         self._contact_batch_now = {"matrix": [], "net": []}
         self._contact_batch = {}
 
-    def _batched_contact_result(self, view, kind):
+    def _batched_contact_result(self, view, kind, data):
         """
         @view's contact force matrix (@kind "matrix") or net contact forces ("net") for the current contacts, which
         must exist (see _contact_body_data). The first query after a physics step computes the result of every
@@ -4696,85 +4697,19 @@ class NewtonBackend(PhysicsBackend):
             ]
             if not any(u is view for u in group):
                 group.append(view)
-            results = self._contact_batch[kind] = self._compute_contact_batch(group, kind)
-        result = results.get(id(view))
-        if result is None:
-            # A view first queried after this step's batch ran
-            result = results[id(view)] = self._compute_contact_batch([view], kind)[id(view)]
-        return result
+            layout = self._contact_group_layout(group, kind)
+            results = self._contact_batch[kind] = layout.sum_forces(*data)
+        if id(view) not in results:
+            # A view first queried after this step's batch ran.
+            layout = self._contact_group_layout([view], kind)
+            results.update(layout.sum_forces(*data))
+        return results[id(view)]
 
     def _contact_group_layout(self, group, kind):
-        """Stacked lookups and output offsets of the views in @group (cached while the group stays the same)."""
-        cached = self._contact_group_cache.get(kind)
-        if cached is not None and len(cached[0]) == len(group) and all(a is b for a, b in zip(cached[0], group)):
-            return cached[1]
-        device = group[0]._row_lookup.device
-        rows = th.stack([v._row_lookup for v in group])
-        cols = th.stack([v._col_lookup for v in group]) if kind == "matrix" else None
-        widths = [v.filter_count for v in group] if kind == "matrix" else [1] * len(group)
-        sizes = [v.sensor_count * w for v, w in zip(group, widths)]
-        offsets = [sum(sizes[:i]) for i in range(len(group))]
-        layout = (
-            rows,
-            cols,
-            th.tensor(widths, dtype=th.long, device=device).unsqueeze(1),
-            th.tensor(offsets, dtype=th.long, device=device).unsqueeze(1),
-            offsets,
-            sum(sizes),
-        )
-        self._contact_group_cache[kind] = (tuple(group), layout)
+        layout = self._contact_group_cache.get(kind)
+        if layout is None or not layout.matches(group):
+            layout = self._contact_group_cache[kind] = ContactLayout(group, kind)
         return layout
-
-    @staticmethod
-    def _accumulate_contact_cells(flat, layout, kind, body0, body1, force, base, spare):
-        """
-        Adds every contact's @force into the output cells of the views laid out by @layout (see _contact_group_layout)
-        in @flat: forward pairs (+force), then reverse pairs (-force), each cell in contact order, as computing one
-        view alone does. The views' cells are disjoint. @base (int, or a (1, n_contacts) long tensor) offsets each
-        contact's cells; pairs outside a view go to rows @spare onwards, one row each (instead of boolean-mask indexing,
-        which waits for the GPU): @flat needs @spare + n_views * n_contacts rows (see _contact_cells_buffer). One row
-        each, as the accumulation sums each row's entries serially in one thread: a shared spare row would gather
-        nearly every (view, contact) pair of many views. A real cell's entries, and their order, are the same.
-        """
-        rows, cols, widths, offsets = layout[:4]
-        b0, b1 = body0 + 1, body1 + 1
-        spare = spare + th.arange(rows.shape[0] * body0.shape[-1], device=body0.device).view(rows.shape[0], -1)
-        if kind == "matrix":
-            r0, c1 = rows[:, b0], cols[:, b1]
-            r1, c0 = rows[:, b1], cols[:, b0]
-            fwd = (r0 >= 0) & (c1 >= 0)
-            rev = (r1 >= 0) & (c0 >= 0) & ~((r1 == r0) & (c0 == c1))
-            fwd_idx = th.where(fwd, base + offsets + r0 * widths + c1, spare)
-            rev_idx = th.where(rev, base + offsets + r1 * widths + c0, spare)
-        else:
-            r0, r1 = rows[:, b0], rows[:, b1]
-            fwd_idx = th.where(r0 >= 0, base + offsets + r0, spare)
-            rev_idx = th.where(r1 >= 0, base + offsets + r1, spare)
-        n_views = rows.shape[0]
-        flat.index_put_((fwd_idx.reshape(-1),), force.repeat(n_views, 1), accumulate=True)
-        flat.index_put_((rev_idx.reshape(-1),), (-force).repeat(n_views, 1), accumulate=True)
-
-    @staticmethod
-    def _contact_cells_buffer(n_cells, n_views, n_contacts, device):
-        """Zeroed (n_cells + spare rows, 3) output of _accumulate_contact_cells for @n_views views and @n_contacts."""
-        return th.zeros((n_cells + n_views * n_contacts, 3), device=device, dtype=th.float32)
-
-    def _compute_contact_batch(self, group, kind):
-        """{id(view): result} for every view in @group (see _batched_contact_result)."""
-        body0, body1, force = self._contact_body_data()
-        layout = self._contact_group_layout(group, kind)
-        offsets_list, total = layout[4], layout[5]
-        flat = self._contact_cells_buffer(total, len(group), body0.shape[0], force.device)
-        self._accumulate_contact_cells(flat, layout, kind, body0, body1, force, base=0, spare=total)
-        out = {}
-        for v, start in zip(group, offsets_list):
-            if kind == "matrix":
-                out[id(v)] = flat[start : start + v.sensor_count * v.filter_count].view(
-                    v.sensor_count, v.filter_count, 3
-                )
-            else:
-                out[id(v)] = flat[start : start + v.sensor_count]
-        return out
 
     def _contact_matrix_data(self):
         """
@@ -4921,56 +4856,46 @@ class NewtonBackend(PhysicsBackend):
     def read_snapshot_counts(self):
         """Fetches the snapshots' contact counts to the host (the one GPU sync of snapshot processing)."""
         snap = self._contact_snaps
-        snap["counts_host"] = snap["count"].tolist() if snap is not None else None
+        if snap is not None:
+            snap["counts_host"] = snap["count"].tolist()
 
     def snapshot_contact_results(self, slots, views, kind):
-        """
-        {id(view): result} for every contact view in @views: its contact force matrix (@kind "matrix", (S, R, C, 3))
-        or net contact forces ("net", (S, R, 3)) at each of the S snapshot @slots (read_snapshot_counts first). Same
-        values as _batched_contact_result at each step: the steps' contacts go through one accumulation with the
-        steps' outputs side by side, and a cell still takes only its own step's contacts, in contact order.
-        """
-        snap = self._contact_snaps
-        S = len(slots)
-        device = self.sim.device
+        """Return per-view forces for the requested slots after read_snapshot_counts()."""
+        steps = len(slots)
         out = {}
         group = []
-        for v in views:
-            R, C = v.sensor_count, v.filter_count
-            if R == 0 or (kind == "matrix" and C == 0):
-                out[id(v)] = th.zeros((S, R, C, 3) if kind == "matrix" else (S, R, 3), device=device)
+        for view in views:
+            rows, cols = view.sensor_count, view.filter_count
+            if rows == 0 or (kind == "matrix" and cols == 0):
+                shape = (steps, rows, cols, 3) if kind == "matrix" else (steps, rows, 3)
+                out[id(view)] = th.zeros(shape, device=self.sim.device)
             else:
-                group.append(v)
+                group.append(view)
         if not group:
             return out
+
         layout = self._contact_group_layout(group, kind)
-        rows, offsets_list, total = layout[0], layout[4], layout[5]
+        snap = self._contact_snaps
         counts = snap["counts_host"] if snap is not None else None
-        cap = snap["shape0"].shape[1] if snap is not None else 0
-        segs = [
-            (k, slot, min(counts[slot], cap)) for k, slot in enumerate(slots) if counts is not None and counts[slot] > 0
+        # The reported count can exceed storage. Use the same bounded length for
+        # the force slices and the per-step offsets, even for a partial frame.
+        capacity = snap["shape0"].shape[1] if snap is not None else 0
+        segments = [
+            (i, slot, min(counts[slot], capacity))
+            for i, slot in enumerate(slots)
+            if counts is not None and counts[slot] > 0
         ]
-        flat = self._contact_cells_buffer(S * total, len(group), sum(n for _, _, n in segs), rows.device)
-        if segs:
-            shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segs]).long()
-            shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segs]).long()
-            force = th.cat([snap["force"][slot, :n] for _, slot, n in segs])
-            base = th.cat([th.full((n,), k * total, dtype=th.long, device=force.device) for k, _, n in segs]).unsqueeze(
-                0
-            )
-            shape_body = _wp_to_torch(self._model.shape_body)
-            # As _compute_contact_batch, each contact offset by its step's block
-            self._accumulate_contact_cells(
-                flat, layout, kind, shape_body[shape0], shape_body[shape1], force, base=base, spare=S * total
-            )
-        steps = flat[: S * total].view(S, total, 3)
-        for v, start in zip(group, offsets_list):
-            if kind == "matrix":
-                out[id(v)] = steps[:, start : start + v.sensor_count * v.filter_count].view(
-                    S, v.sensor_count, v.filter_count, 3
-                )
-            else:
-                out[id(v)] = steps[:, start : start + v.sensor_count]
+        if not segments:
+            out.update(layout.empty_snapshots(steps))
+            return out
+
+        # Each step owns a separate block of cells, even if an earlier step was empty.
+        shape_body = _wp_to_torch(self._model.shape_body)
+        shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segments]).long()
+        shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segments]).long()
+        force = th.cat([snap["force"][slot, :n] for _, slot, n in segments])
+        offsets = th.cat([th.full((n,), i * layout.size, dtype=th.long, device=force.device) for i, _, n in segments])
+        out.update(layout.sum_forces(shape_body[shape0], shape_body[shape1], force, steps=steps, step_offsets=offsets))
         return out
 
     def snapshot_body_transforms(self, slots, view):
