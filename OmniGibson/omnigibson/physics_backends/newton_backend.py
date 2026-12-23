@@ -9,7 +9,7 @@ import omnigibson.lazy as lazy
 from omnigibson.macros import gm
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.newton import raycast
-from omnigibson.physics_backends.newton.contact import ContactLayout
+from omnigibson.physics_backends.newton.contact import ContactLayout, ContactSnapshots
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
@@ -1435,7 +1435,7 @@ class NewtonBackend(PhysicsBackend):
         self._contact_batch_prev = {"matrix": [], "net": []}
         self._contact_group_cache = {}
         # Per-physics-step snapshots of the contact report and body poses (see snapshot_contacts)
-        self._contact_snaps = None
+        self._contact_snaps: ContactSnapshots | None = None
         self._rebuilding = False
         self._path_joint_map = {}
         self._path_cloth_particle_map = {}  # cloth entity prim_path -> (particle_start, particle_end)
@@ -4733,44 +4733,33 @@ class NewtonBackend(PhysicsBackend):
         snap = self._contact_snaps
         if (
             snap is None
-            or snap["n_slots"] != n_slots
-            or snap["body_q"].shape[1:] != body_q.shape
-            or snap["shape0"].shape[1] != cap
-            or snap["generation"] != self._model_generation
+            or snap.n_slots != n_slots
+            or snap.body_q.shape[1:] != body_q.shape
+            or snap.capacity != cap
+            or snap.generation != self._model_generation
         ):
-            device = body_q.device
-            snap = self._contact_snaps = {
-                "n_slots": n_slots,
-                "generation": self._model_generation,
-                "body_q": th.empty((n_slots, *body_q.shape), dtype=body_q.dtype, device=device),
-                "count": th.zeros(n_slots, dtype=th.int32, device=device),
-                "shape0": th.empty((n_slots, cap), dtype=th.int32, device=device),
-                "shape1": th.empty((n_slots, cap), dtype=th.int32, device=device),
-                "force": th.empty((n_slots, cap, 3), dtype=th.float32, device=device),
-                "counts_host": None,
-                "token": object(),
-            }
+            snap = self._contact_snaps = ContactSnapshots.allocate(self._model_generation, body_q, n_slots, cap)
         if cap and self._contacts_dirty and self._step_graphs and gm.USE_NEWTON_STEP_GRAPH:
             if self._capture_contact_slot(snap, contacts, slot):
                 self._mark_contacts_fresh()
                 return
         self._ensure_contacts_fresh()
-        snap["body_q"][slot].copy_(body_q)
+        snap.body_q[slot].copy_(body_q)
         if contacts is None:
-            snap["count"][slot] = 0
+            snap.count[slot] = 0
             return
-        snap["count"][slot : slot + 1].copy_(_wp_to_torch(contacts.rigid_contact_count).reshape(-1)[:1])
-        snap["shape0"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape0))
-        snap["shape1"][slot].copy_(_wp_to_torch(contacts.rigid_contact_shape1))
-        snap["force"][slot].copy_(_wp_to_torch(contacts.force)[:, :3])
+        snap.count[slot : slot + 1].copy_(_wp_to_torch(contacts.rigid_contact_count).reshape(-1)[:1])
+        snap.shape0[slot].copy_(_wp_to_torch(contacts.rigid_contact_shape0))
+        snap.shape1[slot].copy_(_wp_to_torch(contacts.rigid_contact_shape1))
+        snap.force[slot].copy_(_wp_to_torch(contacts.force)[:, :3])
 
-    def _capture_contact_slot(self, snap, contacts, slot):
+    def _capture_contact_slot(self, snap: ContactSnapshots, contacts, slot):
         """Replay contact export and snapshot writes together, with the same invalidation as the step graph."""
         import warp as wp
 
         from omnigibson.physics_backends.newton import contact_kernels
 
-        key = (snap["token"], slot, id(self._state_0))
+        key = (snap.slot_token, slot, id(self._state_0))
         if key not in self._step_graphs:
             solver = self._get_mujoco_solver()
             if not hasattr(solver, "_populate_contact_observables") or solver.use_mujoco_cpu:
@@ -4797,18 +4786,18 @@ class NewtonBackend(PhysicsBackend):
         snap = self._contact_snaps
         if (
             snap is None
-            or not snap["count"].is_cuda
-            or snap["shape0"].shape[1] == 0
+            or not snap.count.is_cuda
+            or snap.capacity == 0
             or not gm.USE_NEWTON_STEP_GRAPH
-            or slots != list(range(snap["n_slots"]))
-            or snap.get("capture_failed")
+            or slots != list(range(snap.n_slots))
+            or snap.capture_failed
         ):
             return False
         import warp as wp
 
         from omnigibson.physics_backends.newton import contact_kernels
 
-        if snap.get("views") is not api._N_STEPS_GPU:
+        if snap.view_graph is None or snap.view_graph.view_token is not api._N_STEPS_GPU:
             for scene, view in api._RIGID_BODY_VIEW.items():
                 view._refresh_if_stale()
                 if (
@@ -4817,20 +4806,19 @@ class NewtonBackend(PhysicsBackend):
                 ):
                     return False
             try:
-                snap["graph"] = contact_kernels.capture_views(snap, self._model.shape_body, api)
+                snap.view_graph = contact_kernels.ContactViewGraph(snap, self._model.shape_body, api)
             except Exception as e:
-                snap["capture_failed"] = True
+                snap.capture_failed = True
                 log.warning(f"Newton contact snapshot graph capture failed ({e}); using torch.")
                 return False
-            snap["views"] = api._N_STEPS_GPU
-        wp.capture_launch(snap["graph"])
+        wp.capture_launch(snap.view_graph.graph)
         return True
 
     def read_snapshot_counts(self):
         """Fetches the snapshots' contact counts to the host (the one GPU sync of snapshot processing)."""
         snap = self._contact_snaps
         if snap is not None:
-            snap["counts_host"] = snap["count"].tolist()
+            snap.counts_host = snap.count.tolist()
 
     def snapshot_contact_results(self, slots, views, kind):
         """Return per-view forces for the requested slots after read_snapshot_counts()."""
@@ -4849,24 +4837,15 @@ class NewtonBackend(PhysicsBackend):
 
         layout = self._contact_group_layout(group, kind)
         snap = self._contact_snaps
-        counts = snap["counts_host"] if snap is not None else None
-        # The reported count can exceed storage. Use the same bounded length for
-        # the force slices and the per-step offsets, even for a partial frame.
-        capacity = snap["shape0"].shape[1] if snap is not None else 0
-        segments = [
-            (i, slot, min(counts[slot], capacity))
-            for i, slot in enumerate(slots)
-            if counts is not None and counts[slot] > 0
-        ]
-        if not segments:
+        if snap is None or not (segments := snap.segments(slots)):
             out.update(layout.empty_snapshots(steps))
             return out
 
         # Each step owns a separate block of cells, even if an earlier step was empty.
         shape_body = _wp_to_torch(self._model.shape_body)
-        shape0 = th.cat([snap["shape0"][slot, :n] for _, slot, n in segments]).long()
-        shape1 = th.cat([snap["shape1"][slot, :n] for _, slot, n in segments]).long()
-        force = th.cat([snap["force"][slot, :n] for _, slot, n in segments])
+        shape0 = th.cat([snap.shape0[slot, :n] for _, slot, n in segments]).long()
+        shape1 = th.cat([snap.shape1[slot, :n] for _, slot, n in segments]).long()
+        force = th.cat([snap.force[slot, :n] for _, slot, n in segments])
         offsets = th.cat([th.full((n,), i * layout.size, dtype=th.long, device=force.device) for i, _, n in segments])
         out.update(layout.sum_forces(shape_body[shape0], shape_body[shape1], force, steps=steps, step_offsets=offsets))
         return out
@@ -4876,7 +4855,8 @@ class NewtonBackend(PhysicsBackend):
         view._refresh_if_stale()
         if view.count == 0:
             return th.zeros((len(slots), 0, 7), device=self.sim.device)
-        body_q = self._contact_snaps["body_q"]
+        assert self._contact_snaps is not None
+        body_q = self._contact_snaps.body_q
         # A slice when the slots are consecutive: indexing with a list copies it to the GPU, which waits for the GPU
         consecutive = slots == list(range(slots[0], slots[0] + len(slots)))
         return (body_q[slots[0] : slots[0] + len(slots)] if consecutive else body_q[slots])[:, view._body_indices]

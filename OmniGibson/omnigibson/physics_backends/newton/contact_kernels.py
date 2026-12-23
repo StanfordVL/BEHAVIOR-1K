@@ -2,6 +2,8 @@
 
 import warp as wp
 
+from omnigibson.physics_backends.newton.contact import ContactSnapshots
+
 
 @wp.func_native("return __ballot_sync(0xffffffffu, hit);")
 def _ballot(hit: bool) -> wp.uint32: ...
@@ -80,30 +82,36 @@ def _transforms(body_q: wp.array3d[float], indices: wp.array[wp.int64], transfor
     transforms[s, b, k] = body_q[s, int(indices[b]), k]
 
 
-def capture_views(snap, shape_body, api):
-    """Bind one set of view buffers. Counts and contact contents can vary between replays."""
-    snap["backward"] = {i: wp.empty_like(a) for i, a in api._PENDING_IMPULSES_WP.items()}
-    wp.load_module(module=__name__, device=shape_body.device, block_dim=32)
-    with wp.ScopedCapture(device=shape_body.device) as capture:
-        _write_views(snap, shape_body, api)
-    return capture.graph
+class ContactViewGraph:
+    """Keep the graph and its scratch arrays alive for one set of RigidContactAPI buffers."""
+
+    def __init__(self, snap: ContactSnapshots, shape_body, api):
+        # initialize_view replaces the step counter together with every lookup and output array.
+        self.view_token = api._N_STEPS_GPU
+        self._backward = {i: wp.empty_like(a) for i, a in api._PENDING_IMPULSES_WP.items()}
+        wp.load_module(module=__name__, device=shape_body.device, block_dim=32)
+        with wp.ScopedCapture(device=shape_body.device) as capture:
+            _write_views(snap, shape_body, api, self._backward)
+        if capture.graph is None:
+            raise RuntimeError("Warp did not return a contact view graph")
+        self.graph = capture.graph
 
 
-def _write_views(snap, shape_body, api):
-    inputs = [wp.from_torch(snap[key]) for key in ("count", "shape0", "shape1", "force")]
-    poses = wp.from_torch(snap["body_q"])
+def _write_views(snap: ContactSnapshots, shape_body, api, backward_buffers):
+    inputs = [wp.from_torch(a) for a in (snap.count, snap.shape0, snap.shape1, snap.force)]
+    poses = wp.from_torch(snap.body_q)
     device = shape_body.device
     for scene, view in api._CONTACT_VIEW.items():
         impulses = api._PENDING_IMPULSES_WP[scene]
         net = api._PENDING_NET_FORCES_WP[scene]
         transforms = api._PENDING_TRANSFORMS_WP[scene]
         indices = api._RIGID_BODY_VIEW[scene]._body_indices
-        backward = snap["backward"][scene]
+        backward = backward_buffers[scene]
         impulses.zero_()
         backward.zero_()
         wp.launch(
             _forces,
-            dim=(snap["n_slots"], view.sensor_count, 32),
+            dim=(snap.n_slots, view.sensor_count, 32),
             inputs=[*inputs, shape_body, wp.from_torch(view._row_lookup), wp.from_torch(view._col_lookup)],
             outputs=[impulses, backward, net],
             device=device,
@@ -142,13 +150,13 @@ def _snapshot(
             dst_force[i, k] = f[k]
 
 
-def capture_slot(solver, contacts, body_q, snap, slot):
+def capture_slot(solver, contacts, body_q, snap: ContactSnapshots, slot):
     """Record one contact export and its active prefix. The body state alternates between two buffers."""
     device = body_q.device
     wp.load_module(module=__name__, device=device, block_dim=32)
     with wp.ScopedCapture(device=device) as capture:
         solver._populate_contact_observables(contacts, contacts.force)
-        wp.copy(wp.from_torch(snap["body_q"][slot], dtype=body_q.dtype), body_q)
+        wp.copy(wp.from_torch(snap.body_q[slot], dtype=body_q.dtype), body_q)
         wp.launch(
             _snapshot,
             dim=contacts.rigid_contact_max,
@@ -159,10 +167,10 @@ def capture_slot(solver, contacts, body_q, snap, slot):
                 contacts.force,
             ],
             outputs=[
-                wp.from_torch(snap["count"][slot : slot + 1]),
-                wp.from_torch(snap["shape0"][slot]),
-                wp.from_torch(snap["shape1"][slot]),
-                wp.from_torch(snap["force"][slot]),
+                wp.from_torch(snap.count[slot : slot + 1]),
+                wp.from_torch(snap.shape0[slot]),
+                wp.from_torch(snap.shape1[slot]),
+                wp.from_torch(snap.force[slot]),
             ],
             device=device,
             block_dim=32,

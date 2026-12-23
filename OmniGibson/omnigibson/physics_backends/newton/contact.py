@@ -1,8 +1,59 @@
-"""Torch contact reduction shared by live views and partial snapshot batches."""
+"""Newton contact snapshots and the force layout shared with live views."""
 
+from dataclasses import dataclass, field
 from itertools import accumulate
+from typing import TYPE_CHECKING
 
 import torch as th
+
+if TYPE_CHECKING:
+    from omnigibson.physics_backends.newton.contact_kernels import ContactViewGraph
+
+
+@dataclass(eq=False, slots=True)
+class ContactSnapshots:
+    """One frame of contact reports and body poses with stable storage for CUDA graph replay."""
+
+    generation: int
+    body_q: th.Tensor
+    count: th.Tensor
+    shape0: th.Tensor
+    shape1: th.Tensor
+    force: th.Tensor
+    counts_host: list[int] | None = None
+    # A slot graph in the backend's step cache must never address a replacement allocation.
+    slot_token: object = field(default_factory=object, init=False)
+    view_graph: "ContactViewGraph | None" = None
+    capture_failed: bool = False
+
+    @classmethod
+    def allocate(cls, generation: int, body_q: th.Tensor, n_slots: int, capacity: int):
+        device = body_q.device
+        return cls(
+            generation=generation,
+            body_q=th.empty((n_slots, *body_q.shape), dtype=body_q.dtype, device=device),
+            count=th.zeros(n_slots, dtype=th.int32, device=device),
+            shape0=th.empty((n_slots, capacity), dtype=th.int32, device=device),
+            shape1=th.empty((n_slots, capacity), dtype=th.int32, device=device),
+            force=th.empty((n_slots, capacity, 3), dtype=th.float32, device=device),
+        )
+
+    def segments(self, slots):
+        """Return (output step, source slot, stored count) for nonempty reports in request order."""
+        counts = self.counts_host
+        if counts is None:
+            return []
+        # Newton can report more contacts than fit. Bound the force slices and step offsets together.
+        capacity = self.capacity
+        return [(i, slot, min(counts[slot], capacity)) for i, slot in enumerate(slots) if counts[slot] > 0]
+
+    @property
+    def n_slots(self) -> int:
+        return self.count.shape[0]
+
+    @property
+    def capacity(self) -> int:
+        return self.shape0.shape[1]
 
 
 class ContactLayout:
@@ -10,10 +61,10 @@ class ContactLayout:
 
     def __init__(self, views, kind):
         self.views = tuple(views)
-        self.rows = th.stack([v._row_lookup for v in views])
-        self.cols = th.stack([v._col_lookup for v in views]) if kind == "matrix" else None
-        widths = [v.filter_count if self.cols is not None else 1 for v in views]
-        sizes = [v.sensor_count * width for v, width in zip(views, widths)]
+        self.rows = th.stack([v._row_lookup for v in self.views])
+        self.cols = th.stack([v._col_lookup for v in self.views]) if kind == "matrix" else None
+        widths = [v.filter_count if self.cols is not None else 1 for v in self.views]
+        sizes = [v.sensor_count * width for v, width in zip(self.views, widths)]
         starts = list(accumulate(sizes, initial=0))
         self.slices = [slice(start, end) for start, end in zip(starts, starts[1:])]
         self.size = starts[-1]
