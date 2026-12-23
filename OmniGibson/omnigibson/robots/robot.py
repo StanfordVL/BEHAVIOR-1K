@@ -777,11 +777,13 @@ class Robot(USDObject, GymObservable):
         """
         # Action space is ordered according to the order in _default_controller_config control
         low, high = [], []
+        assert self._controllers is not None, "Load controllers before building the action space"
         for group_key, _ in self._controllers.values():
-            limits = ControllerView.get_command_input_limits(group_key)
-            cmd_dim = ControllerView.get_command_dim(group_key)
-            low.append(th.tensor([-float("inf")] * cmd_dim) if limits is None else limits[0])
-            high.append(th.tensor([float("inf")] * cmd_dim) if limits is None else limits[1])
+            limits = ControllerView.get_command_input_limits(group_key, include_unbounded=True)
+            assert limits is not None, "Unbounded controllers must supply infinite limits"
+            lo, hi = limits
+            low.append(lo)
+            high.append(hi)
 
         return gym.spaces.Box(
             shape=(self.action_dim,),
