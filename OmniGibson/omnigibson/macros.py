@@ -197,6 +197,9 @@ del _convex_fix
 # Whether the Newton backend replays its physics substep from a captured CUDA graph (GPU only)
 gm.USE_NEWTON_STEP_GRAPH = os.getenv("OMNIGIBSON_NEWTON_STEP_GRAPH", "True").lower() in ("true", "1", "t")
 
+# Opt into repeatable rigid-body and articulation steps. Fluid and cloth solvers are unaffected.
+gm.NEWTON_DETERMINISTIC = os.getenv("OMNIGIBSON_NEWTON_DETERMINISTIC", "False").lower() in ("true", "1", "t")
+
 # Whether to use omni's GPU dynamics
 # This is necessary for certain features; e.g. particles (fluids / cloth)
 gm.USE_GPU_DYNAMICS = False

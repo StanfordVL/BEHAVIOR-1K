@@ -2874,7 +2874,7 @@ class NewtonBackend(PhysicsBackend):
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
-                        solver=lambda v: newton.solvers.SolverMuJoCo(model=v, **self._mujoco_solver_kwargs()),
+                        solver=self._make_mujoco_solver,
                         bodies=rigid_body_indices,
                         joints=list(range(self._model.joint_count)),
                     ),
@@ -2921,7 +2921,7 @@ class NewtonBackend(PhysicsBackend):
                     ),
                     SolverCoupledProxy.Entry(
                         name="mjc",
-                        solver=lambda v: newton.solvers.SolverMuJoCo(model=v, **self._mujoco_solver_kwargs()),
+                        solver=self._make_mujoco_solver,
                         bodies=rigid_body_indices,
                         joints=list(range(self._model.joint_count)),
                     ),
@@ -2966,7 +2966,7 @@ class NewtonBackend(PhysicsBackend):
             self._mpm_in_place = False
         elif self._model.joint_count > 0:
             try:
-                self._solver = newton.solvers.SolverMuJoCo(self._model, **self._mujoco_solver_kwargs())
+                self._solver = self._make_mujoco_solver(self._model)
                 self._collision_pipeline = self._make_collision_pipeline(
                     newton, max(self._RIGID_CONTACT_MAX, self._solver.get_max_contact_count())
                 )
@@ -3101,9 +3101,16 @@ class NewtonBackend(PhysicsBackend):
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
     _RIGID_CONTACT_MAX = 250_000
 
-    def _mujoco_solver_kwargs(self):
-        """An undersized nconmax corrupts heap memory and segfaults later at an unrelated location."""
-        return dict(
+    def _make_mujoco_solver(self, model):
+        import newton
+
+        if gm.NEWTON_DETERMINISTIC:
+            from omnigibson.physics_backends.newton import determinism
+
+            determinism.apply()
+        # Undersizing nconmax can corrupt the heap and cause a crash in a later step.
+        solver = newton.solvers.SolverMuJoCo(
+            model,
             solver="newton",
             integrator="implicitfast",
             iterations=100,
@@ -3114,13 +3121,34 @@ class NewtonBackend(PhysicsBackend):
             use_mujoco_contacts=False,
             njmax=32_768,
             nconmax=self._RIGID_CONTACT_MAX,
+            deterministic=self._deterministic_mode(),
         )
+        if gm.NEWTON_DETERMINISTIC and solver.mjw_model is not None:
+            from omnigibson.physics_backends.newton.determinism import launch
+
+            block_dim = solver.mjw_model.block_dim
+            block_dim.linesearch_iterative = launch.LINE_SEARCH_THREADS
+            block_dim.update_gradient_cholesky_blocked = launch.CHOLESKY_THREADS
+        return solver
+
+    @staticmethod
+    def _deterministic_mode():
+        """The solver and collision pipeline must use the same ordering policy."""
+        if not gm.NEWTON_DETERMINISTIC:
+            return None
+        import warp as wp
+
+        return wp.DeterministicMode.RUN_TO_RUN
 
     def _make_collision_pipeline(self, newton, rigid_contact_max):
         """Rigid shape contacts for MuJoCo; MPM resolves particle-collider contact itself."""
         self._prepare_collision_kernels()
         return newton.CollisionPipeline(
-            self._model, broad_phase="explicit", rigid_contact_max=rigid_contact_max, soft_contact_max=0
+            self._model,
+            broad_phase="explicit",
+            rigid_contact_max=rigid_contact_max,
+            soft_contact_max=0,
+            deterministic=self._deterministic_mode(),
         )
 
     @staticmethod

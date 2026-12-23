@@ -1,0 +1,316 @@
+"""Build the sparse Hessian with order-independent fixed-point updates.
+
+The full and incremental factories must retain their upstream launch signatures.
+Their work moves to the start of Cholesky, before the first read of the Hessian.
+Keep the mass matrix and accumulator through all iterations of a step so that
+removing and adding a constraint row cancels exactly.
+"""
+
+from functools import cache
+
+import warp as wp
+from mujoco_warp._src.types import ConstraintState, vec5
+
+from .accumulator import WORD_COUNT, sa_add, sa_peek
+from .gradient import reduce_grad_dot
+from .launch import GROUPS_PER_WORLD, LANES_PER_GROUP
+
+
+@wp.func
+def _tri(i: int, j: int) -> int:
+    return j * (j + 1) // 2 + i
+
+
+@wp.func
+def _tri_column(entry: int) -> int:
+    """Invert the column offset j * (j + 1) / 2 in a packed triangle."""
+    return int((wp.sqrt(float(8 * entry + 1)) - 1.0) * 0.5)
+
+
+def _buffers(data, hessian):
+    n = hessian.shape[1]
+    buffers = getattr(data, "_og_hessian", None)
+    if buffers is None or buffers[1].shape != hessian.shape:
+        device = data.qacc.device
+        if device.is_capturing:
+            raise RuntimeError("Run an eager solver step before capturing the Hessian update.")
+        buffers = (
+            wp.zeros((data.nworld, n * (n + 1) // 2, WORD_COUNT), dtype=wp.int64, device=device),
+            wp.zeros(hessian.shape, dtype=float, device=device),
+        )
+        data._og_hessian = buffers
+    return buffers
+
+
+@cache
+def _update_kernels(compact: bool):
+    COMPACT = compact
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def det_jtdaj_add(
+        efc_jtdaj_adr_in: wp.array2d[int],
+        efc_jtdaj_nrow_in: wp.array2d[int],
+        efc_jtdaj_nblock_in: wp.array[int],
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        ctx_done_in: wp.array[bool],
+        njmax_in: int,
+        words: wp.array3d[wp.int64],
+    ):
+        # MJW _JTDACJ_sparse (pyramidal): same entries, same per-entry partial sum over the block's QUADRATIC rows
+        worldid, slot, lane = wp.tid()
+        if ctx_done_in[worldid]:
+            return
+        count = wp.min(efc_jtdaj_nblock_in[worldid], njmax_in)
+        for groupid in range(slot, count, wp.static(GROUPS_PER_WORLD)):
+            head_row = efc_jtdaj_adr_in[worldid, groupid]
+            block_rows = efc_jtdaj_nrow_in[worldid, groupid]
+            head_adr = efc_J_rowadr_in[worldid, head_row]
+            support = efc_J_rownnz_in[worldid, head_row]
+            n_entries = support * (support + 1) // 2
+            for entry in range(lane, n_entries, wp.static(LANES_PER_GROUP)):
+                block_col = _tri_column(entry)
+                block_row = entry - block_col * (block_col + 1) // 2
+                dof_row = efc_J_colind_in[worldid, 0, head_adr + block_row]
+                dof_col = efc_J_colind_in[worldid, 0, head_adr + block_col]
+                hval = float(0.0)
+                for member in range(block_rows):
+                    member_row = head_row + member
+                    if efc_state_in[worldid, member_row] == ConstraintState.QUADRATIC.value:
+                        member_adr = efc_J_rowadr_in[worldid, member_row]
+                        j_row = efc_J_in[worldid, 0, member_adr + block_row]
+                        j_col = efc_J_in[worldid, 0, member_adr + block_col]
+                        hval += j_row * efc_D_in[worldid, member_row] * j_col
+                if hval != 0.0:
+                    if wp.static(COMPACT):
+                        dof_row = dof_cdof_in[worldid, dof_row]
+                        dof_col = dof_cdof_in[worldid, dof_col]
+                        if dof_row < 0 or dof_col < 0:
+                            continue
+                    sa_add(words, worldid, _tri(wp.min(dof_row, dof_col), wp.max(dof_row, dof_col)), hval)
+
+    @wp.kernel(module="unique", enable_backward=False)
+    def det_hinc_add(
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        quad_changed_ids_in: wp.array2d[int],
+        quad_changed_count_in: wp.array[int],
+        write_back: bool,
+        words: wp.array3d[wp.int64],
+        hbase: wp.array3d[float],
+        h_out: wp.array3d[float],
+    ):
+        worldid, slot, lane = wp.tid()
+        n_changes = quad_changed_count_in[worldid]
+        for change_idx in range(slot, n_changes, wp.static(GROUPS_PER_WORLD)):
+            efcid = quad_changed_ids_in[worldid, change_idx]
+            D = efc_D_in[worldid, efcid]
+            sign = float(0.0)
+            if efc_state_in[worldid, efcid] == ConstraintState.QUADRATIC.value:
+                sign = D
+            else:
+                sign = -D
+            rownnz = efc_J_rownnz_in[worldid, efcid]
+            rowadr = efc_J_rowadr_in[worldid, efcid]
+            n_entries = rownnz * (rownnz + 1) // 2
+            for entry in range(lane, n_entries, wp.static(LANES_PER_GROUP)):
+                ii = _tri_column(entry)
+                jj = entry - ii * (ii + 1) // 2
+                Ji = efc_J_in[worldid, 0, rowadr + ii]
+                Jj = efc_J_in[worldid, 0, rowadr + jj]
+                h = sign * Ji * Jj
+                if h != 0.0:
+                    colindi = efc_J_colind_in[worldid, 0, rowadr + ii]
+                    colindj = efc_J_colind_in[worldid, 0, rowadr + jj]
+                    if wp.static(COMPACT):
+                        colindi = dof_cdof_in[worldid, colindi]
+                        colindj = dof_cdof_in[worldid, colindj]
+                        if colindi < 0 or colindj < 0:
+                            continue
+                    a = wp.min(colindi, colindj)
+                    b = wp.max(colindi, colindj)
+                    if write_back:
+                        h_out[worldid, a, b] = hbase[worldid, a, b] + sa_peek(words, worldid, _tri(a, b))
+                    else:
+                        sa_add(words, worldid, _tri(a, b), h)
+
+    return det_jtdaj_add, det_hinc_add
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def det_h_write_all(
+    ctx_done_in: wp.array[bool],
+    words: wp.array3d[wp.int64],
+    hbase: wp.array3d[float],
+    h_out: wp.array3d[float],
+):
+    worldid, e = wp.tid()
+    if ctx_done_in[worldid]:
+        return
+    j = _tri_column(e)
+    # float sqrt is inexact for large e: correct j so that j(j+1)/2 <= e < (j+1)(j+2)/2
+    while j > 0 and j * (j + 1) // 2 > e:
+        j -= 1
+    while (j + 1) * (j + 2) // 2 <= e:
+        j += 1
+    i = e - j * (j + 1) // 2
+    h_out[worldid, i, j] = hbase[worldid, i, j] + sa_peek(words, worldid, e)
+
+
+def uses_fixed_point(m, types) -> bool:
+    return (
+        bool(m.opt.deterministic & types.DeterminismType.ATOMICS)
+        and m.opt.cone == types.ConeType.PYRAMIDAL
+        and m.opt.integrator != types.IntegratorType.DISCRETE
+    )
+
+
+@cache
+def _noop_jtdacj():
+    @wp.kernel(module="unique", enable_backward=False)
+    def det_noop_jtdacj(
+        opt_impratio_invsqrt: wp.array[float],
+        contact_friction_in: wp.array[vec5],
+        contact_dim_in: wp.array[int],
+        efc_id_in: wp.array2d[int],
+        efc_jtdaj_adr_in: wp.array2d[int],
+        efc_jtdaj_nrow_in: wp.array2d[int],
+        efc_jtdaj_nblock_in: wp.array[int],
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        ctx_Jaref_in: wp.array2d[float],
+        ctx_done_in: wp.array[bool],
+        groups_per_world: int,
+        h_out: wp.array3d[float],
+    ):
+        pass
+
+    return det_noop_jtdacj
+
+
+@cache
+def _noop_hinc():
+    @wp.kernel(module="unique", enable_backward=False)
+    def det_noop_hinc(
+        efc_J_rownnz_in: wp.array2d[int],
+        efc_J_rowadr_in: wp.array2d[int],
+        efc_J_colind_in: wp.array3d[int],
+        efc_J_in: wp.array3d[float],
+        efc_D_in: wp.array2d[float],
+        efc_state_in: wp.array2d[int],
+        dof_cdof_in: wp.array2d[int],
+        quad_changed_ids_in: wp.array2d[int],
+        quad_changed_count_in: wp.array[int],
+        slots_per_world: int,
+        ctx_h_out: wp.array3d[float],
+    ):
+        pass
+
+    return det_noop_hinc
+
+
+def replacements(solver, types):
+    orig_jtdacj = solver._JTDACJ_sparse
+    orig_hinc = solver._update_gradient_h_incremental_sparse
+    orig_chol = solver._cholesky_factorize_solve
+    PYR = types.ConeType.PYRAMIDAL
+
+    def _JTDACJ_sparse(
+        compact,
+        cone_type,
+        max_condim,
+        block_dim=types.BlockDim.update_gradient_JTDAJ_sparse,
+        max_records=0,
+        is_discrete=False,
+        deterministic=False,
+    ):
+        if deterministic and cone_type == PYR and not is_discrete:
+            return _noop_jtdacj()
+        return orig_jtdacj(compact, cone_type, max_condim, block_dim, max_records, is_discrete, deterministic)
+
+    def _update_gradient_h_incremental_sparse(compact, max_records=0, deterministic=False):
+        # only called with deterministic=True when the model's ATOMICS flag is set; DISCRETE / elliptic models are
+        # refused at the first full build below (the incremental factory does not see the cone or integrator)
+        if deterministic:
+            return _noop_hinc()
+        return orig_hinc(compact, max_records, deterministic)
+
+    def _cholesky_factorize_solve(m, d, ctx, skip_unchanged=False, skip_noflip=False, compact=False):
+        if bool(m.opt.deterministic & types.DeterminismType.ATOMICS):
+            reduce_grad_dot(m, d, ctx, skip_noflip)
+            if not uses_fixed_point(m, types):
+                raise NotImplementedError(
+                    "The deterministic Hessian requires pyramidal cones and a non-discrete integrator."
+                )
+            sc = solver._sparse_compact(ctx)
+            if m.is_sparse or sc:
+                _update_h(d, ctx, skip_unchanged, sc)
+        return orig_chol(m, d, ctx, skip_unchanged, skip_noflip, compact)
+
+    return [
+        (solver, _JTDACJ_sparse),
+        (solver, _update_gradient_h_incremental_sparse),
+        (solver, _cholesky_factorize_solve),
+    ]
+
+
+def _update_h(d, ctx, incremental: bool, compact: bool):
+    dj = ctx.compact_d_full if compact else d
+    words, hbase = _buffers(d, ctx.h)
+    jtdaj_add, hinc_add = _update_kernels(compact)
+    n = ctx.h.shape[1]
+    grid = (d.nworld, GROUPS_PER_WORLD, LANES_PER_GROUP)
+    if not incremental:
+        wp.copy(hbase, ctx.h)
+        words.zero_()
+        wp.launch(
+            jtdaj_add,
+            dim=grid,
+            inputs=[
+                dj.efc.jtdaj_adr,
+                dj.efc.jtdaj_nrow,
+                dj.efc.jtdaj_nblock,
+                dj.efc.J_rownnz,
+                dj.efc.J_rowadr,
+                dj.efc.J_colind,
+                dj.efc.J,
+                d.efc.D,
+                d.efc.state,
+                dj.dof_cdof,
+                ctx.done,
+                d.njmax,
+                words,
+            ],
+            block_dim=LANES_PER_GROUP,
+        )
+        wp.launch(det_h_write_all, dim=(d.nworld, n * (n + 1) // 2), inputs=[ctx.done, words, hbase, ctx.h])
+    else:
+        args = [
+            dj.efc.J_rownnz,
+            dj.efc.J_rowadr,
+            dj.efc.J_colind,
+            dj.efc.J,
+            d.efc.D,
+            d.efc.state,
+            dj.dof_cdof,
+            ctx.quad_changed_ids,
+            ctx.quad_changed_count,
+        ]
+        # Finish all atomic updates before reading back the affected entries.
+        for write_back in (False, True):
+            wp.launch(hinc_add, dim=grid, inputs=[*args, write_back, words, hbase, ctx.h], block_dim=LANES_PER_GROUP)
