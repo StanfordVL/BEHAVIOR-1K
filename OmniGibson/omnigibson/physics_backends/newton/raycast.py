@@ -1,56 +1,34 @@
-"""
-newton.intersect_ray with its kernel built once per option set.
+"""Cache Newton 1.9's Warp ray kernel across assisted-grasp queries.
 
-newton.intersect_ray (Newton 1.7 to 1.9) defines its Warp kernel inside the function with module="unique", so every
-call creates a new kernel and Warp re-hashes its source and every function it calls before launching (about 2 ms per
-call on an RTX 4090 Laptop, for a launch of a few microseconds). The backend raycasts on every physics step (assisted
-grasp), so that cost dominates robot scenes.
-
-intersect_ray below launches the same kernel, built once per (enable_global_world, outputs written, fast_math) and
-kept. The kernel body is Newton's, unchanged (newton/_src/geometry/raycast.py, Apache-2.0, Copyright The Newton
-Developers). It is used only when Newton's intersect_ray source is one of the versions it was copied from
-(_KNOWN_SOURCE_SHA256); for any other Newton the call goes to newton.intersect_ray itself (correct, just slower).
+Newton builds a unique kernel on every call. Only the output selection, world
+scope and math mode affect compilation. Other installations use the public API.
 """
 
 import functools
-import hashlib
-import inspect
 
-from omnigibson.utils.ui_utils import create_module_logger
-
-log = create_module_logger(module_name=__name__)
-
-# sha256 of inspect.getsource(newton._src.geometry.raycast.intersect_ray) for the Newton releases whose kernel this
-# module copies (the kernel body is identical in all of them)
-_KNOWN_SOURCE_SHA256 = {
-    "1.7.0": "c8d7119b5c7c85ee94a1f55907f1641dc8db2d9ae8bcd571eee0a0a7bc7cb261",
-    "1.9.0": "65c428b2cb65aa0ca7b292e256918d11a7f0f6ee53eb21dc1132736782476a9e",
-}
+from ._compat import matches_installation
 
 
 @functools.cache
-def _newton_source_known():
+def _supports_cached_kernel():
     import newton
+
+    if newton.__version__ != "1.9.0":
+        return False
     from newton._src.geometry import raycast
 
-    sha = hashlib.sha256(inspect.getsource(raycast.intersect_ray).encode()).hexdigest()
-    known = sha in _KNOWN_SOURCE_SHA256.values()
-    if not known:
-        log.warning(
-            f"newton {newton.__version__}: intersect_ray differs from the supported versions "
-            f"({sorted(_KNOWN_SOURCE_SHA256)}). Falling back to newton.intersect_ray."
-        )
-    return known
+    return matches_installation(newton, raycast)
 
 
 @functools.cache
 def _intersect_ray_kernel(enable_global_world, write_dist, write_shape_id, write_normal, fast_math):
     import warp as wp
     from newton._src.core import MAXVAL
+    from newton._src.geometry.bvh import BVH_SHAPE_INACTIVE
     from newton._src.geometry.raycast import map_ray_to_local, ray_intersect_mesh, ray_intersect_shape
     from newton._src.geometry.types import GeoType
 
-    # Body copied verbatim from newton.intersect_ray (see the module docstring)
+    # From newton/_src/geometry/raycast.py, Copyright (c) 2025 The Newton Developers, Apache-2.0.
     @wp.kernel(enable_backward=False, module="unique", module_options={"fast_math": fast_math})
     def _intersect_ray_kernel(
         bvh_id: wp.uint64,
@@ -88,38 +66,39 @@ def _intersect_ray_kernel(enable_global_world, write_dist, write_shape_id, write
             bvh_shape_id = wp.int32(0)
 
             while wp.bvh_query_next(query, bvh_shape_id, min_dist):
-                shape_id = wp.int32(bvh_shape_enabled[bvh_shape_id])
-                geom_type = shape_type[shape_id]
+                if bvh_shape_enabled[bvh_shape_id] != BVH_SHAPE_INACTIVE:
+                    shape_id = wp.int32(bvh_shape_enabled[bvh_shape_id])
+                    geom_type = shape_type[shape_id]
 
-                if geom_type == GeoType.MESH or geom_type == GeoType.CONVEX_MESH or geom_type == GeoType.HFIELD:
-                    geom_to_world = shape_transform_world[shape_id]
-                    ray_origin_local, ray_direction_local = map_ray_to_local(
-                        geom_to_world, origin, direction, shape_scale[shape_id]
-                    )
-                    hit_dist, hit_normal_local, _u, _v, _face = ray_intersect_mesh(
-                        ray_origin_local,
-                        ray_direction_local,
-                        shape_scale[shape_id],
-                        shape_source_ptr[shape_id],
-                        False,
-                        min_dist,
-                    )
-                    hit_normal = wp.vec3(0.0)
-                    if hit_dist >= 0.0:
-                        hit_normal = wp.normalize(wp.transform_vector(geom_to_world, hit_normal_local))
-                else:
-                    hit_dist, hit_normal = ray_intersect_shape(
-                        shape_transform_world[shape_id],
-                        shape_scale[shape_id],
-                        geom_type,
-                        origin,
-                        direction,
-                        False,
-                    )
-                if hit_dist >= 0.0 and hit_dist < min_dist:
-                    min_dist = hit_dist
-                    min_shape_id = shape_id
-                    min_normal = hit_normal
+                    if geom_type == GeoType.MESH or geom_type == GeoType.CONVEX_MESH or geom_type == GeoType.HFIELD:
+                        geom_to_world = shape_transform_world[shape_id]
+                        ray_origin_local, ray_direction_local = map_ray_to_local(
+                            geom_to_world, origin, direction, shape_scale[shape_id]
+                        )
+                        hit_dist, hit_normal_local, _u, _v, _face = ray_intersect_mesh(
+                            ray_origin_local,
+                            ray_direction_local,
+                            shape_scale[shape_id],
+                            shape_source_ptr[shape_id],
+                            False,
+                            min_dist,
+                        )
+                        hit_normal = wp.vec3(0.0)
+                        if hit_dist >= 0.0:
+                            hit_normal = wp.normalize(wp.transform_vector(geom_to_world, hit_normal_local))
+                    else:
+                        hit_dist, hit_normal = ray_intersect_shape(
+                            shape_transform_world[shape_id],
+                            shape_scale[shape_id],
+                            geom_type,
+                            origin,
+                            direction,
+                            False,
+                        )
+                    if hit_dist >= 0.0 and hit_dist < min_dist:
+                        min_dist = hit_dist
+                        min_shape_id = shape_id
+                        min_normal = hit_normal
 
         if wp.static(write_dist):
             out_dist[rayid] = wp.where(min_shape_id < 0, -1.0, min_dist)
@@ -149,8 +128,8 @@ def intersect_ray(
     import newton
     import warp as wp
 
-    if not _newton_source_known():
-        newton.intersect_ray(
+    if not _supports_cached_kernel() or model.bvh_shapes is None or model.bvh_shape_count_enabled == 0:
+        return newton.intersect_ray(
             model,
             ray_origins=ray_origins,
             ray_directions=ray_directions,
@@ -161,14 +140,6 @@ def intersect_ray(
             out_normal=out_normal,
             fast_math=fast_math,
         )
-        return
-    if model.bvh_shapes is None:
-        raise RuntimeError(
-            "BVH raycasting requires a shape BVH built for the queried state. "
-            "ModelBuilder.finalize() builds one for the initial state; call "
-            "model.bvh_build_shapes(state) for manually populated models and "
-            "model.bvh_refit_shapes(state) after state changes."
-        )
     kernel = _intersect_ray_kernel(
         bool(enable_global_world), out_dist is not None, out_shape_id is not None, out_normal is not None, fast_math
     )
@@ -178,7 +149,7 @@ def intersect_ray(
         inputs=[
             model.bvh_shapes.id,
             model.bvh_shapes_group_roots,
-            model.bvh_shape_enabled,
+            model._bvh_shape_active_leaves,
             model.bvh_shape_world_transforms,
             model.shape_type,
             model.shape_scale,
