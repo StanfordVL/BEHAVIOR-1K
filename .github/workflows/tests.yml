@@ -135,7 +135,9 @@ jobs:
         # Newton physics (no renderer). Only suites that exercise Newton itself; known gaps are
         # skipped in the tests via the skip_newton_* markers in tests/utils.py.
           - {backend: newton, test_file: test_ag_states}
-          - {backend: newton, test_file: test_controllers}
+          - backend: newton
+            test_file: test_controllers
+            extra_files: tests/newton_backend
           - {backend: newton, test_file: test_dump_load_states}
           - {backend: newton, test_file: test_envs}
           - {backend: newton, test_file: test_object_removal}

@@ -109,6 +109,7 @@ class MultiFingerGripperController(GripperController):
         self._closed_qpos = closed_qpos if closed_qpos is None else cb.array(closed_qpos)
 
         # Per-member grasping state and velocity filters (indexed by controller_idx)
+        self._grasp_samples = []
         self._is_grasping = []  # list of IsGraspingState per member
         self._vel_filter = None  # single batched MovingAverageFilter for all members
         # Last control per member (for grasping heuristic)
@@ -130,6 +131,7 @@ class MultiFingerGripperController(GripperController):
         )
 
     def add_member(self, articulation_root_path, control_enabled=True):
+        self._flush_grasp_samples()
         idx = super().add_member(articulation_root_path, control_enabled=control_enabled)
         if idx < len(self._is_grasping):
             # Reusing a tombstoned slot — reset per-member grasping state
@@ -152,6 +154,7 @@ class MultiFingerGripperController(GripperController):
         Args:
             controller_idx (int): index of the member to unregister
         """
+        self._flush_grasp_samples()
         super().unregister_member(controller_idx)
         if self._vel_filter is not None:
             self._vel_filter.unregister_member(controller_idx)
@@ -178,6 +181,7 @@ class MultiFingerGripperController(GripperController):
 
     def reset(self, controller_idx):
         # Call super first
+        self._flush_grasp_samples()
         super().reset(controller_idx)
 
         # Reset the filter and grasping state
@@ -204,6 +208,11 @@ class MultiFingerGripperController(GripperController):
         # Directly store command as the goal (compute-backend array)
         return dict(target=command)
 
+    @property
+    def control_depends_on_state(self):
+        # Velocity / effort controls are zeroed near the joint limits; position controls come from the goal alone
+        return self._motor_type != "position"
+
     def compute_control(self, goals):
         """
         Converts the (already preprocessed) batched goals into deployable (non-clipped!) gripper
@@ -219,10 +228,15 @@ class MultiFingerGripperController(GripperController):
         """
         target_batch = goals["target"]  # (N, command_dim)
 
-        rows = self.view_row_indices
-        all_joint_pos = ControllableObjectViewAPI.get_all_joint_positions(self.routing_path)[rows, :][
-            :, self.dof_idx
-        ]  # (N, ctrl_dim)
+        rows = self._view_rows()
+        history = None
+        if self._motor_type == "position":
+            history = ControllableObjectViewAPI.pending_joint_history(self.routing_path)
+        if history is None:
+            self._flush_grasp_samples()
+            all_joint_pos = ControllableObjectViewAPI.get_all_joint_positions(self.routing_path)[rows, :][
+                :, self.dof_idx
+            ]
 
         unregistered_mask = self._unregistered_controllers == 1  # (N,)
 
@@ -256,29 +270,48 @@ class MultiFingerGripperController(GripperController):
             violation = (violate_upper_limit & (u > 0)) | (violate_lower_limit & (u < 0))
             u = u * ~violation
 
-        # Update grasping state for all members
-        self._update_grasping_state(all_joint_pos, u)
+        if history is None:
+            velocities = ControllableObjectViewAPI.get_all_joint_velocities(self.routing_path, estimate=True)
+            self._update_grasping_state(all_joint_pos, velocities[rows, :][:, self.dof_idx], u)
+        else:
+            # A position target does not depend on the grasp estimate. Keep the inputs on the GPU until
+            # someone requests the estimate or the filter state. The control can be modified in place below.
+            if self._grasp_samples and self._grasp_samples[-1][0].shape != history[0].shape:
+                self._flush_grasp_samples()
+            self._grasp_samples.append((*history, rows, u.copy()))
+            width = self._vel_filter.filter_width
+            if len(self._grasp_samples) == 2 * width:
+                # A whole turn of the ring leaves the cursor unchanged. The following full turn
+                # overwrites all its values and sets fully_filled for every member.
+                del self._grasp_samples[:width]
 
-        # Zero out unregistered members
-        u[unregistered_mask] = 0.0
+        # Zero out unregistered members (if there are any: the host copy of the flags says so without a device read)
+        if any(self._unregistered_host):
+            u[unregistered_mask] = 0.0
 
         return u  # array with shape (N, control_dim)
 
-    def _update_grasping_state(self, joint_pos, control):
-        """
-        Updates internal inferred grasping state for the controller at @controller_idx.
+    def _flush_grasp_samples(self):
+        """Read outstanding positions together, then use the original numpy velocity and filter arithmetic."""
+        samples = self._grasp_samples
+        if not samples:
+            return
+        positions = th.stack([p for pair in samples for p in pair[:2] if isinstance(p, th.Tensor)]).cpu().numpy()
+        data = iter(positions)
+        for i, (_, previous, dt, rows, control) in enumerate(samples):
+            current = next(data)
+            if isinstance(previous, th.Tensor):
+                previous = next(data)
+            velocity = ((current - previous) / dt)[rows, :][:, self.dof_idx]
+            if i + 1 == len(samples):
+                self._update_grasping_state(current[rows, :][:, self.dof_idx], velocity, control)
+            else:
+                self._vel_filter.estimate_batch(velocity)
+        samples.clear()
 
-        Args:
-            joint_pos (Array): joint positions for this group's members' controlled DOFs, shape (N, ctrl_dim)
-            control (Array): the control signal being applied, shape (N, ctrl_dim)
-        """
-        rows = self.view_row_indices
-        all_joint_vel = ControllableObjectViewAPI.get_all_joint_velocities(self.routing_path, estimate=True)[rows, :][
-            :, self.dof_idx
-        ]  # (N, ctrl_dim)
-
-        # Update velocity history for all members
-        finger_vels = self._vel_filter.estimate_batch(all_joint_vel)  # (N, ctrl_dim)
+    def _update_grasping_state(self, joint_pos, joint_vel, control):
+        """Update the velocity filter and inferred grasp for all members."""
+        finger_vels = self._vel_filter.estimate_batch(joint_vel)
 
         # Calculate grasping state based on mode of this controller
         if self._mode == "independent":
@@ -323,16 +356,41 @@ class MultiFingerGripperController(GripperController):
                 # Then the gripper is grasping something, which stops the gripper from reaching its desired state
                 is_grasping_true = valid_grasp_pos & valid_grasp_vel  # (N,)
 
-                # Build per-member result: UNKNOWN overrides where non_uniform or no_move
-                is_grasping_result = [
-                    IsGraspingState.UNKNOWN
-                    if (non_uniform_mask[i] or no_move_mask[i])
-                    else (IsGraspingState.TRUE if is_grasping_true[i] else IsGraspingState.FALSE)
-                    for i in range(self.n_members)
-                ]
+                # The per-member result (UNKNOWN where non_uniform or no_move) is built from these masks when it is
+                # first read (see _is_grasping): building it here would read them back from the device every step
+                self._is_grasping_pending = (non_uniform_mask, no_move_mask, is_grasping_true, self.n_members)
+                return
 
         # Store calculated state
         self._is_grasping = is_grasping_result
+
+    @property
+    def _is_grasping(self):
+        """
+        Returns:
+            list of IsGraspingState: per-member grasping state, built from the last _update_grasping_state masks if
+                they have not been read yet
+        """
+        self._flush_grasp_samples()
+        if self._is_grasping_pending is not None:
+            non_uniform_mask, no_move_mask, is_grasping_true, n_members = self._is_grasping_pending
+            self._is_grasping_pending = None
+            non_uniform_mask, no_move_mask, is_grasping_true = (
+                cb.to_torch(x).tolist() for x in (non_uniform_mask, no_move_mask, is_grasping_true)
+            )
+            # Build per-member result: UNKNOWN overrides where non_uniform or no_move
+            self._is_grasping_list = [
+                IsGraspingState.UNKNOWN
+                if (non_uniform_mask[i] or no_move_mask[i])
+                else (IsGraspingState.TRUE if is_grasping_true[i] else IsGraspingState.FALSE)
+                for i in range(n_members)
+            ]
+        return self._is_grasping_list
+
+    @_is_grasping.setter
+    def _is_grasping(self, value):
+        self._is_grasping_pending = None
+        self._is_grasping_list = value
 
     def compute_no_op_goal(self, controller_idx):
         """
@@ -394,12 +452,14 @@ class MultiFingerGripperController(GripperController):
 
     def _dump_state(self, controller_idx):
         # Run super first
+        self._flush_grasp_samples()
         state = super()._dump_state(controller_idx=controller_idx)
         state["vel_filter"] = None if self._vel_filter is None else self._vel_filter.dump_state(controller_idx)
         return state
 
     def _load_state(self, controller_idx, state):
         # Run super first
+        self._flush_grasp_samples()
         super()._load_state(controller_idx=controller_idx, state=state)
 
         # Also load velocity filter state for this single member.

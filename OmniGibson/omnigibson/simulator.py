@@ -951,9 +951,15 @@ def _launch_simulator(*args, **kwargs):
                 TensorizedState.caches_dirty = False
                 return
 
-            RigidBodyViewAPI.read_from_physx()
+            pose_device = RigidBodyViewAPI.read_from_physx()
             ArticulatedObjectViewAPI.read_from_physx()
-            wp.synchronize()
+            if pose_device is None or TensorizedState.graph_dirty:
+                wp.synchronize()
+            else:
+                # Order the existing graph after torch's queued CUDA reads. The final state
+                # synchronization still completes the pinned mirrors before the host uses them.
+                wp.get_stream(wp.device_from_torch(pose_device)).wait_stream(wp.stream_from_torch(pose_device))
+            RigidContactAPI.process_snapshots()
 
             self._capture_warp_graph(dt)
 
@@ -1297,7 +1303,6 @@ def _launch_simulator(*args, **kwargs):
                 # discarding any warmup capture regardless.
                 if not self._physics_backend.in_warmup():
                     RigidContactAPI.read_from_physx()
-                    wp.synchronize_stream(wp.get_stream())
 
                 # Record that we are done with the step context. Joint-break callbacks below
                 # are post-step user code: they may call update_handles() / read Fabric, which

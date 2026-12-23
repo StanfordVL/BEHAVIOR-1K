@@ -265,20 +265,23 @@ class BaseTask(GymObservable, Registerable, metaclass=ABCMeta):
         else:
             infos = [{"termination_conditions": dict()} for _ in range(self._num_envs)]
         dones = th.zeros(self._num_envs, dtype=th.bool, device=og.sim.device)
-        successes = th.zeros(self._num_envs, dtype=th.bool, device=og.sim.device)
+        successes = [False] * self._num_envs
 
         for name, termination_condition in self._termination_conditions.items():
             d, s = termination_condition.step(self, env, action)
             dones = dones | d
-            successes = successes | s
-            for env_idx in range(self._num_envs):
+            # The info dictionaries need Python bools. Read both signals for every environment
+            # together, before another condition can change the underlying tensors.
+            pairs = th.stack((d, s), dim=1).tolist()
+            for env_idx, (done, success) in enumerate(pairs):
+                successes[env_idx] |= success
                 infos[env_idx]["termination_conditions"][name] = {
-                    "done": d[env_idx].item(),
-                    "success": s[env_idx].item(),
+                    "done": done,
+                    "success": success,
                 }
 
         for env_idx in range(self._num_envs):
-            infos[env_idx]["success"] = successes[env_idx].item()
+            infos[env_idx]["success"] = successes[env_idx]
 
         return dones, infos
 
@@ -304,11 +307,11 @@ class BaseTask(GymObservable, Registerable, metaclass=ABCMeta):
         for reward_name, reward_function in self._reward_functions.items():
             rewards, reward_infos = reward_function.step(self, env, action)
             total_rewards += rewards
-            for env_idx in range(self._num_envs):
+            for env_idx, reward in enumerate(rewards.tolist()):
                 infos[env_idx][reward_name] = reward_infos[env_idx]
                 if "reward_breakdown" not in infos[env_idx]:
                     infos[env_idx]["reward_breakdown"] = dict()
-                infos[env_idx]["reward_breakdown"][reward_name] = rewards[env_idx].item()
+                infos[env_idx]["reward_breakdown"][reward_name] = reward
 
         return total_rewards, infos
 

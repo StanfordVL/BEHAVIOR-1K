@@ -224,7 +224,7 @@ class NewtonViewerRenderBackend(RenderBackend):
         if viewer is None:
             viewer = self._create_viewer(width=width, height=height, headless=headless)
             viewer.set_model(model)
-            # Render the model's baked-in visual shapes (physics_backends/newton_visuals.py), not its collision shapes
+            # Render the model's baked-in visual shapes (physics_backends/newton/visuals.py), not its collision shapes
             viewer.show_collision = False
             viewer.show_visual = True
             if fov is not None:

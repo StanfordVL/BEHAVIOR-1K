@@ -22,6 +22,9 @@ class PhysicsBackend(ABC):
     """
 
     supports_contact_reporting = False
+    # Whether set_dof_*_targets / set_dof_actuation_forces take their data as a tensor on the simulation device, so that
+    # controller writes can be merged into the current targets there instead of reading the targets to the host first
+    merges_control_targets_on_device = False
     # How far (m) above a collider a physical particle may come to rest, which particle contact checks allow for
     particle_contact_slack = 0.0
 
@@ -431,6 +434,17 @@ class PhysicsBackend(ABC):
         velocity get+set, world-pose get+set, center-of-mass/mass/density get+set, and gravity
         enable/disable.
         """
+
+    def get_world_poses_batched(self, prims):
+        """
+        Args:
+            prims (list of RigidDynamicPrim): rigid prims to read
+
+        Returns:
+            None or 2-tuple: (N, 3) world positions and (N, 4) (x,y,z,w) quaternions of @prims, the same values as each
+                prim's get_position_orientation(), from one read; None if the backend reads them one by one
+        """
+        return None
 
     # ---- Sleep / wake ----
 

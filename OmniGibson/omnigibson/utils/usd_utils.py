@@ -19,6 +19,7 @@ from omnigibson.utils.backend_utils import _compute_backend as cb
 from omnigibson.utils.backend_utils import add_compute_function
 from omnigibson.macros import gm
 from omnigibson.utils.constants import PRIMITIVE_MESH_TYPES, JointType, PrimType
+from omnigibson.utils.control_cache import ControlReadCache, ControlUpload, TargetWrites
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.python_utils import assert_valid_key, torch_compile
 from omnigibson.utils.ui_utils import create_module_logger, suppress_omni_log
@@ -627,7 +628,7 @@ class RigidBodyViewAPI:
     # POSES (CPU pinned): where read_from_physx() copies PhysX output;
     # POSES_GPU: GPU mirror;
     # POSE_MATRICES: the derived (N,) wp.mat44 transform table.
-    # All three are populated inside the captured wp.graph each step via update().
+    # read_from_physx refreshes both pose buffers. The captured update() converts them to matrices.
     POSES = None  # wp.array, device="cpu", pinned=True, shape=(N_links_total, 7), float32
     POSES_GPU = None  # wp.array, device="cuda", shape=(N_links_total, 7), float32
     POSE_MATRICES = None  # wp.array, device="cuda", shape=(N_links_total,), wp.mat44
@@ -827,12 +828,8 @@ class RigidBodyViewAPI:
     @classmethod
     def read_from_physx(cls):
         """
-        Read the latest PhysX transforms into the pinned-CPU staging buffer (cls.POSES).
-        Stays on the host: PhysX returns a CPU torch tensor, and graph capture freezes the
-        call (see scripts/test_physx_in_warp_graph.py). The H2D copy + pose2mat kernel run
-        inside the captured wp.graph via update().
-
-        physx_untracked links are never touched here; they are updated only by invalidate_kinematic().
+        Stage transforms for update(). Return the torch device when the CUDA copies are asynchronous.
+        Untracked links are updated on the host by invalidate_kinematic().
         """
         if not cls._RIGID_BODY_VIEW:
             return
@@ -845,9 +842,19 @@ class RigidBodyViewAPI:
             )
             return
 
-        # Copy PhysX output into the fixed pinned wp.array via a torch view
-        N_physx_tracked = transforms.shape[0]
-        wp.to_torch(cls.POSES)[:N_physx_tracked] = transforms
+        tracked = transforms.shape[0]
+        host = wp.to_torch(cls.POSES)
+        if transforms.is_cuda and gm.PHYSICS_BACKEND == "newton" and gm.USE_NEWTON_STEP_GRAPH:
+            # Newton already returns device poses. Keep a pinned mirror for view rebuilds, but only
+            # copy the untracked tail back to the GPU. Both buffers live through the final state sync.
+            device = wp.to_torch(cls.POSES_GPU)
+            device[:tracked].copy_(transforms)
+            host[:tracked].copy_(transforms, non_blocking=True)
+            if tracked < host.shape[0]:
+                device[tracked:].copy_(host[tracked:], non_blocking=True)
+            return transforms.device
+
+        host[:tracked] = transforms
         wp.copy(cls.POSES_GPU, cls.POSES)
 
     @classmethod
@@ -1003,9 +1010,7 @@ class RigidBodyViewAPI:
     @classmethod
     def update(cls):
         """
-        Enqueue the per-step H2D + pose-to-mat work onto the current Warp stream. Called
-        inside wp.ScopedCapture so the captured graph replays the H2D + kernel together with
-        the tensorized-state global_updates each step.
+        Convert the staged device poses to matrices in the tensorized-state graph.
         """
         if cls.POSES is None or cls.POSES_GPU is None or cls.POSE_MATRICES is None:
             return
@@ -1176,10 +1181,6 @@ class RigidContactAPIImpl:
         self._CURRENT_CONTACT_MATRIX_GPU = dict()  # GPU primary — updated directly in update()
         self._CURRENT_CONTACT_MATRIX_GPU_WP = dict()
 
-        # A matrix of indices for the contact matrix. This can be indexed the same way as the contact matrix
-        # to obtain row and column indices to map back to prim paths. Shape: (R, C, 2)
-        self._INDEX_MATRIX = dict()
-
         # Cached body transforms used for change detection. Shape: (N, 7) [pos(3), quat(4)]
         self._BODY_TRANSFORMS = dict()
         # wp.array view over _BODY_TRANSFORMS for the contact-matrix and body-transform kernels.
@@ -1188,6 +1189,8 @@ class RigidContactAPIImpl:
         # Accumulated impulse matrices and transforms from individual physics steps,
         # collected between consecutive update calls.
         self._PENDING_STEPS = 0
+        # Pending steps whose data the physics backend holds as snapshots, not yet in the pending buffers
+        self._SNAPSHOT_STEPS = []
         self._PENDING_IMPULSES = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
@@ -1347,8 +1350,6 @@ class RigidContactAPIImpl:
                 self._CONTACT_MATRIX_COLS_HAS_RIGID_BODY[scene_idx] = (
                     self._CONTACT_MATRIX_COLS_TO_RIGID_BODY_ROWS[scene_idx] >= 0
                 )
-                ii, jj = th.meshgrid(th.arange(len(row_paths)), th.arange(len(col_paths)), indexing="ij")
-                self._INDEX_MATRIX[scene_idx] = th.stack([ii, jj], dim=-1)
                 self._BODY_TRANSFORMS[scene_idx] = self._RIGID_BODY_VIEW[scene_idx].get_transforms().cuda()
 
                 # int32 mirrors of the row/col→rigid-body maps for the warp kernels (wp.tid()
@@ -1441,6 +1442,7 @@ class RigidContactAPIImpl:
                 # This TODO can be accomplished after the follow-up PR removes RigidContactAPI use in assisted grasping.
                 n_physics_steps = og.sim.n_physics_timesteps_per_render
                 self._PENDING_STEPS = 0
+                self._SNAPSHOT_STEPS = []
                 self._PENDING_IMPULSES[scene_idx] = th.zeros(
                     n_physics_steps,
                     self._CONTACT_MATRIX[scene_idx].shape[0],
@@ -1482,6 +1484,16 @@ class RigidContactAPIImpl:
         assert self._PENDING_STEPS < og.sim.n_physics_timesteps_per_render, "Pending steps buffer is full"
 
         scene_idx_list = list(self._CONTACT_VIEW.keys())
+        backend = og.sim.physics_backend
+        if scene_idx_list and hasattr(backend, "snapshot_contacts"):
+            # The backend keeps this step's raw contacts and poses; process_snapshots() fills the pending buffers
+            # from them before they are read, for all scenes and steps at once
+            backend.snapshot_contacts(self._PENDING_STEPS, og.sim.n_physics_timesteps_per_render)
+            self._SNAPSHOT_STEPS.append(self._PENDING_STEPS)
+            self._PENDING_STEPS += 1
+            self._N_STEPS_TORCH.fill_(self._PENDING_STEPS)
+            return
+
         dt = og.sim.get_physics_dt()
         for scene_idx in scene_idx_list:
             try:
@@ -1518,6 +1530,35 @@ class RigidContactAPIImpl:
         if scene_idx_list:
             self._PENDING_STEPS += 1
             self._N_STEPS_TORCH.fill_(self._PENDING_STEPS)
+        # Wait for the copies above (snapshots need no wait: they are processed later, after one sync)
+        wp.synchronize_stream(wp.get_stream())
+
+    def process_snapshots(self):
+        """
+        Fills the pending buffers of the physics steps read as backend snapshots (see read_from_physx) with their
+        contact force matrices, net contact forces and body transforms: the same values the per-step reads give, with
+        no host count read on the CUDA graph path. Must run before update() reads the buffers and before the
+        physics backend's model changes.
+        """
+        slots = self._SNAPSHOT_STEPS
+        if not slots:
+            return
+        self._SNAPSHOT_STEPS = []
+        backend = og.sim.physics_backend
+        if hasattr(backend, "write_contact_snapshots") and backend.write_contact_snapshots(slots, self):
+            return
+        backend.read_snapshot_counts()
+        scene_ids = list(self._CONTACT_VIEW.keys())
+        views = [self._CONTACT_VIEW[i] for i in scene_ids]
+        matrices = backend.snapshot_contact_results(slots, views, "matrix")
+        net_forces = backend.snapshot_contact_results(slots, views, "net")
+        idx = slice(slots[0], slots[-1] + 1) if slots == list(range(slots[0], slots[-1] + 1)) else slots
+        for scene_idx, view in zip(scene_ids, views):
+            self._PENDING_IMPULSES[scene_idx][idx] = matrices[id(view)]
+            self._PENDING_NET_FORCES[scene_idx][idx] = net_forces[id(view)]
+            self._PENDING_TRANSFORMS[scene_idx][idx] = backend.snapshot_body_transforms(
+                slots, self._RIGID_BODY_VIEW[scene_idx]
+            )
 
     def update(self):
         """
@@ -1677,25 +1718,19 @@ class RigidContactAPIImpl:
         contact_matrix = self._CURRENT_CONTACT_MATRIX[scene_idx] if current_only else self._CONTACT_MATRIX[scene_idx]
         assert contact_matrix.ndim == 2, f"Contact matrix should be 2D, found shape {contact_matrix.shape}"
 
-        # Get the row indices corresponding to the sensor prim paths
-        row_idxs = self.get_contact_row_indices(scene_idx, query_set)
-
-        # Slice the contact matrix and the index matrix with the same indexing so that
-        # nonzero positions in the submatrix can be mapped back to original row/col indices.
-        idx_matrix = self._INDEX_MATRIX[scene_idx]
-        if with_set is not None:
-            col_idxs = self.get_contact_col_indices(scene_idx, with_set)
-            in_contact = contact_matrix[row_idxs[:, None], col_idxs[None, :]]
-            idx_matrix = idx_matrix[row_idxs[:, None], col_idxs[None, :]]
+        # The masks are pinned CPU mirrors. Map just the nonzero pairs back to paths, without
+        # gathering an entire (rows, columns, 2) index grid through the torch worker pool.
+        matrix = contact_matrix.numpy()
+        rows = self.get_contact_row_indices(scene_idx, query_set).cpu().numpy()
+        rows = np.arange(matrix.shape[0])[rows].reshape(-1)
+        if with_set is None:
+            i, j = np.nonzero(matrix[rows])
+            original_indices = zip(rows[i], j)
         else:
-            in_contact = contact_matrix[row_idxs, :]
-            idx_matrix = idx_matrix[row_idxs, :]
-
-        # Early return if not in contact.
-        if not th.any(in_contact).item():
-            return set()
-
-        original_indices = idx_matrix[in_contact].cpu().tolist()
+            cols = self.get_contact_col_indices(scene_idx, with_set).cpu().numpy()
+            cols = np.arange(matrix.shape[1])[cols].reshape(-1)
+            i, j = np.nonzero(matrix[rows[:, None], cols[None, :]])
+            original_indices = zip(rows[i], cols[j])
 
         return {
             (self._ROW_IDX_TO_PATH[scene_idx][row], self._COL_IDX_TO_PATH[scene_idx][col])
@@ -1952,10 +1987,11 @@ class RigidContactAPIImpl:
         self._CURRENT_CONTACT_MATRIX_GPU = dict()
         self._CURRENT_CONTACT_MATRIX_GPU_WP = dict()
         self._CURRENT_CONTACT_MATRIX_HOST_WP = dict()
-        self._INDEX_MATRIX = dict()
         self._BODY_TRANSFORMS = dict()
         self._BODY_TRANSFORMS_WP = dict()
         self._PENDING_STEPS = 0
+        # Pending steps whose data the physics backend holds as snapshots, not yet in the pending buffers
+        self._SNAPSHOT_STEPS = []
         self._PENDING_IMPULSES = dict()
         self._PENDING_TRANSFORMS = dict()
         self._PENDING_NET_FORCES = dict()
@@ -2215,6 +2251,11 @@ def get_local_pose_with_scale(prim_path):
     return th.tensor(_get_local_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
 
 
+def _defers_host_copy(tensor: th.Tensor) -> bool:
+    """Whether converting this tensor to the controller backend would synchronize CUDA."""
+    return tensor.is_cuda and cb.arr_type is np.ndarray
+
+
 class BatchControlViewAPIImpl:
     """
     A centralized view that allows for reading and writing to an ArticulationView that covers multiple
@@ -2236,11 +2277,18 @@ class BatchControlViewAPIImpl:
 
         # Cache for all of the view functions' return values within the same simulation step.
         # Keyed by function name without get_, the value is the return value of the function.
-        self._read_cache = {}
+        self._read_cache = ControlReadCache()
 
         # Cache for all of the view functions' write values within the same simulation step.
         # Keyed by the function name without set_, the value is the set of indices that need to be updated.
         self._write_idx_cache = collections.defaultdict(set)
+
+        # Per written attribute: (sorted written rows, their compute-backend index array), reused while the rows stay the
+        # same (see _written_rows)
+        self._written_rows_cache = dict()
+        self._control_uploads = collections.defaultdict(ControlUpload)
+        # Index arrays of written view rows, keyed by the rows (see _row_index)
+        self._row_index_cache = dict()
 
         # Mapping from prim path to index in the view.
         self._idx = {}
@@ -2255,28 +2303,14 @@ class BatchControlViewAPIImpl:
         self._last_state = None
 
     def post_physics_step(self):
-        # Should be called every sim physics step, right after a new physics step occurs
-        # The current poses (if it exists) are now the former poses from the previous timestep
-        # These values are needed to compute velocity estimates
-        if (
-            "root_transforms" in self._read_cache
-            and "link_transforms" in self._read_cache
-            and "dof_positions" in self._read_cache
-        ):
-            self._last_state = {
-                "root_transforms": cb.copy(self._read_cache["root_transforms"]),
-                "link_transforms": cb.copy(self._read_cache["link_transforms"]),
-                "dof_positions": cb.copy(self._read_cache["dof_positions"]),
-            }
-        else:
-            # We don't have enough info to populate the history, so simply clear it instead
-            self._last_state = None
-
-        # Clear the internal data since everything is outdated
+        """Preserve a complete pose history for velocity estimation before starting the next step."""
+        self._last_state = self._read_cache.take_history(
+            ("root_transforms", "link_transforms", "dof_positions"), cb.copy
+        )
         self.clear(keep_last_pose=True)
 
     def clear(self, keep_last_pose=False):
-        self._read_cache = {}
+        self._read_cache = ControlReadCache()
         self._write_idx_cache = collections.defaultdict(set)
 
         # Clear our last timestep's cached values by default
@@ -2284,33 +2318,70 @@ class BatchControlViewAPIImpl:
             self._last_state = None
 
         # Cache the (now current) transforms so that they're guaranteed to exist throughout the duration of this
-        # timestep, and available for caching during the next timestep's post_physics_step() call
+        # timestep, and available for caching during the next timestep's post_physics_step() call. GPU tensors
+        # bound for the host are snapshotted on the GPU and copied over only when read (see ControlReadCache).
         if og.sim.is_playing():
-            self._read_cache["root_transforms"] = cb.from_torch(self._view.get_root_transforms())
-            self._read_cache["link_transforms"] = cb.from_torch(self._view.get_link_transforms())
-            self._read_cache["dof_positions"] = cb.from_torch(self._view.get_dof_positions())
+            for key, getter in (
+                ("root_transforms", self._view.get_root_transforms),
+                ("link_transforms", self._view.get_link_transforms),
+                ("dof_positions", self._view.get_dof_positions),
+            ):
+                tensor = getter()
+                if _defers_host_copy(tensor):
+                    self._read_cache.defer(key, tensor)
+                else:
+                    self._read_cache[key] = cb.from_torch(tensor)
+
+    def _written_rows(self, key):
+        """
+        Args:
+            key (str): written attribute, e.g. "dof_position_targets"
+
+        Returns:
+            cb.arr_type: sorted rows written for @key this step, as a compute-backend int array. Reused while the rows
+                stay the same: creating it copies it to the device, which waits for the GPU. A torch array also carries
+                the rows as a list (_host_rows) for backends that need them on the host.
+        """
+        rows = tuple(sorted(self._write_idx_cache[key]))
+        cached = self._written_rows_cache.get(key)
+        if cached is None or cached[0] != rows:
+            arr = cb.int_array(list(rows))
+            if isinstance(arr, th.Tensor):
+                arr._host_rows = list(rows)
+            cached = (rows, arr)
+            self._written_rows_cache[key] = cached
+        return cached[1]
+
+    def _ensure_targets(self, key, getter):
+        """Snapshot the current targets before the first write, keeping them on device when supported."""
+        if key in self._read_cache:
+            return
+        tensor = getter()
+        if _defers_host_copy(tensor) and og.sim.physics_backend.merges_control_targets_on_device:
+            self._read_cache[key] = TargetWrites(tensor, self._control_uploads[key])
+        else:
+            self._read_cache[key] = cb.from_torch(tensor)
+
+    def _targets_for_backend(self, key):
+        """The cached target array @key with this step's writes, as a torch tensor for the physics backend."""
+        targets = self._read_cache[key]
+        return targets.merged() if isinstance(targets, TargetWrites) else cb.to_torch(targets)
 
     def flush_control(self):
         if "dof_position_targets" in self._write_idx_cache:
-            pos_indices = cb.int_array(sorted(self._write_idx_cache["dof_position_targets"]))
-            pos_targets = self._read_cache["dof_position_targets"]
-            og.sim.physics_backend.set_dof_position_targets(
-                self._view, cb.to_torch(pos_targets), cb.to_torch(pos_indices)
-            )
+            pos_indices = self._written_rows("dof_position_targets")
+            pos_targets = self._targets_for_backend("dof_position_targets")
+            og.sim.physics_backend.set_dof_position_targets(self._view, pos_targets, cb.to_torch(pos_indices))
 
         if "dof_velocity_targets" in self._write_idx_cache:
-            vel_indices = cb.int_array(sorted(self._write_idx_cache["dof_velocity_targets"]))
-            vel_targets = self._read_cache["dof_velocity_targets"]
-            og.sim.physics_backend.set_dof_velocity_targets(
-                self._view, cb.to_torch(vel_targets), cb.to_torch(vel_indices)
-            )
+            vel_indices = self._written_rows("dof_velocity_targets")
+            vel_targets = self._targets_for_backend("dof_velocity_targets")
+            og.sim.physics_backend.set_dof_velocity_targets(self._view, vel_targets, cb.to_torch(vel_indices))
 
         if "dof_actuation_forces" in self._write_idx_cache:
-            eff_indices = cb.int_array(sorted(self._write_idx_cache["dof_actuation_forces"]))
-            eff_targets = self._read_cache["dof_actuation_forces"]
-            og.sim.physics_backend.set_dof_actuation_forces(
-                self._view, cb.to_torch(eff_targets), cb.to_torch(eff_indices)
-            )
+            eff_indices = self._written_rows("dof_actuation_forces")
+            eff_targets = self._targets_for_backend("dof_actuation_forces")
+            og.sim.physics_backend.set_dof_actuation_forces(self._view, eff_targets, cb.to_torch(eff_indices))
 
     def initialize_view(self):
         # First, get all of the controllable objects in the scene (avoiding circular import)
@@ -2333,6 +2404,7 @@ class BatchControlViewAPIImpl:
         # Create the actual articulation view. Note that even though we search for base_link here,
         # the returned things will not necessarily be the base_link prim paths, but the appropriate
         # articulation root path for every object (base_link for non-fixed, parent for fixed objects)
+        self._control_uploads.clear()
         self._view = og.sim.physics_backend.physics_sim_view.create_articulation_view(self._pattern)
         view_prim_paths = self._view.prim_paths
         assert set(view_prim_paths) == expected_prim_paths, (
@@ -2358,8 +2430,7 @@ class BatchControlViewAPIImpl:
         idx = self._idx[prim_path]
 
         # Load the current targets.
-        if "dof_position_targets" not in self._read_cache:
-            self._read_cache["dof_position_targets"] = cb.from_torch(self._view.get_dof_position_targets())
+        self._ensure_targets("dof_position_targets", self._view.get_dof_position_targets)
 
         # Update the target
         self._read_cache["dof_position_targets"][idx, indices] = positions
@@ -2372,8 +2443,7 @@ class BatchControlViewAPIImpl:
         idx = self._idx[prim_path]
 
         # Load the current targets.
-        if "dof_velocity_targets" not in self._read_cache:
-            self._read_cache["dof_velocity_targets"] = cb.from_torch(self._view.get_dof_velocity_targets())
+        self._ensure_targets("dof_velocity_targets", self._view.get_dof_velocity_targets)
 
         # Update the target
         self._read_cache["dof_velocity_targets"][idx, indices] = velocities
@@ -2386,8 +2456,7 @@ class BatchControlViewAPIImpl:
         idx = self._idx[prim_path]
 
         # Load the current targets.
-        if "dof_actuation_forces" not in self._read_cache:
-            self._read_cache["dof_actuation_forces"] = cb.from_torch(self._view.get_dof_actuation_forces())
+        self._ensure_targets("dof_actuation_forces", self._view.get_dof_actuation_forces)
 
         # Update the target
         self._read_cache["dof_actuation_forces"][idx, indices] = efforts
@@ -2399,6 +2468,24 @@ class BatchControlViewAPIImpl:
         """Return view row index for each prim_path (in input order)."""
         return [self._idx[p] for p in prim_paths]
 
+    def _row_index(self, rows):
+        """
+        Args:
+            rows (list of int): view rows
+
+        Returns:
+            cb.arr_type: @rows as a (len(rows), 1) compute-backend int array, cached (creating it copies it to the
+                device, which waits for the GPU)
+        """
+        key = tuple(rows)
+        row_idx = self._row_index_cache.get(key)
+        if row_idx is None:
+            if len(self._row_index_cache) > 64:
+                self._row_index_cache.clear()
+            row_idx = cb.int_array(list(key)).reshape(-1, 1)
+            self._row_index_cache[key] = row_idx
+        return row_idx
+
     def set_all_joint_position_targets(self, enabled_rows, controls, dof_idx):
         """
         Args:
@@ -2406,26 +2493,23 @@ class BatchControlViewAPIImpl:
             controls: (N_enabled, len(dof_idx)) compute-backend array — pre-stacked by controller
             dof_idx: DOF column indices (cb.arr_type)
         """
-        if "dof_position_targets" not in self._read_cache:
-            self._read_cache["dof_position_targets"] = cb.from_torch(self._view.get_dof_position_targets())
+        self._ensure_targets("dof_position_targets", self._view.get_dof_position_targets)
         targets = self._read_cache["dof_position_targets"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = controls
         self._write_idx_cache["dof_position_targets"].update(enabled_rows)
 
     def set_all_joint_velocity_targets(self, enabled_rows, velocities, dof_idx):
-        if "dof_velocity_targets" not in self._read_cache:
-            self._read_cache["dof_velocity_targets"] = cb.from_torch(self._view.get_dof_velocity_targets())
+        self._ensure_targets("dof_velocity_targets", self._view.get_dof_velocity_targets)
         targets = self._read_cache["dof_velocity_targets"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = velocities
         self._write_idx_cache["dof_velocity_targets"].update(enabled_rows)
 
     def set_all_joint_efforts(self, enabled_rows, efforts, dof_idx):
-        if "dof_actuation_forces" not in self._read_cache:
-            self._read_cache["dof_actuation_forces"] = cb.from_torch(self._view.get_dof_actuation_forces())
+        self._ensure_targets("dof_actuation_forces", self._view.get_dof_actuation_forces)
         targets = self._read_cache["dof_actuation_forces"]
-        row_idx = cb.int_array(enabled_rows).reshape(-1, 1)
+        row_idx = self._row_index(enabled_rows)
         targets[row_idx, dof_idx] = efforts
         self._write_idx_cache["dof_actuation_forces"].update(enabled_rows)
 
@@ -2597,6 +2681,17 @@ class BatchControlViewAPIImpl:
             # Base is appended at the final index in _get_all_relative_velocities
             self._read_cache[cache_key] = self._get_all_relative_velocities(estimate=estimate)[:, -1, 3:]
         return self._read_cache[cache_key]
+
+    def pending_joint_history(self):
+        """Return unread positions for deferred velocity estimation, or None to use the eager path."""
+        current = self._read_cache.pending("dof_positions")
+        if current is None or self._last_state is None or "dof_velocities_estimate" in self._read_cache:
+            return None
+        previous = self._last_state.pending("dof_positions")
+        if previous is None:
+            # A previous host read may have exposed a writable array to the caller.
+            previous = self._last_state["dof_positions"].copy()
+        return current, previous, og.sim.get_physics_dt()
 
     def get_all_joint_positions(self):
         """Returns (N, n_dof) joint positions for all robots in this view."""
@@ -2989,6 +3084,12 @@ class ControllableObjectViewAPI:
         return cls._VIEWS_BY_PATTERN[get_robot_kinematic_tree_pattern(prim_path)].get_angular_velocity(
             prim_path, estimate=estimate
         )
+
+    @classmethod
+    def pending_joint_history(cls, prim_path):
+        """Return joint snapshots and the physics time step for deferred velocity estimation when available."""
+        view = cls._VIEWS_BY_PATTERN[get_robot_kinematic_tree_pattern(prim_path)]
+        return view.pending_joint_history()
 
     @classmethod
     def get_all_joint_positions(cls, prim_path):
