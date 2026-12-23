@@ -23,7 +23,7 @@ def test_deferred_validation():
 
 @pytest.mark.skipif(not th.cuda.is_available(), reason="requires CUDA")
 def test_scalar_graph_matches_reference():
-    from omnigibson.physics_backends import newton_proprio
+    from omnigibson.physics_backends.newton import proprio
 
     generator = th.Generator().manual_seed(431)
 
@@ -34,9 +34,9 @@ def test_scalar_graph_matches_reference():
         return values(3), th.nn.functional.normalize(values(4)), values(3), th.nn.functional.normalize(values(4))
 
     initial = poses()
-    graph = newton_proprio.PoseGraph(initial)
+    graph = proprio.PoseGraph(initial)
     saved = graph.replay(initial)
-    expected = newton_proprio.scalar(initial)
+    expected = proprio.scalar(initial)
     for i in range(100):
         args = poses()
         if i == 0:
@@ -45,7 +45,7 @@ def test_scalar_graph_matches_reference():
             args[1][:] = th.tensor([[1, 0, 0, 0], [0, 0, 1, 0]])
             args[3][:] = th.tensor([0, 0, 0, 1])
         output = graph.replay(args)
-        ref = newton_proprio.scalar(args)
+        ref = proprio.scalar(args)
         for actual, target in zip(output, ref):
             assert actual.cpu().numpy().tobytes() == target.cpu().numpy().tobytes(), i
     for actual, target in zip(saved, expected):

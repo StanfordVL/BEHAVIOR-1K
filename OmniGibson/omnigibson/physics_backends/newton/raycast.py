@@ -37,8 +37,8 @@ def _newton_source_known():
     known = sha in _KNOWN_SOURCE_SHA256.values()
     if not known:
         log.warning(
-            f"newton {newton.__version__}: intersect_ray differs from the versions newton_raycast copies "
-            f"({sorted(_KNOWN_SOURCE_SHA256)}); using newton.intersect_ray (rebuilds its kernel every call)"
+            f"newton {newton.__version__}: intersect_ray differs from the supported versions "
+            f"({sorted(_KNOWN_SOURCE_SHA256)}). Falling back to newton.intersect_ray."
         )
     return known
 

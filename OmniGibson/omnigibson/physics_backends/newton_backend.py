@@ -7,8 +7,8 @@ from packaging.version import Version
 
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
-from omnigibson.physics_backends import newton_raycast
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
+from omnigibson.physics_backends.newton import raycast
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
@@ -2444,7 +2444,7 @@ class NewtonBackend(PhysicsBackend):
     def _rebuild_impl(self, newton, wp):
         from pxr import Gf
 
-        from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes
+        from omnigibson.physics_backends.newton.visuals import add_usd_visual_shapes
 
         for instancer_path in list(self._path_fluid_particle_map):
             self._sync_fluid_system_from_model(instancer_path)
@@ -3215,9 +3215,9 @@ class NewtonBackend(PhysicsBackend):
     def _prepare_collision_kernels():
         """Workarounds that must be in place before Newton builds its collision kernels."""
         if gm.NEWTON_CONVEX_MANIFOLD_WORKAROUND:
-            from omnigibson.physics_backends import newton_convex_manifold_fix
+            from omnigibson.physics_backends.newton import convex_manifold_fix
 
-            newton_convex_manifold_fix.apply()
+            convex_manifold_fix.apply()
 
     def _make_mpm_solver(self, model, config, cloth_particles=None):
         """
@@ -4411,13 +4411,13 @@ class NewtonBackend(PhysicsBackend):
             x.device != device or x.dtype != th.float32 or x.requires_grad or not x.is_contiguous() for x in poses
         ):
             return None
-        from omnigibson.physics_backends import newton_proprio
+        from omnigibson.physics_backends.newton import proprio
 
         with th.cuda.device(device):
             if th.cuda.is_current_stream_capturing():
                 return None
             if not gm.USE_NEWTON_STEP_GRAPH or th.is_autocast_enabled("cuda"):
-                return newton_proprio.scalar(poses)
+                return proprio.scalar(poses)
             key = (
                 device,
                 th.cuda.current_stream().cuda_stream,
@@ -4427,15 +4427,15 @@ class NewtonBackend(PhysicsBackend):
             )
             if key not in self._proprio_graphs:
                 if len(self._proprio_graphs) >= 4:
-                    return newton_proprio.scalar(poses)
+                    return proprio.scalar(poses)
                 try:
-                    graph = newton_proprio.PoseGraph(poses)
+                    graph = proprio.PoseGraph(poses)
                 except RuntimeError as e:
                     log.warning(f"Newton end effector capture failed ({e}). Using scalar transforms.")
                     graph = None
                 self._proprio_graphs[key] = graph
             graph = self._proprio_graphs[key]
-            return graph.replay(poses) if graph is not None else newton_proprio.scalar(poses)
+            return graph.replay(poses) if graph is not None else proprio.scalar(poses)
 
     def get_world_poses_batched(self, prims):
         """Every prim's body pose from one gather of body_q (the values NewtonRigidBodyHandle.get_world_poses gives)."""
@@ -4855,7 +4855,7 @@ class NewtonBackend(PhysicsBackend):
         """Replay contact export and snapshot writes together, with the same invalidation as the step graph."""
         import warp as wp
 
-        from omnigibson.physics_backends import newton_contact
+        from omnigibson.physics_backends.newton import contact_kernels
 
         key = (snap["token"], slot, id(self._state_0))
         if key not in self._step_graphs:
@@ -4863,7 +4863,7 @@ class NewtonBackend(PhysicsBackend):
             if not hasattr(solver, "_populate_contact_observables") or solver.use_mujoco_cpu:
                 return False
             try:
-                graph = newton_contact.capture_slot(solver, contacts, self._state_0.body_q, snap, slot)
+                graph = contact_kernels.capture_slot(solver, contacts, self._state_0.body_q, snap, slot)
             except Exception as e:
                 log.warning(f"Newton contact export capture failed ({e}). Using eager export.")
                 graph = None
@@ -4893,7 +4893,7 @@ class NewtonBackend(PhysicsBackend):
             return False
         import warp as wp
 
-        from omnigibson.physics_backends import newton_contact
+        from omnigibson.physics_backends.newton import contact_kernels
 
         if snap.get("views") is not api._N_STEPS_GPU:
             for scene, view in api._RIGID_BODY_VIEW.items():
@@ -4906,9 +4906,9 @@ class NewtonBackend(PhysicsBackend):
             device = self._model.device
             try:
                 snap["backward"] = {i: wp.empty_like(a) for i, a in api._PENDING_IMPULSES_WP.items()}
-                wp.load_module(module=newton_contact, device=device, block_dim=32)
+                wp.load_module(module=contact_kernels, device=device, block_dim=32)
                 with wp.ScopedCapture(device=device) as capture:
-                    newton_contact.launch(snap, self._model.shape_body, api)
+                    contact_kernels.launch(snap, self._model.shape_body, api)
             except Exception as e:
                 snap["capture_failed"] = True
                 log.warning(f"Newton contact snapshot graph capture failed ({e}); using torch.")
@@ -5242,7 +5242,7 @@ class NewtonBackend(PhysicsBackend):
         out_dist = wp.zeros(n_rays, dtype=wp.float32, device=dev)
         out_shape_id = wp.full(n_rays, -1, dtype=wp.int32, device=dev)
         out_normal = wp.zeros(n_rays, dtype=wp.vec3, device=dev)
-        newton_raycast.intersect_ray(
+        raycast.intersect_ray(
             self._model,
             ray_origins=wp.array(origins, dtype=wp.vec3, device=dev),
             ray_directions=wp.array(dirs, dtype=wp.vec3, device=dev),
@@ -5300,7 +5300,7 @@ class NewtonBackend(PhysicsBackend):
             out_dist = wp.zeros(1, dtype=wp.float32, device=dev)
             out_shape_id = wp.full(1, -1, dtype=wp.int32, device=dev)
             out_normal = wp.zeros(1, dtype=wp.vec3, device=dev)
-            newton_raycast.intersect_ray(
+            raycast.intersect_ray(
                 self._model,
                 ray_origins=wp.array([cur_origin], dtype=wp.vec3, device=dev),
                 ray_directions=wp.array([dir], dtype=wp.vec3, device=dev),
