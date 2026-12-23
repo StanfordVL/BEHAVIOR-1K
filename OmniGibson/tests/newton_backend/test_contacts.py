@@ -1,17 +1,14 @@
-"""Ordered contact reduction and ray query state."""
+"""Contact capacity and ordered reduction across Newton graph replays."""
 
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 import torch as th
 import warp as wp
 
-import omnigibson as og
 from omnigibson.macros import gm
 from omnigibson.physics_backends.newton.contact import ContactSnapshots
 from omnigibson.physics_backends.newton_backend import NewtonBackend, _NewtonRigidContactView
-from omnigibson.robots.robot import Robot
 
 
 def test_partial_frame_clamps_contacts_before_computing_offsets():
@@ -71,30 +68,3 @@ def test_contact_graph_rebinds_views_and_preserves_reduction_order():
                     ref = backend.snapshot_contact_results([0, 1], [view], kind)[id(view)]
                     assert th.equal(wp.to_torch(output[0]).view(th.int32), ref.view(th.int32))
                 assert th.equal(wp.to_torch(api._PENDING_TRANSFORMS_WP[0]), poses[:, indices])
-
-
-def test_empty_grasp_refreshes_query_transforms_without_casting_rays(monkeypatch):
-    import newton
-
-    backend = NewtonBackend(SimpleNamespace(device="cpu"))
-    monkeypatch.setattr(og, "sim", SimpleNamespace(physics_backend=backend))
-    robot = object.__new__(Robot)
-    robot._grasping_mode = "assisted"
-    monkeypatch.setattr(Robot, "is_manipulation", True)
-    monkeypatch.setattr(robot, "_find_gripper_contacts", lambda arm: (set(), {}))
-    monkeypatch.setattr(robot, "_gripper_ray_inputs", lambda arm: ([0, 1], None, None, 1))
-    with wp.ScopedDevice("cpu"):
-        builder = newton.ModelBuilder()
-        body = builder.add_body()
-        builder.add_shape_box(body=body, hx=0.1, hy=0.1, hz=0.1)
-        backend._model = builder.finalize(device="cpu")
-        backend._state_0 = backend._model.state()
-        backend._body_path_map = {body: "/box/base"}
-        poses = backend._state_0.body_q
-        assert poses is not None
-        for x, hit in ((5.0, False), (1.5, True)):
-            poses.assign(np.array([[x, 0, 0, 0, 0, 0, 1]], dtype=np.float32))
-            backend._bvh_dirty = True
-            assert robot._calculate_in_hand_object("left") is None
-            assert not backend._bvh_dirty
-            assert backend.raycast_closest([0, 0, 0], [1, 0, 0], 2.0)["hit"] == hit

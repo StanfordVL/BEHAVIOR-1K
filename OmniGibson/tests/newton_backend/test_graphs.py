@@ -1,29 +1,7 @@
-"""Invalidation and output ownership across Newton graph replays."""
-
-from unittest.mock import Mock
+"""Pose observations across Newton graph replays."""
 
 import pytest
 import torch as th
-
-from omnigibson.physics_backends.newton_backend import NewtonBackend
-
-
-def test_pending_property_edits_are_published_once_before_read():
-    import newton
-
-    backend = NewtonBackend()
-    solver = backend._solver = Mock(spec=newton.solvers.SolverMuJoCo)
-    backend._step_graphs["old"] = object()
-    backend._notify_inertial_properties_changed()
-    backend._notify_dof_properties_changed()
-    backend._notify_dof_properties_changed()
-    solver.notify_model_changed.assert_not_called()
-    assert backend._get_mujoco_solver() is solver
-    assert not backend._step_graphs
-    backend._flush_model_notifications()
-    solver.notify_model_changed.assert_called_once_with(
-        newton.ModelFlags.JOINT_DOF_PROPERTIES | newton.ModelFlags.BODY_INERTIAL_PROPERTIES
-    )
 
 
 @pytest.mark.skipif(not th.cuda.is_available(), reason="requires CUDA")

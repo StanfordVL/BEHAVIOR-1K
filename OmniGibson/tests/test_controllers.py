@@ -449,13 +449,7 @@ def test_two_fetch_reload_reuses_slots():
 
 
 def test_shared_group_disable_one_member():
-    """
-    Verify per-member control masking inside a shared controller group.
-
-    With two Fetch robots sharing the same arm controller group, disable one robot and apply
-    forward arm actions to both. The control-disabled robot should stay near its initial pose while
-    the enabled robot still moves forward.
-    """
+    """Only the enabled arm should move, leaving manually set gripper targets intact."""
     env = _make_two_fetch_env()
     _stabilize_and_reset(env.scene.robots)
 
@@ -476,10 +470,15 @@ def test_shared_group_disable_one_member():
     action_a[_arm_start_idx(robot_a, arm_a)] = 0.02
     action_b[_arm_start_idx(robot_b, arm_b)] = 0.02
 
-    # Disable only robot_a; robot_b should still move.
     robot_a.control_enabled = False
-    for _ in range(30):
-        env.step({robot_a.name: action_a, robot_b.name: action_b})
+    ControllerView.set_control_enabled(*robot_b.controllers[f"gripper_{arm_b}"], enabled=False)
+    fingers = robot_b.gripper_control_idx[arm_b]
+    for gap in (0.01, 0.02):
+        target = th.full_like(robot_b.get_joint_position_targets()[fingers], gap)
+        robot_b.set_joint_positions(target, indices=fingers, drive=True)
+        for _ in range(15):
+            env.step({robot_a.name: action_a, robot_b.name: action_b})
+        assert th.equal(robot_b.get_joint_position_targets()[fingers], target)
 
     curr_pos_a, _ = robot_a.get_relative_eef_pose(arm=arm_a)
     curr_pos_b, _ = robot_b.get_relative_eef_pose(arm=arm_b)
