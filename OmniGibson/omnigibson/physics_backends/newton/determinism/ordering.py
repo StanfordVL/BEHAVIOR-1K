@@ -5,18 +5,18 @@ produce the same stable order. Allocate all storage before the CUDA conditional.
 """
 
 from functools import cache
+from math import ceil
 
 import warp as wp
 
-WINDOW = 2048
-CHUNK = 8
+from .launch import COMPARISONS_PER_THREAD, RANK_WINDOW
 
 
 @wp.kernel(module="unique", enable_backward=False)
 def det_sort_branch(count: wp.array[int], fits: wp.array[int]):
     fits[0] = 1
     for world in range(count.shape[0]):
-        if count[world] > wp.static(WINDOW):
+        if count[world] > wp.static(RANK_WINDOW):
             fits[0] = 0
             return
 
@@ -38,16 +38,14 @@ def _pair_rank(compare):
     key_type = compare.input_types["keys"]
 
     @wp.kernel(module="unique", enable_backward=False)
-    def det_sort_pair_rank(
-        count_in: wp.array[int], keys_in: key_type, capacity: int, chunk: int, rank: wp.array2d[int]
-    ):
-        worldid, i, c = wp.tid()
+    def det_sort_pair_rank(count_in: wp.array[int], keys_in: key_type, capacity: int, rank: wp.array2d[int]):
+        worldid, i, chunk = wp.tid()
         n = wp.min(count_in[worldid], capacity)
-        j0 = c * chunk
+        j0 = chunk * COMPARISONS_PER_THREAD
         if i >= n or j0 >= n:
             return
         r = int(0)
-        for j in range(j0, wp.min(j0 + chunk, n)):
+        for j in range(j0, wp.min(j0 + COMPARISONS_PER_THREAD, n)):
             if j < i:
                 if not compare(keys_in, worldid, i, j):
                     r += 1
@@ -113,7 +111,7 @@ def permutation(sort):
     original = sort.permutation
 
     def permutation(count, capacity, keys, compare, inverse=None):
-        if capacity <= WINDOW:
+        if capacity <= RANK_WINDOW:
             return original(count, capacity, keys, compare, inverse)
 
         shape = (count.size, capacity)
@@ -122,13 +120,13 @@ def permutation(sort):
         fits = wp.empty(1, dtype=int)
         wp.launch(det_sort_branch, dim=1, inputs=[count], outputs=[fits])
 
-        rank = wp.zeros((count.size, WINDOW), dtype=int)
+        rank = wp.zeros((count.size, RANK_WINDOW), dtype=int)
         kernel = _pair_rank(compare)
         passes = _Passes(sort, count.size, capacity, compare)
 
         def rank_window():
-            dim = (count.size, WINDOW, (WINDOW + CHUNK - 1) // CHUNK)
-            wp.launch(kernel, dim=dim, inputs=[count, keys, capacity, CHUNK, rank])
+            dim = (count.size, RANK_WINDOW, ceil(RANK_WINDOW / COMPARISONS_PER_THREAD))
+            wp.launch(kernel, dim=dim, inputs=[count, keys, capacity, rank])
             wp.launch(det_sort_scatter, dim=shape, inputs=[count, rank], outputs=[order, inv])
 
         def merge_all():

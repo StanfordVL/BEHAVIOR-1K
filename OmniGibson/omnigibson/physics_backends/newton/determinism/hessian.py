@@ -9,18 +9,22 @@ removing and adding a constraint row cancels exactly.
 from functools import cache
 
 import warp as wp
-from mujoco_warp._src.types import vec5
+from mujoco_warp._src.types import ConstraintState, vec5
 
 from .accumulator import WORD_COUNT, sa_add, sa_peek
 from .gradient import reduce_grad_dot
-
-THREADS = 32  # lanes per row group, as MJW's _JTDAJ_THREADS_PER_GROUP
-GROUPS = 256  # row groups per world (grid stride over blocks / changed rows)
+from .launch import GROUPS_PER_WORLD, LANES_PER_GROUP
 
 
 @wp.func
 def _tri(i: int, j: int) -> int:
     return j * (j + 1) // 2 + i
+
+
+@wp.func
+def _tri_column(entry: int) -> int:
+    """Invert the column offset j * (j + 1) / 2 in a packed triangle."""
+    return int((wp.sqrt(float(8 * entry + 1)) - 1.0) * 0.5)
 
 
 def _buffers(data, hessian):
@@ -63,21 +67,21 @@ def _update_kernels(compact: bool):
         if ctx_done_in[worldid]:
             return
         count = wp.min(efc_jtdaj_nblock_in[worldid], njmax_in)
-        for groupid in range(slot, count, wp.static(GROUPS)):
+        for groupid in range(slot, count, wp.static(GROUPS_PER_WORLD)):
             head_row = efc_jtdaj_adr_in[worldid, groupid]
             block_rows = efc_jtdaj_nrow_in[worldid, groupid]
             head_adr = efc_J_rowadr_in[worldid, head_row]
             support = efc_J_rownnz_in[worldid, head_row]
             n_entries = support * (support + 1) // 2
-            for entry in range(lane, n_entries, wp.static(THREADS)):
-                block_col = int((wp.sqrt(float(8 * entry + 1)) - 1.0) * 0.5)
+            for entry in range(lane, n_entries, wp.static(LANES_PER_GROUP)):
+                block_col = _tri_column(entry)
                 block_row = entry - block_col * (block_col + 1) // 2
                 dof_row = efc_J_colind_in[worldid, 0, head_adr + block_row]
                 dof_col = efc_J_colind_in[worldid, 0, head_adr + block_col]
                 hval = float(0.0)
                 for member in range(block_rows):
                     member_row = head_row + member
-                    if efc_state_in[worldid, member_row] == 1:  # ConstraintState.QUADRATIC (checked in apply)
+                    if efc_state_in[worldid, member_row] == ConstraintState.QUADRATIC.value:
                         member_adr = efc_J_rowadr_in[worldid, member_row]
                         j_row = efc_J_in[worldid, 0, member_adr + block_row]
                         j_col = efc_J_in[worldid, 0, member_adr + block_col]
@@ -101,29 +105,26 @@ def _update_kernels(compact: bool):
         dof_cdof_in: wp.array2d[int],
         quad_changed_ids_in: wp.array2d[int],
         quad_changed_count_in: wp.array[int],
-        ctx_done_in: wp.array[bool],
-        write: int,
+        write_back: bool,
         words: wp.array3d[wp.int64],
         hbase: wp.array3d[float],
         h_out: wp.array3d[float],
     ):
-        # MJW _update_gradient_h_incremental_sparse: same terms (sign * Ji * Jj), into the words (write == 0), or
-        # rewrite the touched entries from the words (write == 1, a second launch)
         worldid, slot, lane = wp.tid()
         n_changes = quad_changed_count_in[worldid]
-        for change_idx in range(slot, n_changes, wp.static(GROUPS)):
+        for change_idx in range(slot, n_changes, wp.static(GROUPS_PER_WORLD)):
             efcid = quad_changed_ids_in[worldid, change_idx]
             D = efc_D_in[worldid, efcid]
             sign = float(0.0)
-            if efc_state_in[worldid, efcid] == 1:  # QUADRATIC
+            if efc_state_in[worldid, efcid] == ConstraintState.QUADRATIC.value:
                 sign = D
             else:
                 sign = -D
             rownnz = efc_J_rownnz_in[worldid, efcid]
             rowadr = efc_J_rowadr_in[worldid, efcid]
             n_entries = rownnz * (rownnz + 1) // 2
-            for entry in range(lane, n_entries, wp.static(THREADS)):
-                ii = int((wp.sqrt(float(8 * entry + 1)) - 1.0) * 0.5)
+            for entry in range(lane, n_entries, wp.static(LANES_PER_GROUP)):
+                ii = _tri_column(entry)
                 jj = entry - ii * (ii + 1) // 2
                 Ji = efc_J_in[worldid, 0, rowadr + ii]
                 Jj = efc_J_in[worldid, 0, rowadr + jj]
@@ -138,10 +139,10 @@ def _update_kernels(compact: bool):
                             continue
                     a = wp.min(colindi, colindj)
                     b = wp.max(colindi, colindj)
-                    if write == 0:
-                        sa_add(words, worldid, _tri(a, b), h)
-                    else:
+                    if write_back:
                         h_out[worldid, a, b] = hbase[worldid, a, b] + sa_peek(words, worldid, _tri(a, b))
+                    else:
+                        sa_add(words, worldid, _tri(a, b), h)
 
     return det_jtdaj_add, det_hinc_add
 
@@ -156,7 +157,7 @@ def det_h_write_all(
     worldid, e = wp.tid()
     if ctx_done_in[worldid]:
         return
-    j = int((wp.sqrt(float(8 * e + 1)) - 1.0) * 0.5)
+    j = _tri_column(e)
     # float sqrt is inexact for large e: correct j so that j(j+1)/2 <= e < (j+1)(j+2)/2
     while j > 0 and j * (j + 1) // 2 > e:
         j -= 1
@@ -273,12 +274,13 @@ def _update_h(d, ctx, incremental: bool, compact: bool):
     words, hbase = _buffers(d, ctx.h)
     jtdaj_add, hinc_add = _update_kernels(compact)
     n = ctx.h.shape[1]
+    grid = (d.nworld, GROUPS_PER_WORLD, LANES_PER_GROUP)
     if not incremental:
         wp.copy(hbase, ctx.h)
         words.zero_()
         wp.launch(
             jtdaj_add,
-            dim=(d.nworld, GROUPS, THREADS),
+            dim=grid,
             inputs=[
                 dj.efc.jtdaj_adr,
                 dj.efc.jtdaj_nrow,
@@ -294,7 +296,7 @@ def _update_h(d, ctx, incremental: bool, compact: bool):
                 d.njmax,
                 words,
             ],
-            block_dim=THREADS,
+            block_dim=LANES_PER_GROUP,
         )
         wp.launch(det_h_write_all, dim=(d.nworld, n * (n + 1) // 2), inputs=[ctx.done, words, hbase, ctx.h])
     else:
@@ -308,7 +310,7 @@ def _update_h(d, ctx, incremental: bool, compact: bool):
             dj.dof_cdof,
             ctx.quad_changed_ids,
             ctx.quad_changed_count,
-            ctx.done,
         ]
-        wp.launch(hinc_add, dim=(d.nworld, GROUPS, THREADS), inputs=[*args, 0, words, hbase, ctx.h], block_dim=THREADS)
-        wp.launch(hinc_add, dim=(d.nworld, GROUPS, THREADS), inputs=[*args, 1, words, hbase, ctx.h], block_dim=THREADS)
+        # Finish all atomic updates before reading back the affected entries.
+        for write_back in (False, True):
+            wp.launch(hinc_add, dim=grid, inputs=[*args, write_back, words, hbase, ctx.h], block_dim=LANES_PER_GROUP)

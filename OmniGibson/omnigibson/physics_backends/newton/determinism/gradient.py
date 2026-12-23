@@ -8,7 +8,7 @@ from functools import cache
 
 import warp as wp
 
-BLOCK = 128
+from .launch import GRADIENT_THREADS
 
 
 @cache
@@ -56,7 +56,7 @@ def _reduction_kernel(stable_fast: bool):
             skip = skip or state_changed_count_in[worldid] == 0
         acc = wp.float64(0.0)
         if not skip:
-            for i in range(lane, nv, wp.static(BLOCK)):
+            for i in range(lane, nv, wp.static(GRADIENT_THREADS)):
                 g = grad_in[worldid, i]
                 acc += wp.float64(g * g)
         total = wp.tile_reduce(wp.add, wp.tile(acc, preserve_type=True))
@@ -69,7 +69,9 @@ def _reduction_kernel(stable_fast: bool):
 def reduce_grad_dot(m, d, ctx, stable_fast: bool):
     kernel = _reduction_kernel(stable_fast)
     changed = ctx.state_changed_count if stable_fast else d.nefc
-    wp.launch_tiled(kernel, dim=d.nworld, inputs=[m.nv, ctx.grad, changed, ctx.done, ctx.grad_dot], block_dim=BLOCK)
+    wp.launch_tiled(
+        kernel, dim=d.nworld, inputs=[m.nv, ctx.grad, changed, ctx.done, ctx.grad_dot], block_dim=GRADIENT_THREADS
+    )
 
 
 def update_gradient_grad(orig):

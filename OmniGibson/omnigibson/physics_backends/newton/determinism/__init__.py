@@ -30,8 +30,6 @@ def apply() -> None:
         mujoco_warp, constraint, derivative, forward, solver, sort, support, types
     ):
         raise RuntimeError("Deterministic Newton requires unmodified Newton and MuJoCo Warp wheels.")
-    if types.ConstraintState.QUADRATIC.value != 1:
-        raise RuntimeError("Unexpected MuJoCo Warp constraint state layout.")
 
     from . import (
         actuators,

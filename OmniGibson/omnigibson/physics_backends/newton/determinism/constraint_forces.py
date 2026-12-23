@@ -9,9 +9,7 @@ from functools import cache
 import warp as wp
 
 from .accumulator import force_buffer, sa_add, sa_take
-
-LANES = 32  # threads per block group: lane k takes columns k, k + 32, ...
-GROUPS = 256  # block groups per world (grid stride over the JTDAJ blocks)
+from .launch import GROUPS_PER_WORLD, LANES_PER_GROUP
 
 
 @cache
@@ -38,18 +36,18 @@ def _scatter_kernel(compact: bool):
         if done_in[worldid] or changed_in[worldid] == 0:
             return
         nblock = wp.min(efc_jtdaj_nblock_in[worldid], njmax_in)
-        for blockid in range(slot, nblock, wp.static(GROUPS)):
+        for blockid in range(slot, nblock, wp.static(GROUPS_PER_WORLD)):
             head = efc_jtdaj_adr_in[worldid, blockid]
             nrow = efc_jtdaj_nrow_in[worldid, blockid]
-            nonzero = int(0)
+            nonzero = bool(False)
             for row in range(nrow):
                 if efc_force_in[worldid, head + row] != 0.0:
-                    nonzero = 1
-            if nonzero == 0:
+                    nonzero = True
+            if not nonzero:
                 continue
             adr = efc_J_rowadr_in[worldid, head]
             width = efc_J_rownnz_in[worldid, head]
-            for col in range(lane, width, wp.static(LANES)):
+            for col in range(lane, width, wp.static(LANES_PER_GROUP)):
                 sparseid = adr + col
                 colind = efc_J_colind_in[worldid, 0, sparseid]
                 if wp.static(COMPACT):
@@ -91,7 +89,7 @@ def update_qfrc_constraint_blocks(solver, types):
         words = force_buffer(d, "_og_constraint_forces", nv)
         wp.launch(
             _scatter_kernel(sc),
-            dim=(d.nworld, GROUPS, LANES),
+            dim=(d.nworld, GROUPS_PER_WORLD, LANES_PER_GROUP),
             inputs=[
                 dj.efc.jtdaj_adr,
                 dj.efc.jtdaj_nrow,
@@ -107,7 +105,7 @@ def update_qfrc_constraint_blocks(solver, types):
                 ctx.done,
                 words,
             ],
-            block_dim=LANES,
+            block_dim=LANES_PER_GROUP,
         )
         wp.launch(det_qfrc_take, dim=(d.nworld, nv), inputs=[changed, ctx.done, words], outputs=[d.qfrc_constraint])
 

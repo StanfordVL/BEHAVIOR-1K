@@ -3104,10 +3104,12 @@ class NewtonBackend(PhysicsBackend):
             nconmax=self._RIGID_CONTACT_MAX,
             deterministic=self._deterministic_mode(),
         )
-        # Each reduction runs in one block. Its size determines the rounding order.
         if gm.NEWTON_DETERMINISTIC and solver.mjw_model is not None:
-            solver.mjw_model.block_dim.linesearch_iterative = 256
-            solver.mjw_model.block_dim.update_gradient_cholesky_blocked = 128
+            from omnigibson.physics_backends.newton.determinism import launch
+
+            block_dim = solver.mjw_model.block_dim
+            block_dim.linesearch_iterative = launch.LINE_SEARCH_THREADS
+            block_dim.update_gradient_cholesky_blocked = launch.CHOLESKY_THREADS
         return solver
 
     @staticmethod
