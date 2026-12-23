@@ -4414,29 +4414,7 @@ class NewtonBackend(PhysicsBackend):
             return None
         from omnigibson.physics_backends.newton import proprio
 
-        with th.cuda.device(device):
-            if th.cuda.is_current_stream_capturing():
-                return None
-            if not gm.USE_NEWTON_STEP_GRAPH or th.is_autocast_enabled("cuda"):
-                return proprio.scalar(poses)
-            key = (
-                device,
-                th.cuda.current_stream().cuda_stream,
-                th.get_float32_matmul_precision(),
-                th.are_deterministic_algorithms_enabled(),
-                th.is_inference_mode_enabled(),
-            )
-            if key not in self._proprio_graphs:
-                if len(self._proprio_graphs) >= 4:
-                    return proprio.scalar(poses)
-                try:
-                    graph = proprio.PoseGraph(poses)
-                except RuntimeError as e:
-                    log.warning(f"Newton end effector capture failed ({e}). Using scalar transforms.")
-                    graph = None
-                self._proprio_graphs[key] = graph
-            graph = self._proprio_graphs[key]
-            return graph.replay(poses) if graph is not None else proprio.scalar(poses)
+        return proprio.relative_poses(poses, self._proprio_graphs)
 
     def get_world_poses_batched(self, prims):
         """Every prim's body pose from one gather of body_q (the values NewtonRigidBodyHandle.get_world_poses gives)."""
@@ -4838,17 +4816,12 @@ class NewtonBackend(PhysicsBackend):
                     or api._CONTACT_VIEW[scene]._row_lookup.numel() != self._model.body_count + 1
                 ):
                     return False
-            device = self._model.device
             try:
-                snap["backward"] = {i: wp.empty_like(a) for i, a in api._PENDING_IMPULSES_WP.items()}
-                wp.load_module(module=contact_kernels, device=device, block_dim=32)
-                with wp.ScopedCapture(device=device) as capture:
-                    contact_kernels.launch(snap, self._model.shape_body, api)
+                snap["graph"] = contact_kernels.capture_views(snap, self._model.shape_body, api)
             except Exception as e:
                 snap["capture_failed"] = True
                 log.warning(f"Newton contact snapshot graph capture failed ({e}); using torch.")
                 return False
-            snap["graph"] = capture.graph
             snap["views"] = api._N_STEPS_GPU
         wp.capture_launch(snap["graph"])
         return True

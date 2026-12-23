@@ -6,7 +6,14 @@ independent calls in the graph, including all three validity checks, and read on
 
 import torch as th
 
+from omnigibson.macros import gm
 from omnigibson.utils import transform_utils as T
+from omnigibson.utils.ui_utils import create_module_logger
+
+log = create_module_logger(module_name=__name__)
+
+# Each cached graph retains its input and output buffers for the lifetime of the backend.
+_MAX_POSE_GRAPHS = 4
 
 
 @th.compile
@@ -55,3 +62,31 @@ class PoseGraph:
             return scalar(poses)
         # Return fresh tensors. Old observations must remain stable after the next replay.
         return pos.clone(), quat.clone()
+
+
+def relative_poses(poses, graphs):
+    """Reuse graphs only for the same CUDA stream, math settings and inference mode."""
+    device = poses[0].device
+    with th.cuda.device(device):
+        if th.cuda.is_current_stream_capturing():
+            return None
+        if not gm.USE_NEWTON_STEP_GRAPH or th.is_autocast_enabled("cuda"):
+            return scalar(poses)
+        key = (
+            device,
+            th.cuda.current_stream().cuda_stream,
+            th.get_float32_matmul_precision(),
+            th.are_deterministic_algorithms_enabled(),
+            th.is_inference_mode_enabled(),
+        )
+        if key not in graphs:
+            if len(graphs) >= _MAX_POSE_GRAPHS:
+                return scalar(poses)
+            try:
+                graph = PoseGraph(poses)
+            except RuntimeError as e:
+                log.warning(f"Newton end effector capture failed ({e}). Using scalar transforms.")
+                graph = None
+            graphs[key] = graph
+        graph = graphs[key]
+        return graph.replay(poses) if graph is not None else scalar(poses)

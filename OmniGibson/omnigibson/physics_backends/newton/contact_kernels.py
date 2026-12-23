@@ -80,8 +80,16 @@ def _transforms(body_q: wp.array3d[float], indices: wp.array[wp.int64], transfor
     transforms[s, b, k] = body_q[s, int(indices[b]), k]
 
 
-def launch(snap, shape_body, api):
-    """Write all slots of the current views. Counts and contact contents vary freely between graph launches."""
+def capture_views(snap, shape_body, api):
+    """Bind one set of view buffers. Counts and contact contents can vary between replays."""
+    snap["backward"] = {i: wp.empty_like(a) for i, a in api._PENDING_IMPULSES_WP.items()}
+    wp.load_module(module=__name__, device=shape_body.device, block_dim=32)
+    with wp.ScopedCapture(device=shape_body.device) as capture:
+        _write_views(snap, shape_body, api)
+    return capture.graph
+
+
+def _write_views(snap, shape_body, api):
     inputs = [wp.from_torch(snap[key]) for key in ("count", "shape0", "shape1", "force")]
     poses = wp.from_torch(snap["body_q"])
     device = shape_body.device
@@ -137,7 +145,7 @@ def _snapshot(
 def capture_slot(solver, contacts, body_q, snap, slot):
     """Record one contact export and its active prefix. The body state alternates between two buffers."""
     device = body_q.device
-    wp.load_module(module=_snapshot.module, device=device, block_dim=32)
+    wp.load_module(module=__name__, device=device, block_dim=32)
     with wp.ScopedCapture(device=device) as capture:
         solver._populate_contact_observables(contacts, contacts.force)
         wp.copy(wp.from_torch(snap["body_q"][slot], dtype=body_q.dtype), body_q)
