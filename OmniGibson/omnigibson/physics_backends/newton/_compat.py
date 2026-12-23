@@ -13,12 +13,13 @@ def matches_installation(package: ModuleType, *modules: ModuleType) -> bool:
         dist = metadata.distribution(package.__name__)
         if dist.version != package.__version__:
             return False
+        root = str(dist.locate_file(""))
         records = {str(entry): entry.hash for entry in dist.files or ()}
         for module in modules:
             if not module.__file__:
                 return False
             path = Path(module.__file__)
-            expected = records.get(path.relative_to(dist.locate_file("")).as_posix())
+            expected = records.get(path.relative_to(root).as_posix())
             if expected is None:
                 return False
             digest = hashlib.new(expected.mode, path.read_bytes()).digest()
