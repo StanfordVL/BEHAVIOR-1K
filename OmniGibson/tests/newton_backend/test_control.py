@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 import torch as th
 
-from omnigibson.controllers.multi_finger_gripper_controller import MultiFingerGripperController
-from omnigibson.utils.backend_utils import _ComputeNumpyBackend, _compute_backend
+from omnigibson.controllers import controller_base, multi_finger_gripper_controller
+from omnigibson.utils import processing_utils
+from omnigibson.utils.backend_utils import _ComputeNumpyBackend
 from omnigibson.utils.control_cache import ControlUpload, TargetWrites
 from omnigibson.utils.usd_utils import ControllableObjectViewAPI
 
@@ -40,13 +41,14 @@ def test_reused_commands_preserve_unwritten_joints_and_signed_zero():
 
 
 def test_deferred_gripper_history_matches_eager_after_ring_wrap(monkeypatch):
-    for name, method in vars(_ComputeNumpyBackend).items():
-        if not name.startswith("__"):
-            monkeypatch.setattr(_compute_backend, name, method, raising=False)
+    for module in (controller_base, multi_finger_gripper_controller, processing_utils):
+        monkeypatch.setattr(module, "cb", _ComputeNumpyBackend)
     limits = {"position": (-th.ones(2), th.ones(2)), "has_limit": [True, True]}
 
     def controller():
-        group = MultiFingerGripperController(120, "position", limits, [0, 1], mode="binary")
+        group = multi_finger_gripper_controller.MultiFingerGripperController(
+            120, "position", limits, [0, 1], mode="binary"
+        )
         group.add_member("gripper")
         return group
 
