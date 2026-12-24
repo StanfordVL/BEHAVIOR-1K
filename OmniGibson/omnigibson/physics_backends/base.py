@@ -9,11 +9,26 @@ Rendering lives in the sibling ``render_backends.RenderBackend`` interface.
 
 import math
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
 
 import torch as th
 
 import omnigibson as og
 from omnigibson.utils.python_utils import Serializable
+
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from omnigibson.scenes.scene_base import Scene
+
+    class RigidBodyBatch(Protocol):
+        @property
+        def prim_paths(self) -> list[str]: ...
+        def get_transforms(self) -> th.Tensor: ...
+
+    class PhysicsView(Protocol):
+        def create_rigid_body_view(self, pattern: str) -> RigidBodyBatch | None: ...
 
 
 class PhysicsBackend(ABC):
@@ -221,12 +236,19 @@ class PhysicsBackend(ABC):
 
     @property
     @abstractmethod
-    def physics_sim_view(self):
+    def physics_sim_view(self) -> "PhysicsView | None":
         """
         The engine's batch-view factory object, exposing ``create_articulation_view(pattern)``,
         ``create_rigid_contact_view(pattern, filter_patterns, max_contact_data_count)``, and
         ``create_rigid_body_view(pattern)`` for pattern-based, scene-wide batch views.
         """
+
+    def create_scene_rigid_body_view(self):
+        """Return the batch view for scene links, or None if the engine tracks none of them."""
+        view = self.physics_sim_view
+        if view is None:
+            raise RuntimeError("Cannot create a scene body view without a physics view")
+        return view.create_rigid_body_view(pattern="/World/scene_*/*/*")
 
     @abstractmethod
     def refresh_physics_sim_view(self):
@@ -615,6 +637,11 @@ class ParticleInstancer(Serializable):
     Subclasses provide scene, idn, particle_group, add_particles(), remove_particles(), remove(), and the
     particle_positions / velocities / orientations / scales / prototype_ids properties with setters.
     """
+
+    if TYPE_CHECKING:
+
+        @property
+        def scene(self) -> Scene: ...
 
     def remove_all_particles(self):
         self.remove_particles(idxs=th.arange(self.n_particles))
