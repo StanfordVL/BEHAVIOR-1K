@@ -8,6 +8,7 @@ from omnigibson.eval.utils.eval_utils import (
     EVAL_TIMEOUT_MULTIPLIER,
     NUM_HIDDEN_TEST_INSTANCES,
     NUM_PUBLIC_TEST_INSTANCES,
+    NUM_REPORTED_PUBLIC_TEST_INSTANCES,
     PROPRIOCEPTION_INDICES,
     TASK_NAMES_TO_INDICES,
     TEST_INSTANCE_IDS,
@@ -289,7 +290,7 @@ def compute_final_q_score(
     possible_filenames = set()
     for task_name in TASK_NAMES_TO_INDICES:
         test_instances = (
-            TEST_INSTANCE_IDS[:NUM_PUBLIC_TEST_INSTANCES]
+            TEST_INSTANCE_IDS[:NUM_REPORTED_PUBLIC_TEST_INSTANCES]
             if testset == "public"
             else TEST_INSTANCE_IDS[NUM_PUBLIC_TEST_INSTANCES:]
         )
@@ -297,7 +298,7 @@ def compute_final_q_score(
             for rollout_id in range(1):  # 1 rollout per instance
                 filename = f"{task_name}_{instance_id}_{rollout_id}.json"
                 possible_filenames.add(filename)
-    n_instances_per_task = NUM_PUBLIC_TEST_INSTANCES if testset == "public" else NUM_HIDDEN_TEST_INSTANCES
+    n_instances_per_task = NUM_REPORTED_PUBLIC_TEST_INSTANCES if testset == "public" else NUM_HIDDEN_TEST_INSTANCES
     # Initialize score dictionaries
     q_score = {task_name: dict() for task_name in TASK_NAMES_TO_INDICES.keys()}
     time_score = {task_name: dict() for task_name in TASK_NAMES_TO_INDICES.keys()}
