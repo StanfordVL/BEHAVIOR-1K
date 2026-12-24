@@ -3,8 +3,6 @@ import os
 import shutil
 import torch as th
 from lerobot.configs import DepthEncoderConfig, RGBEncoderConfig
-from lerobot.datasets import LeRobotDataset
-from lerobot.datasets.io_utils import write_info
 from lerobot.utils.constants import HF_LEROBOT_HOME
 
 import omnigibson.utils.transform_utils as T
@@ -243,6 +241,10 @@ class LeRobotDataWrapper(DataWrapper):
         return frame
 
     def create_dataset(self, output_path: str, env: Environment, overwrite: bool = True) -> None:
+        # Register both wrappers at startup without loading the dataset writer and its dependencies.
+        from lerobot.datasets import LeRobotDataset
+        from lerobot.datasets.io_utils import write_info
+
         # Sanity checks
         assert output_path == self.lerobot_dataset_kwargs["repo_id"], (
             f"Expected LeRobot repo_id path ({self.lerobot_dataset_kwargs['repo_id']}) to match output_path ({output_path})!"
