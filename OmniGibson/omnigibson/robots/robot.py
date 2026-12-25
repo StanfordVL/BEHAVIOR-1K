@@ -27,7 +27,7 @@ from omnigibson.sensors import (
 )
 import omnigibson as og
 import omnigibson.lazy as lazy
-from omnigibson.utils.asset_utils import get_dataset_path
+from omnigibson.utils.asset_utils import get_dataset_path, get_default_robot_usd_path
 from omnigibson.utils.gym_utils import GymObservable
 from omnigibson.utils.numpy_utils import NumpyTypes
 from omnigibson.utils.python_utils import merge_nested_dicts, assert_valid_key
@@ -2333,9 +2333,7 @@ class Robot(USDObject, GymObservable):
             if eef_def and eef_def.usd_path:
                 return os.path.join(get_dataset_path("omnigibson-robot-assets"), eef_def.usd_path)
 
-        # By default, sets the standardized path
-        model = self.model.lower()
-        return os.path.join(get_dataset_path("omnigibson-robot-assets"), f"models/{model}/usd/{model}.usda")
+        return get_default_robot_usd_path(self.model)
 
     @property
     def urdf_path(self):
