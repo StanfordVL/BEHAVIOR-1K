@@ -2142,16 +2142,25 @@ def get_world_pose(prim_path):
             - torch.Tensor: (x,y,z) position in the world frame
             - torch.Tensor: (x,y,z,w) quaternion orientation in the world frame
     """
-    matrix = _get_world_transform_with_scale(prim_path)
+    return _world_pose_tensors(*_world_pose_values(_get_world_transform_with_scale(prim_path)))
+
+
+def _world_pose_values(matrix):
+    """Extract the world xyz and xyzw from a backend Gf.Matrix4d before converting to float32."""
     quaternion = matrix.RemoveScaleShear().ExtractRotationQuat()
+    return matrix.ExtractTranslation(), [*quaternion.GetImaginary(), quaternion.GetReal()]
+
+
+def _world_pose_tensors(translation, quaternion):
     # Must land on og.sim.device explicitly -- the live component of this matrix (if any) is spliced in
     # via _live_matrix_from_pose(), which round-trips through pxr.Gf types (.tolist()), stripping any
     # device info from the source (possibly CUDA-resident) physics-backend tensor. Without an explicit
     # device= here, this always silently defaults to CPU, breaking combination with other pose queries
     # (e.g. RigidDynamicPrim.get_position_orientation(), which stays on whatever device physics state
     # actually lives on) whenever physics runs on a non-CPU device.
-    position = th.tensor(matrix.ExtractTranslation(), dtype=th.float32, device=og.sim.device)
-    orientation = th.tensor([*quaternion.GetImaginary(), quaternion.GetReal()], dtype=th.float32, device=og.sim.device)
+    sim = og.require_simulator()
+    position = th.tensor(translation, dtype=th.float32, device=sim.device)
+    orientation = th.tensor(quaternion, dtype=th.float32, device=sim.device)
     return position, orientation
 
 
@@ -2173,13 +2182,15 @@ def _apply_live_pose(transform, live_pose):
     return transform.GetMatrix()
 
 
-def get_world_pose_with_scale(prim_path):
+def get_world_pose_with_scale(prim_path, *, device=None):
     """
     This is used when information about the prim's global scale is needed,
     e.g. when converting points in the prim frame to the world frame.
     """
 
-    return th.tensor(_get_world_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
+    # Host geometry consumers can request CPU directly. Public pose reads still follow the simulation device.
+    device = og.require_simulator().device if device is None else device
+    return th.tensor(_get_world_transform_with_scale(prim_path), dtype=th.float32, device=device).T
 
 
 def get_local_pose(prim_path):
