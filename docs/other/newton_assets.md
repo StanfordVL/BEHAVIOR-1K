@@ -112,7 +112,9 @@ cannot roll back changes made by a callback during removal. Refresh links or mes
 external topology changes and reacquire their handles.
 
 A mesh refresh finishes initialization and applies the computed center of mass before replacing
-the previous geometry.
+the previous geometry. Newton derives initial centers from its builder. An unbound view skips
+the model write and rejects reads until its body has a row. This prevents loading one body
+from overwriting the centers of other bodies in a live model.
 
 A holonomic base resolves its world anchor while setting its pose. Assisted grasping keeps the opaque handle returned by the physics backend for each arm. Newton
 uses an attachment slot and returns a path without creating a USD joint. Release the handle through

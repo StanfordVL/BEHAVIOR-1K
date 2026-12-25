@@ -582,7 +582,12 @@ class NewtonRigidBodyHandle:
 
     def is_physics_handle_valid(self):
         index = self._backend._entities
-        return self._index_ref is not None and index is not None and self._index_ref() is index
+        return (
+            self._body_idx is not None
+            and self._index_ref is not None
+            and index is not None
+            and self._index_ref() is index
+        )
 
     def _has_body(self):
         # Unbound handles can author USD before play. A displaced handle must
@@ -656,12 +661,16 @@ class NewtonRigidBodyHandle:
         self._set_root_free_joint_qd(3, velocities)
 
     def get_coms(self, clone=True):
-        self._has_body()
+        if not self._has_body():
+            raise RuntimeError(f"No center of mass before model binding for {self.prim_path}")
         com = _wp_to_torch(self._backend._model.body_com)[self._body_idx].reshape(1, 1, 3).clone()
         return com, th.tensor([[[1.0, 0.0, 0.0, 0.0]]], device=com.device)
 
     def set_coms(self, positions):
-        self._has_body()
+        # Before the build, Newton derives the center from the imported shapes.
+        # A None row would broadcast this assignment to every body in the previous model.
+        if not self._has_body():
+            return
         _assign(self._backend._model.body_com, self._body_idx, th.as_tensor(positions).reshape(-1)[:3])
         self._backend._notify_inertial_properties_changed()
 
