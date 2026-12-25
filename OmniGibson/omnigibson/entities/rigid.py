@@ -12,7 +12,7 @@ from omnigibson.macros import gm
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros
-from omnigibson.usd.geometry import ImportedMesh
+from omnigibson.usd.geometry import ImportedMesh, collision_points_in_link_frame
 from omnigibson.usd.rigid import LinkGeometry, import_link_geometry
 from omnigibson.usd.transform import TransformAPI
 from omnigibson.utils.ui_utils import create_module_logger
@@ -463,12 +463,13 @@ class RigidBodyAPI(TransformAPI):
         no scale) — matching what RigidBodyViewAPI.POSE_MATRICES provides.
         """
         world_to_scaled_link = T.pose_inv(T.pose2mat(self.get_position_orientation()))
+        meshes = self._require_geometry().collision.values()
+        return self._join_collision_meshes(collision_points_in_link_frame(meshes, world_to_scaled_link))
+
+    @staticmethod
+    def _join_collision_meshes(transformed):
         pts_concat, idx_concat, point_offset = [], [], 0
-        for geom in self._require_geometry().collision.values():
-            pts = geom.points_in_world_frame
-            if pts is None or pts.shape[0] == 0:
-                continue
-            points_wrt_link = T.transform_points(pts, world_to_scaled_link)
+        for geom, points_wrt_link in transformed:
             faces = geom.faces
             pts_concat.append(points_wrt_link)
             idx_concat.append((faces + point_offset).flatten())
