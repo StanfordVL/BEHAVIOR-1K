@@ -580,13 +580,14 @@ def _launch_simulator(*args, **kwargs):
             """
             lazy.omni.kit.commands.execute("SetLightingMenuModeCommand", lighting_mode=mode)
 
-        def import_scene(self, scenes):
+        def import_scene(self, scenes, *, before_initialize=None):
             """
             Import one or more scenes into the simulator. A scene could be a synthetic one or a realistic Gibson
             Environment.
 
             Args:
                 scenes (Scene or list of Scenes): scene(s) to load
+                before_initialize (callable): Optional final authoring step before physics starts.
             """
             assert self.is_stopped(), "Simulator must be stopped while importing a scene!"
             if isinstance(scenes, Scene):
@@ -609,11 +610,14 @@ def _launch_simulator(*args, **kwargs):
                 # Load the scene.
                 self._scenes.append(scene)
 
+            if before_initialize is not None:
+                before_initialize()
             self.play()
             for scene in scenes:
                 scene.initialize()
             # One step is needed for particle systems to work.
-            self.step()
+            with self._physics_backend.initialization_step():
+                self.step()
             self.stop()
 
             for scene in scenes:

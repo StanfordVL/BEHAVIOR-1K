@@ -109,7 +109,15 @@ class PhysicsBackend(ABC):
         """Scope resources shared by scene initialization and the subsequent robot import."""
         return nullcontext()
 
-    def preload_scene_assets(self, scene_path, objects, resources):
+    def prepare_initial_model(self, scene) -> bool:
+        """Return whether to include configured robots in the first physics model."""
+        return False
+
+    def initialization_step(self) -> AbstractContextManager:
+        """Scope the scene's first physics step before task construction."""
+        return nullcontext()
+
+    def preload_scene_assets(self, scene_path, objects, resources, *, exports=None):
         """Optionally schedule read-only work on composed references. The caller owns the ExitStack."""
 
     def before_play(self, sim):
