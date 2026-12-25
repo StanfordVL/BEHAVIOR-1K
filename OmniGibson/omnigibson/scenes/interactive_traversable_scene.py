@@ -85,7 +85,9 @@ class InteractiveTraversableScene(TraversableScene):
         )
 
         # Assert that the floor plane is not enabled
-        assert not og.sim.floor_plane, "Floor plane should not be enabled for interactive scenes!"
+        assert og.require_simulator().floor_plane_path is None, (
+            "Floor plane should not be enabled for interactive scenes!"
+        )
 
         # Run super init first
         super().__init__(

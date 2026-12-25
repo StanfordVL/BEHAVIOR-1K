@@ -16,7 +16,8 @@ import gymnasium as gym
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros, gm
 from omnigibson.objects.usd_object import USDObject
-from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
+from omnigibson.entities.dynamic import DynamicBodyAPI
+from omnigibson.entities.joint import active_articulation
 from omnigibson.sensors import (
     ALL_SENSOR_MODALITIES,
     SENSOR_PRIMS_TO_SENSOR_CLS,
@@ -47,7 +48,9 @@ from omnigibson.controllers import (
     ControllerView,
 )
 from omnigibson.utils.ui_utils import create_module_logger, suppress_omni_log
-from omnigibson.prims.geom_prim import GeomPrim
+from omnigibson.usd import NATIVE_ASSETS
+from omnigibson.usd.geometry import import_visual_mesh, set_mesh_local_pose
+from omnigibson.usd.stage import require_prim
 from omnigibson.utils.constants import JointType, PrimType, ROBOT_CATEGORY
 from omnigibson.utils.sampling_utils import raytest_batch
 from omnigibson.utils.usd_utils import (
@@ -55,7 +58,6 @@ from omnigibson.utils.usd_utils import (
     RigidContactAPI,
     create_primitive_mesh,
     absolute_prim_path_to_scene_relative,
-    get_prim_at_path,
 )
 
 # Create module logger
@@ -162,10 +164,8 @@ class Robot(USDObject, GymObservable):
             fixed_base (bool): whether to fix the base of this object or not
             visual_only (bool): Whether this object should be visual only (and not collide with any other objects)
             self_collisions (bool): Whether to enable self collisions for this object
-            link_physics_materials (None or dict): If specified, dictionary mapping link name to kwargs used to generate
-                a specific physical material for that link's collision meshes, where the kwargs are arguments directly
-                passed into the isaacsim.core.api.materials.physics_material.PhysicsMaterial constructor, e.g.: "static_friction",
-                "dynamic_friction", and "restitution"
+            link_physics_materials (None or dict): Maps link names to collision material parameters.
+                Each entry can specify "static_friction", "dynamic_friction", and "restitution".
             load_config (None or dict): If specified, should contain keyword-mapped values that are relevant for
                 loading this prim at runtime.
             abilities (None or dict): If specified, manually adds specific object states to this object. It should be
@@ -261,7 +261,7 @@ class Robot(USDObject, GymObservable):
         fixed_base = fixed_base or not can_be_floating
 
         if self.is_holonomic_base:
-            self._world_base_fixed_joint_prim = None
+            self._world_base_joint_ready = False
 
             # Sanity check that the base controller is a HolonomicBaseJointController
             if controller_config is not None and "base" in controller_config:
@@ -532,14 +532,8 @@ class Robot(USDObject, GymObservable):
         self._load_sensors()
 
         if self.is_holonomic_base:
-            self._world_base_fixed_joint_prim = get_prim_at_path(f"{self.prim_path}/rootJoint")
-            position, orientation = self.get_position_orientation()
-            # Set the world-to-base fixed joint to be at the robot's current pose
-            with og.sim.editing_usd():
-                self._world_base_fixed_joint_prim.GetAttribute("physics:localPos0").Set(tuple(position))
-                self._world_base_fixed_joint_prim.GetAttribute("physics:localRot0").Set(
-                    lazy.pxr.Gf.Quatf(*orientation[[3, 0, 1, 2]].tolist())
-                )
+            self._set_world_base_joint_pose(*self.get_position_orientation())
+            self._world_base_joint_ready = True
 
         force_sphere = (
             self.is_holonomic_base
@@ -551,7 +545,7 @@ class Robot(USDObject, GymObservable):
             # We need to manually set it back to sphere approximation
             for wheel_name in self.floor_touching_base_link_names:
                 wheel_link = self.links[wheel_name]
-                assert len(wheel_link.collision_meshes) == 1, "Wheel link should only have 1 collision!"
+                assert len(wheel_link.geometry(visual=False)) == 1, "Wheel link should only have 1 collision!"
                 wheel_link.set_collision_approximation("boundingSphere")
         if self._definition.visual_only_eef_links:
             # The eef gripper links should be visual-only. They only contain a "ghost" box volume
@@ -729,6 +723,14 @@ class Robot(USDObject, GymObservable):
 
         return controller_config
 
+    def _active_controller_slots(self):
+        # ControllerView can reuse the same group and index after removal or a scene change.
+        if self._controllers is None:
+            raise RuntimeError(f"Controllers for {self.name} have not been loaded")
+        if NATIVE_ASSETS and self._controllers:
+            self._current_stage()
+        return self._controllers
+
     def reload_controllers(self, controller_config=None):
         """
         Reloads controllers based on the specified new @controller_config
@@ -737,11 +739,12 @@ class Robot(USDObject, GymObservable):
             controller_config (None or Dict[str, ...]): nested dictionary mapping controller name(s) to specific
                 controller configurations for this object. This will override any default values specified by this class.
         """
+        slots = self._active_controller_slots()
         self._controller_config = {} if controller_config is None else controller_config
 
         # Remove only this robot's controller groups from ControllerView so it re-registers fresh.
         # Other robots' groups are preserved.
-        ControllerView.unregister_robot(self._controllers)
+        ControllerView.unregister_robot(slots)
 
         # (Re-)load controllers
         self._load_controllers()
@@ -801,6 +804,7 @@ class Robot(USDObject, GymObservable):
         Args:
             action (n-array): n-DOF length array of actions to apply to this object's internal controllers
         """
+        slots = self._active_controller_slots()
         if self.is_holonomic_base:
             rz_joint_dof_indices = self.joints["base_footprint_rz_joint"].dof_indices
             j_pos = self.get_joint_positions()[rz_joint_dof_indices]
@@ -831,7 +835,7 @@ class Robot(USDObject, GymObservable):
 
         # First, loop over all controllers, and update the desired command
         idx = 0
-        for group_key, controller_idx in self._controllers.values():
+        for group_key, controller_idx in slots.values():
             command_dim = ControllerView.get_command_dim(group_key)
             # Set command for this robot's slot in the shared batch controller
             ControllerView.update_goal(group_key, controller_idx, action[idx : idx + command_dim])
@@ -852,8 +856,9 @@ class Robot(USDObject, GymObservable):
 
     @control_enabled.setter
     def control_enabled(self, value):
+        slots = self._active_controller_slots()
         self._control_enabled = value
-        for group_key, controller_idx in self._controllers.values():
+        for group_key, controller_idx in slots.values():
             ControllerView.set_control_enabled(group_key, controller_idx, value)
 
     def post_step(self):
@@ -863,7 +868,7 @@ class Robot(USDObject, GymObservable):
         """
         if not self.control_enabled:
             return
-        if self._articulation_view is None:
+        if active_articulation(self) is None:
             return
         if self.is_manipulation:
             if self.grasping_mode != "physical" and not self._disable_grasp_handling:
@@ -948,6 +953,13 @@ class Robot(USDObject, GymObservable):
         """
         return self._last_action
 
+    def _set_world_base_joint_pose(self, position, orientation):
+        # Resolve the anchor on the robot's own stage. It may have been replaced since loading.
+        joint = require_prim(self.prim).GetChild("rootJoint")
+        with og.require_simulator().editing_usd():
+            joint.GetAttribute("physics:localPos0").Set(tuple(position))
+            joint.GetAttribute("physics:localRot0").Set(lazy.pxr.Gf.Quatf(*orientation[[3, 0, 1, 2]].tolist()))
+
     def set_position_orientation(
         self, position=None, orientation=None, frame: Literal["world", "parent", "scene"] = "world"
     ):
@@ -998,13 +1010,8 @@ class Robot(USDObject, GymObservable):
                 # Call the super() method to move the robot frame first. Note that we use world frame since we have done
                 # the conversion to world frame already in the code block before this conditional.
                 super().set_position_orientation(position, orientation, frame="world")
-                # Move the joint frame for the world_base_joint
-                if self._world_base_fixed_joint_prim is not None:
-                    with og.sim.editing_usd():
-                        self._world_base_fixed_joint_prim.GetAttribute("physics:localPos0").Set(tuple(position))
-                        self._world_base_fixed_joint_prim.GetAttribute("physics:localRot0").Set(
-                            lazy.pxr.Gf.Quatf(*orientation[[3, 0, 1, 2]].tolist())
-                        )
+                if self._world_base_joint_ready:
+                    self._set_world_base_joint_pose(position, orientation)
         else:
             super().set_position_orientation(position, orientation, frame)
 
@@ -1804,12 +1811,24 @@ class Robot(USDObject, GymObservable):
         # One final plot show so all the figures get rendered
         plt.show()
 
+    def _check_removal(self):
+        super()._check_removal()
+        if self._sensors:
+            for sensor in self._sensors.values():
+                sensor._current_stage()
+
+    def _detach(self):
+        if self._authoring is not None and self._sensors:
+            for sensor in self._sensors.values():
+                sensor._detach()
+        super()._detach()
+
     def remove(self):
         """
         Do NOT call this function directly to remove a prim - call og.sim.remove_prim(prim) for proper cleanup
         """
         # Remove all controllers
-        ControllerView.unregister_robot(self._controllers)
+        ControllerView.unregister_robot(self._active_controller_slots())
 
         # Remove all sensors
         for sensor in self._sensors.values():
@@ -1981,35 +2000,23 @@ class Robot(USDObject, GymObservable):
                     # End point
                     self._default_ag_end_points[arm] = grasping_points
 
-        # For each grasping point, if we're in DEBUG mode, visualize with spheres
         if gm.DEBUG:
-            for ag_points in (self.assisted_grasp_start_points, self.assisted_grasp_end_points):
-                for arm_ag_points in ag_points.values():
-                    # Skip if None exist
-                    if arm_ag_points is None:
-                        continue
-                    # For each ag point, generate a small sphere at that point
-                    for i, arm_ag_point in enumerate(arm_ag_points):
-                        link = self.links[arm_ag_point.link_name]
-                        local_pos = arm_ag_point.position
-                        vis_mesh_prim_path = f"{link.prim_path}/ag_point_{i}"
-                        create_primitive_mesh(
-                            prim_path=vis_mesh_prim_path,
-                            extents=0.005,
-                            primitive_type="Sphere",
-                        )
-                        vis_geom = GeomPrim(
-                            relative_prim_path=absolute_prim_path_to_scene_relative(
-                                scene=self.scene,
-                                absolute_prim_path=vis_mesh_prim_path,
-                            ),
-                            name=f"ag_point_{i}",
-                        )
-                        vis_geom.load(self.scene)
-                        vis_geom.set_position_orientation(
-                            position=local_pos,
-                            frame="parent",
-                        )
+            self._draw_grasp_points()
+
+    def _draw_grasp_points(self):
+        """Mark each assisted grasp point in its parent finger frame."""
+        for points_by_arm in (self.assisted_grasp_start_points, self.assisted_grasp_end_points):
+            for points in points_by_arm.values():
+                if points is None:
+                    continue
+                for i, point in enumerate(points):
+                    link = self._require_links()[point.link_name]
+                    name = f"ag_point_{i}"
+                    path = f"{link.prim_path}/{name}"
+                    create_primitive_mesh(prim_path=path, extents=0.005, primitive_type="Sphere")
+                    mesh = import_visual_mesh(self.scene, absolute_prim_path_to_scene_relative(self.scene, path), name)
+                    _, orientation = mesh.get_position_orientation(frame="parent")
+                    set_mesh_local_pose(mesh, position=point.position, orientation=orientation)
 
     def is_grasping(self, arm="default", candidate_obj=None):
         """
@@ -3229,7 +3236,7 @@ class Robot(USDObject, GymObservable):
             if (
                 candidate_obj is None
                 or link_name not in candidate_obj.links
-                or not isinstance(candidate_obj.links[link_name], RigidDynamicPrim)
+                or not isinstance(candidate_obj.links[link_name], DynamicBodyAPI)
             ):
                 continue
             candidate_link = candidate_obj.links[link_name]

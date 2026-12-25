@@ -7,7 +7,8 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.objects.usd_object import USDObject
 from omnigibson.utils.usd_utils import create_usd_stage, ensure_usd_api
-from omnigibson.prims.xform_prim import XFormPrim
+from omnigibson.usd.stage import get_prim_attribute, set_prim_attribute
+from omnigibson.usd.transform import AuthoredFrame, editable_frame, import_frame
 from omnigibson.utils.constants import PrimType
 from omnigibson.utils.python_utils import assert_valid_key
 from omnigibson.utils.ui_utils import create_module_logger
@@ -55,10 +56,8 @@ class LightObject(USDObject):
             scale (None or float or 3-array): if specified, sets either the uniform (float) or x,y,z (3-array) scale
                 for this object. A single number corresponds to uniform scaling along the x,y,z axes, whereas a
                 3-array specifies per-axis scaling.
-            link_physics_materials (None or dict): If specified, dictionary mapping link name to kwargs used to generate
-                a specific physical material for that link's collision meshes, where the kwargs are arguments directly
-                passed into the isaacsim.core.api.materials.physics_material.PhysicsMaterial constructor, e.g.: "static_friction",
-                "dynamic_friction", and "restitution"
+            link_physics_materials (None or dict): Maps link names to collision material parameters.
+                Each entry can specify "static_friction", "dynamic_friction", and "restitution".
             load_config (None or dict): If specified, should contain keyword-mapped values that are relevant for
                 loading this prim at runtime.
             abilities (None or dict): If specified, manually adds specific object states to this object. It should be
@@ -125,10 +124,9 @@ class LightObject(USDObject):
         super()._post_load()
 
         # Grab reference to light link
-        self._light_link = XFormPrim(
-            relative_prim_path=f"{self._relative_prim_path}/base_link/light", name=f"{self.name}:light_link"
+        self._light_link = import_frame(
+            self.scene, f"{self._relative_prim_path}/base_link/light", f"{self.name}:light_link"
         )
-        self._light_link.load(self.scene)
 
         # Apply Shaping API and set default cone angle attribute
         shaping_api = ensure_usd_api(self._light_link.prim, lazy.pxr.UsdLux.ShapingAPI)
@@ -148,7 +146,13 @@ class LightObject(USDObject):
         super()._initialize()
 
         # Initialize light link
-        self._light_link.initialize()
+        if self._light_link is not None and not isinstance(self._light_link, AuthoredFrame):
+            self._light_link.initialize()
+
+    def _detach(self):
+        super()._detach()
+        if self._light_link is not None:
+            self._light_link._detach()
 
     @property
     def aabb(self):
@@ -162,7 +166,17 @@ class LightObject(USDObject):
         Returns:
             XFormPrim: Link corresponding to the light prim itself
         """
+        if isinstance(self._light_link, AuthoredFrame):
+            self._light_link = editable_frame(
+                self._light_link, self.scene, f"{self.name}:light_link", initialized=self.initialized
+            )
         return self._light_link
+
+    @property
+    def _light_prim(self):
+        if self._light_link is None:
+            raise RuntimeError(f"Light {self.name} is not loaded")
+        return self._light_link.prim
 
     @property
     def radius(self):
@@ -172,7 +186,7 @@ class LightObject(USDObject):
         Returns:
             float: radius for this light
         """
-        return self._light_link.get_attribute("inputs:radius")
+        return get_prim_attribute(self._light_prim, "inputs:radius")
 
     @radius.setter
     def radius(self, radius):
@@ -182,7 +196,7 @@ class LightObject(USDObject):
         Args:
             radius (float): radius to set
         """
-        self._light_link.set_attribute("inputs:radius", radius)
+        set_prim_attribute(self._light_prim, "inputs:radius", radius)
 
     @property
     def intensity(self):
@@ -192,7 +206,7 @@ class LightObject(USDObject):
         Returns:
             float: intensity for this light
         """
-        return self._light_link.get_attribute("inputs:intensity")
+        return get_prim_attribute(self._light_prim, "inputs:intensity")
 
     @intensity.setter
     def intensity(self, intensity):
@@ -202,7 +216,7 @@ class LightObject(USDObject):
         Args:
             intensity (float): intensity to set
         """
-        self._light_link.set_attribute("inputs:intensity", intensity)
+        set_prim_attribute(self._light_prim, "inputs:intensity", intensity)
 
     @property
     def color(self):
@@ -212,7 +226,10 @@ class LightObject(USDObject):
         Returns:
             float: color for this light
         """
-        return tuple(float(x) for x in self._light_link.get_attribute("inputs:color"))
+        color = get_prim_attribute(self._light_prim, "inputs:color")
+        if color is None:
+            raise ValueError(f"No color on light {self.name}")
+        return tuple(float(x) for x in color)
 
     @color.setter
     def color(self, color):
@@ -222,7 +239,7 @@ class LightObject(USDObject):
         Args:
             color ([float, float, float]): color to set, each value in range [0, 1]
         """
-        self._light_link.set_attribute("inputs:color", lazy.pxr.Gf.Vec3f(color))
+        set_prim_attribute(self._light_prim, "inputs:color", lazy.pxr.Gf.Vec3f(color))
 
     @property
     def texture_file_path(self):
@@ -232,7 +249,7 @@ class LightObject(USDObject):
         Returns:
             str: texture file path for this light
         """
-        return str(self._light_link.get_attribute("inputs:texture:file"))
+        return str(get_prim_attribute(self._light_prim, "inputs:texture:file"))
 
     @texture_file_path.setter
     def texture_file_path(self, texture_file_path):
@@ -242,4 +259,4 @@ class LightObject(USDObject):
         Args:
             texture_file_path (str): path of texture file that should be used for this light
         """
-        self._light_link.set_attribute("inputs:texture:file", lazy.pxr.Sdf.AssetPath(texture_file_path))
+        set_prim_attribute(self._light_prim, "inputs:texture:file", lazy.pxr.Sdf.AssetPath(texture_file_path))

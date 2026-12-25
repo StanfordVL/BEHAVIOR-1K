@@ -8,6 +8,7 @@ import omnigibson as og
 import omnigibson.utils.transform_utils as T
 from omnigibson.scenes import Scene
 from omnigibson.utils.geometry_utils import get_particle_positions_from_frame
+from omnigibson.utils.numpy_utils import vtarray_to_torch
 
 
 def sample_stable_orientations(obj, n_samples=10, drop_aabb_offset=0.1):
@@ -78,22 +79,29 @@ def compute_native_bbox_extent(obj):
 
 
 def compute_base_aligned_bboxes(obj):
+    """Compute per-link boxes from current authored points without publishing handles."""
     link_bounding_boxes = {}
     for link_name, link in obj.links.items():
         link_bounding_boxes[link_name] = {}
-        for mesh_type, mesh_list in zip(("collision", "visual"), (link.collision_meshes, link.visual_meshes)):
+        for mesh_type in ("collision", "visual"):
             pts_in_link_frame = []
-            for mesh_name, mesh in mesh_list.items():
-                pts = mesh.get_attribute("points")
+            for mesh in link.geometry(visual=mesh_type == "visual"):
+                scale = mesh.scale
+                # An editor may have changed these points since the link cached its triangulation.
+                points = mesh.get_attribute("points")
+                pts = (
+                    mesh.points.to(scale.device)
+                    if points is None
+                    else vtarray_to_torch(points, device=str(scale.device))
+                )
                 local_pos, local_orn = mesh.get_position_orientation(frame="parent")
-                pts_in_link_frame.append(get_particle_positions_from_frame(local_pos, local_orn, mesh.scale, pts))
+                pts_in_link_frame.append(get_particle_positions_from_frame(local_pos, local_orn, scale, pts))
             pts_in_link_frame = th.cat(pts_in_link_frame, dim=0)
             max_pt = th.max(pts_in_link_frame, dim=0).values
             min_pt = th.min(pts_in_link_frame, dim=0).values
             extent = max_pt - min_pt
             center = (max_pt + min_pt) / 2.0
-            transform = T.pose2mat((center, th.tensor([0, 0, 0, 1.0])))
-            print(pts_in_link_frame.shape)
+            transform = T.pose2mat((center, center.new_tensor([0, 0, 0, 1.0])))
             link_bounding_boxes[link_name][mesh_type] = {
                 "extent": extent,
                 "transform": transform,
@@ -118,7 +126,7 @@ def compute_obj_kinematic_metadata(obj):
         - "base_aligned_bboxes": TODO
     """
     assert obj.scene is not None
-    assert og.sim.floor_plane is not None
+    assert og.require_simulator().floor_plane_path is not None
     assert type(obj.scene) is Scene, "An empty scene must be used in order to compute kinematic metadata!"
     assert th.all(obj.scale == 1.0), "Object must have scale [1, 1, 1] in order to compute kinematic metadata!"
     og.sim.stop()

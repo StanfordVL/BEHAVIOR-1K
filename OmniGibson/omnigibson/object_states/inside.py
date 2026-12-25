@@ -340,7 +340,7 @@ class Inside(TensorizedRelativeState, KinematicsMixin, BooleanStateMixin):
                     link_world_init = T.pose2mat(link.get_position_orientation())
                     link_world_inv_init = th.linalg.inv(link_world_init)
 
-                    for mesh in link.visual_meshes.values():
+                    for mesh in link.geometry(visual=True):
                         if mesh._mesh_type != "Mesh":
                             continue
 

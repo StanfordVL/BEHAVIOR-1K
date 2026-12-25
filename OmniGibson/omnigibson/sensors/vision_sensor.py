@@ -5,6 +5,7 @@ import torch as th
 import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
+from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.sensors.sensor_base import BaseSensor
 from omnigibson.systems.system_base import get_all_system_names
 from omnigibson.utils.constants import (
@@ -205,8 +206,10 @@ class VisionSensor(BaseSensor):
         # run super first
         super()._post_load()
 
-        # Add this sensor to the list of global sensors
-        self.SENSORS[self.prim_path] = self
+        # Kit needs the viewport count during setup. A native camera can
+        # wait until its settings have been validated before replacing an owner.
+        if not NATIVE_ASSETS:
+            self.SENSORS[self.prim_path] = self
 
         resolution = (self._load_config["image_width"], self._load_config["image_height"])
         self._image_width, self._image_height = resolution
@@ -278,6 +281,9 @@ class VisionSensor(BaseSensor):
         # Requires 4 render updates to propagate changes
         for i in range(4):
             og.sim.render()
+
+        if NATIVE_ASSETS:
+            self.SENSORS[self.prim_path] = self
 
     def _initialize(self):
         # Run super first
@@ -595,7 +601,7 @@ class VisionSensor(BaseSensor):
                 # Instance Segmentation
                 if not id:
                     # Case 1: This is the ground plane
-                    if og.sim.floor_plane is not None and value == og.sim.floor_plane.prim_path:
+                    if value == og.require_simulator().floor_plane_path:
                         value = "groundPlane"
                     else:
                         # Case 2: Check if this is an object, e.g. '/World/scene_0/breakfast_table', '/World/scene_0/dishtowel'
@@ -776,9 +782,16 @@ class VisionSensor(BaseSensor):
                 og.sim.render_backend.detach_modality(self._annotators[modality], self._render_product)
             self._annotators[modality] = None
 
+    def _unregister(self):
+        if self.SENSORS.get(self.prim_path) is self:
+            self.SENSORS.pop(self.prim_path)
+
+    def _detach(self):
+        self._unregister()
+        super()._detach()
+
     def remove(self):
-        # Remove from global sensors dictionary
-        self.SENSORS.pop(self.prim_path, None)
+        self._unregister()
 
         # Remove all modalities
         for modality in tuple(self.modalities):

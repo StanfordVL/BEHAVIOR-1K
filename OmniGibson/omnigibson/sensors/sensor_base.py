@@ -1,10 +1,17 @@
 from abc import ABCMeta
+from typing import TYPE_CHECKING
 
 import gymnasium as gym
 
-from omnigibson.prims.xform_prim import XFormPrim
+from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.utils.gym_utils import GymObservable
 from omnigibson.utils.python_utils import Registerable, assert_valid_key, classproperty
+
+if TYPE_CHECKING or NATIVE_ASSETS:
+    from omnigibson.objects.newton_entity import SpatialEntity as _SensorBase
+else:
+    from omnigibson.usd.handles import XFormPrim as _SensorBase
+
 
 # Registered sensors
 REGISTERED_SENSORS = dict()
@@ -13,7 +20,7 @@ REGISTERED_SENSORS = dict()
 ALL_SENSOR_MODALITIES = set()
 
 
-class BaseSensor(XFormPrim, GymObservable, Registerable, metaclass=ABCMeta):
+class BaseSensor(_SensorBase, GymObservable, Registerable, metaclass=ABCMeta):
     """
     Base Sensor class.
     Sensor-specific get_obs method is implemented in subclasses

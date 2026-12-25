@@ -8,7 +8,8 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros
-from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
+from omnigibson.entities.dynamic import DynamicBodyAPI
+from omnigibson.usd.geometry import get_mesh_world_scale
 from omnigibson.utils.constants import JointType
 from omnigibson.utils.python_utils import multi_dim_linspace
 
@@ -273,10 +274,11 @@ class CuRoboMotionGenerator:
         obstacles = {"cuboid": None, "sphere": None, "mesh": [], "cylinder": None, "capsule": None}
         robot_transform = T.pose_inv(T.pose2mat(self.robot.root_link.get_position_orientation()))
 
-        if og.sim.floor_plane is not None:
-            prim = og.sim.floor_plane.prim.GetChildren()[0]
+        sim = og.require_simulator()
+        if sim.floor_plane_path is not None:
+            prim = sim.stage.GetPrimAtPath(sim.floor_plane_path).GetChildren()[0]
             m = lazy.curobo.util.usd_helper.get_mesh_attrs(
-                prim, cache=self.usd_help._xform_cache, transform=robot_transform.numpy()
+                prim, cache=self.usd_help._xform_cache, transform=robot_transform.cpu().numpy()
             )
             obstacles["mesh"].append(m)
 
@@ -288,7 +290,7 @@ class CuRoboMotionGenerator:
             if ignore_objects is not None and obj in ignore_objects:
                 continue
             for link in obj.links.values():
-                for collision_mesh in link.collision_meshes.values():
+                for collision_mesh in link.geometry(visual=False):
                     assert collision_mesh.geom_type == "Mesh", (
                         f"collision_mesh {collision_mesh.prim_path} is not a mesh, but a {collision_mesh.geom_type}"
                     )
@@ -302,7 +304,7 @@ class CuRoboMotionGenerator:
                         pose=th.cat([pos, orn]).tolist(),
                         vertices=collision_mesh.points.numpy(),
                         faces=collision_mesh.faces.numpy(),
-                        scale=collision_mesh.get_world_scale().numpy(),
+                        scale=get_mesh_world_scale(collision_mesh).numpy(),
                     )
                     obstacles["mesh"].append(m)
 
@@ -959,8 +961,8 @@ class CuRoboMotionGenerator:
 
         attached_info = []
         for ee_link_name, obj in attached_obj.items():
-            assert isinstance(obj, RigidDynamicPrim), "attached_object should be a RigidDynamicPrim object"
-            obj_paths = [geom.prim_path for geom in obj.collision_meshes.values()]
+            assert isinstance(obj, DynamicBodyAPI), "attached_object should be a RigidDynamicPrim object"
+            obj_paths = [geom.prim_path for geom in obj.geometry(visual=False)]
             assert len(obj_paths) <= 32, f"Expected obj_paths to be at most 32, got: {len(obj_paths)}"
 
             position, quaternion = self.robot.links[ee_link_name].get_position_orientation()

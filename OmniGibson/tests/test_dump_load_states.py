@@ -59,8 +59,13 @@ def test_save_restore_partial(env, breakfast_table):
     assert og.sim.scenes[0].object_registry("name", "breakfast_table") is not None
 
 
-def test_save_restore_full(env, breakfast_table):
-    decrypted_fd, tmp_json_path = tempfile.mkstemp("test_save_restore.json", dir=og.tempdir)
+def test_save_restore_full(env, breakfast_table, tmp_path):
+    water = env.scene.get_system("water")
+    water.generate_particles(positions=th.tensor([[0.0, 0.0, 0.5], [0.1, 0.0, 0.55]]))
+    positions = water.get_particles_position_orientation()[0].clone()
+    velocities = water.default_particle_instancer.particle_velocities.clone()
+
+    tmp_json_path = str(tmp_path / "scene.json")
     og.sim.save([tmp_json_path])
 
     # Clear the simulator
@@ -74,6 +79,9 @@ def test_save_restore_full(env, breakfast_table):
 
     # Make sure we still have an object that existed beforehand
     assert og.sim.scenes[0].object_registry("name", "breakfast_table") is not None
+    restored = env.scene.get_system("water")
+    th.testing.assert_close(restored.get_particles_position_orientation()[0], positions)
+    th.testing.assert_close(restored.default_particle_instancer.particle_velocities, velocities)
 
 
 def test_dump_load_fluid_particles(env):

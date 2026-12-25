@@ -4,7 +4,8 @@ import torch as th
 
 import omnigibson as og
 from omnigibson.macros import create_module_macros
-from omnigibson.prims.geom_prim import GeomPrim
+from omnigibson.usd.geometry import ImportedMesh, import_visual_mesh
+from omnigibson.usd.transform import filter_collision_pair
 from omnigibson.scenes.traversable_scene import TraversableScene
 from omnigibson.utils.asset_utils import get_scene_path
 from omnigibson.utils.ui_utils import create_module_logger
@@ -53,7 +54,9 @@ class StaticTraversableScene(TraversableScene):
         self._scene_mesh = None
 
         # Run super init
-        assert og.sim.floor_plane, "Floor plane must be enabled for StaticTraversableScene"
+        assert og.require_simulator().floor_plane_path is not None, (
+            "Floor plane must be enabled for StaticTraversableScene"
+        )
         super().__init__(
             scene_model=scene_model,
             scene_file=scene_file,
@@ -83,12 +86,15 @@ class StaticTraversableScene(TraversableScene):
         )
 
         # Grab the actual mesh prim
-        self._scene_mesh = GeomPrim(
+        mesh = import_visual_mesh(
+            self,
             relative_prim_path=f"/scene/mesh_z_up/{self.scene_model}_mesh_texture",
             name=f"{self.scene_model}_mesh",
         )
-        self._scene_mesh.load(self)
-        setup_collision_apis(self._scene_mesh.prim)
+        # Renderers may need to keep a material user alive. Native scenes only
+        # need the mesh for the USD edits in this method.
+        self._scene_mesh = None if isinstance(mesh, ImportedMesh) else mesh
+        setup_collision_apis(mesh.prim)
 
         # Load floor metadata
         floor_height_path = os.path.join(get_scene_path(self.scene_model), "floors.txt")
@@ -105,7 +111,8 @@ class StaticTraversableScene(TraversableScene):
         self._scene_prim.set_position_orientation(position=scene_position)
 
         # Filter the collision between the scene mesh and the floor plane
-        self._scene_mesh.add_filtered_collision_pair(prim=og.sim.floor_plane)
+        sim = og.require_simulator()
+        filter_collision_pair(mesh.prim, sim.stage.GetPrimAtPath(sim.floor_plane_path))
 
         # Load the traversability map
         self._trav_map.load_map(get_scene_path(self.scene_model))
