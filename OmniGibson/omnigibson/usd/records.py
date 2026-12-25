@@ -5,7 +5,12 @@
 PRIM_CLASSES = {
     "BasePrim": ("prim_base", "legacy_base"),
     "ClothPrim": ("cloth_prim", "handles"),
+    "EntityPrim": ("entity_prim", "legacy"),
     "GeomPrim": ("geom_prim", "handles"),
+    "JointPrim": ("joint_prim", "legacy"),
+    "RigidPrim": ("rigid_prim", "legacy"),
+    "RigidDynamicPrim": ("rigid_dynamic_prim", "legacy"),
+    "RigidKinematicPrim": ("rigid_kinematic_prim", "legacy"),
     "XFormPrim": ("xform_prim", "handles"),
 }
 _MATERIAL_CLASSES = {
