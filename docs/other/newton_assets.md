@@ -8,9 +8,10 @@ export OMNIGIBSON_PHYSICS_BACKEND=newton
 export OMNIGIBSON_RENDER_BACKEND=none
 export OMNIGIBSON_HEADLESS=1
 export OMNIGIBSON_NEWTON_NATIVE_ASSETS=1
+unset OMNIGIBSON_NEWTON_PHYSICS_EQUIVALENT
 ```
 
-For rendering or another physics backend, unset the native flag and start a new process.
+For rendering or another physics backend, unset both flags and start a new process.
 Both paths keep the public `DatasetObject` and `Robot` interfaces. The flag selects the binding
 and the lifetime of editable handles. Both paths use the shared operations below. When running
 Newton, both also use the model index and controller rows.
@@ -22,8 +23,11 @@ The native path separates four responsibilities.
 3. `omnigibson.objects.newton_entity` binds public objects to the imported asset and its physics views.
 4. `og_newton_runtime.entities` indexes the model topology. Physics views use the index to address current state and control arrays.
 
-The physics backend still builds the model from the stage. No offline asset conversion or changes to
-the Newton packages are required. The native path keeps a Python object for each link and movable
+The configuration above builds the model from the composed stage with stock Newton 1.9.
+The [headless loading guide](newton_loading.md) covers the optional in-memory importer,
+its Newton dependencies and rollback. Neither path requires offline asset conversion.
+
+The native path keeps a Python object for each link and movable
 joint so callers can use `obj.links` and `obj.joints`. Those objects share operations with the legacy
 classes. Mesh queries can use imported data without creating an editable USD handle for every shape.
 
@@ -88,8 +92,8 @@ information to determine whether it has movable joints.
 
 The USD stage owns the authored assets. A source file and its composed scene instance can have different
 joints. Read each at its own import boundary. Apply the same schema edits and validate transforms in the
-same order as the existing loader. Pass the composed stage to Newton for the actual mass, inertia and
-shape import. No precompiled scene is required.
+same order as the existing loader. The stage importer reads mass, inertia and shapes directly from the stage.
+The optional in-memory importer resolves those values from the current asset inputs.
 
 `omnigibson.usd.entity.import_entity` lends the object its composed USD node for the duration of the
 authoring callbacks and drops the reference even if a callback raises. `UsdProperties` resolves later edits
@@ -271,6 +275,7 @@ Run both bindings in separate processes on a CUDA device. Object removal covers 
 path, and full scene restore checks particle poses and velocities after a JSON round trip.
 
 ```bash
+unset OMNIGIBSON_NEWTON_PHYSICS_EQUIVALENT
 for native in 0 1; do
   OMNIGIBSON_HEADLESS=1 OMNIGIBSON_PHYSICS_BACKEND=newton OMNIGIBSON_RENDER_BACKEND=none \
     OMNIGIBSON_NEWTON_NATIVE_ASSETS="$native" \
