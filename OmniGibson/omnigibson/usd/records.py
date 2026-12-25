@@ -4,6 +4,9 @@
 # (module, class) pairs so a user class with the same name is unaffected.
 PRIM_CLASSES = {
     "BasePrim": ("prim_base", "legacy_base"),
+    "ClothPrim": ("cloth_prim", "handles"),
+    "GeomPrim": ("geom_prim", "handles"),
+    "XFormPrim": ("xform_prim", "handles"),
 }
 _MATERIAL_CLASSES = {
     "MaterialPrim": ("material_prim", "material"),

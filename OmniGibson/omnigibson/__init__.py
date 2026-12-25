@@ -18,6 +18,7 @@ from omnigibson.scenes import REGISTERED_SCENES
 from omnigibson.sensors import ALL_SENSOR_MODALITIES
 from omnigibson.simulator import _launch_simulator as launch
 from omnigibson.tasks import REGISTERED_TASKS
+from omnigibson.usd import NATIVE_ASSETS as _NATIVE_ASSETS
 
 
 if TYPE_CHECKING:
@@ -42,6 +43,9 @@ if TYPE_CHECKING:
         stage: Usd.Stage
         floor_plane_path: str | None
         fabric_hierarchy: FabricHierarchy | None
+
+        @property
+        def usd_revision(self) -> int | None: ...
 
         def editing_usd(self, stage=None) -> AbstractContextManager: ...
         def is_playing(self) -> bool: ...
@@ -143,6 +147,15 @@ def beep():
     threading.Thread(target=play, daemon=True).start()
 
 
+def __getattr__(name):
+    # Older scripts access og.prims directly after importing omnigibson.
+    if name == "prims" and not _NATIVE_ASSETS:
+        from importlib import import_module
+
+        return import_module(".prims", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def clear(
     gravity=None,
     physics_dt=None,
@@ -217,12 +230,12 @@ def clear(
 def _clear_load_caches():
     """Empties the module-level caches that loading fills (see og.clear())"""
     from omnigibson.objects import usd_object
-    from omnigibson.prims import xform_prim
+    from omnigibson.usd.authoring import clear_pose_cache
     from omnigibson.utils import usd_utils
 
     usd_object._PREPARED_USDS.clear()
     usd_utils._MESH_VOLUME_AND_COM.clear()
-    xform_prim._PARENT_POSES.clear()
+    clear_pose_cache()
 
 
 def cleanup(*args, **kwargs):

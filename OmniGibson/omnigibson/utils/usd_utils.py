@@ -3402,7 +3402,7 @@ def _compute_mesh_volume_and_com(mesh_prim, world_frame):
     return volume, com.to(dtype=th.float32)
 
 
-def check_extent_radius_ratio(geom_prim, com):
+def check_extent_radius_ratio(geom_prim, com, *, prim=None):
     """
     Checks if the min extent in world frame and the extent radius ratio in local frame of @geom_prim is within the
     acceptable range for PhysX GPU acceleration (not too thin, and not too oblong)
@@ -3412,11 +3412,14 @@ def check_extent_radius_ratio(geom_prim, com):
     Args:
         geom_prim (GeomPrim): Geom prim to check
         com (th.tensor): Center of mass of the mesh. Obtained from get_mesh_volume_and_com
+        prim (Usd.Prim or None): Already resolved shape during import.
 
     Returns:
         bool: True if the min extent (world) and the extent radius ratio (local frame) is acceptable, False otherwise
     """
-    mesh_type = geom_prim.prim.GetPrimTypeInfo().GetTypeName()
+    if prim is None:
+        prim = geom_prim.prim
+    mesh_type = prim.GetPrimTypeInfo().GetTypeName()
     # Non-mesh prims are always considered to be within the acceptable range
     if mesh_type != "Mesh":
         return True
