@@ -7,9 +7,9 @@ import torch as th
 import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
-from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.entities.state import EntityState
 from omnigibson.usd.entity import UsdProperties
+from omnigibson.usd import NATIVE_ASSETS, get_asset_importer
 from omnigibson.usd.authoring import TransformEditor
 from omnigibson.usd.stage import (
     StageReference,
@@ -70,6 +70,9 @@ def filter_collision_pair(first, second):
     with og.require_simulator().editing_usd():
         first_api.GetFilteredPairsRel().AddTarget(second.GetPath())
         second_api.GetFilteredPairsRel().AddTarget(first.GetPath())
+        importer = get_asset_importer(first.GetStage())
+        if importer is not None:
+            importer.filter_pair(str(first.GetPath()), str(second.GetPath()), True)
 
 
 class TransformAPI(UsdProperties, EntityState, Recreatable):
@@ -414,6 +417,9 @@ class TransformAPI(UsdProperties, EntityState, Recreatable):
         with og.require_simulator().editing_usd():
             self_api.GetFilteredPairsRel().RemoveTarget(prim.prim_path)
             other_api.GetFilteredPairsRel().RemoveTarget(self.prim_path)
+            importer = get_asset_importer(self_api.GetPrim().GetStage())
+            if importer is not None:
+                importer.filter_pair(self.prim_path, prim.prim_path, False)
 
     def _dump_state(self):
         pos, ori = self.get_position_orientation()

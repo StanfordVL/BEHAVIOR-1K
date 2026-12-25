@@ -4,6 +4,7 @@ from itertools import chain
 from typing import TYPE_CHECKING
 from dataclasses import dataclass, field
 
+import numpy as np
 import torch as th
 
 import omnigibson as og
@@ -16,10 +17,12 @@ from omnigibson.utils.constants import GEOM_TYPES
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import (
+    _pose_values,
     absolute_prim_path_to_scene_relative,
     apply_collision_approximation,
     check_extent_radius_ratio,
     get_mesh_volume_and_com,
+    imported_topology,
 )
 
 if TYPE_CHECKING:
@@ -156,6 +159,34 @@ def _shapes(root, edits, backend):
     return geom_prims
 
 
+def _capture_moment(prim, volume, com):
+    """Snapshot the current child frame before any later USD edits."""
+    if com.device.type != "cpu" or com.dtype != th.float32 or com.shape != (3,) or com.requires_grad:
+        return None
+    scale = prim.GetAttribute("xformOp:scale").Get()
+    if not isinstance(scale, (lazy.pxr.Gf.Vec3d, lazy.pxr.Gf.Vec3f, lazy.pxr.Gf.Vec3h)):
+        return None
+    matrix = lazy.pxr.UsdGeom.Xformable(prim).GetLocalTransformation(lazy.pxr.Usd.TimeCode.Default())
+    position, orientation = _pose_values(matrix)
+    return volume, (*position, *scale, *com.tolist()), orientation
+
+
+def _append_moments(rows, coms, vols, device):
+    """Upload positions, scales and centers once. Retain each original matrix-vector product."""
+    if not rows:
+        return
+    packed = np.asarray([(*data, volume) for volume, data, _ in rows], dtype=np.float32)
+    values = th.from_numpy(packed).to(device, non_blocking=True)
+    positions, scales, centers, volumes = values.split((3, 3, 3, 1), dim=1)
+    # Keep the left-to-right scalar products from T.prod3. Its compiled scalar
+    # path would specialize a new graph for each group size.
+    vols.extend(volumes[:, 0] * (scales[:, 0] * scales[:, 1] * scales[:, 2]))
+    for (_, _, quaternion), pos, point in zip(rows, positions, centers * scales, strict=True):
+        rotation = import_rotation_matrix(th.tensor(quaternion, device="cpu", dtype=th.float32), device=device)
+        coms.append(rotation @ point + pos)
+    rows.clear()
+
+
 def import_link_geometry(root, scene, name, prepared, *, defer_meshes, contact_offset, rest_offset):
     """Finish all required USD writes and validations before publishing the link."""
     sim = og.require_simulator()
@@ -171,6 +202,13 @@ def import_link_geometry(root, scene, name, prepared, *, defer_meshes, contact_o
     reuse_geometry = defer_meshes and sim.is_stopped()
     verified_poses = {} if reuse_geometry else None
     geometry = getattr(sim.physics_backend, "collision_geometry", None) if reuse_geometry else None
+    pack = (
+        reuse_geometry
+        and getattr(sim.physics_backend, "physics_equivalent", False)
+        and th.device(sim.device).type == "cuda"
+        and th.get_default_dtype() == th.float32
+    )
+    pending = []
     coms, vols = [], []
     for prim, is_collision, check_dimensions in shapes:
         mesh_name, mesh_path = prim.GetName(), prim.GetPath().pathString
@@ -201,15 +239,20 @@ def import_link_geometry(root, scene, name, prepared, *, defer_meshes, contact_o
             # its own stage address just to read the same geometry again.
             imported = None
             if check_dimensions and ordinary_mesh and geometry is not None and isinstance(mesh, ImportedMesh):
-                imported = mesh.import_collision_geometry(geometry.read(prim))
+                imported = mesh.import_collision_geometry(geometry.read(prim, imported_topology(prim)))
             volume, com = get_mesh_volume_and_com(prim) if imported is None else imported
             # We need to transform the volume and CoM from the mesh's local frame to the link's local frame
-            local_pos, local_orn = mesh.get_position_orientation(frame="parent")
-            scale = get_prim_scale(prim) if defer_meshes else mesh.scale
-            vols.append(volume * T.prod3(scale))
-            # Trimesh computes the center on the CPU. The local pose and scale use the simulation device.
-            device_com = com.to(local_orn.device, non_blocking=NATIVE_ASSETS)
-            coms.append(import_rotation_matrix(local_orn) @ (device_com * scale) + local_pos)
+            row = _capture_moment(prim, volume, com) if pack and ordinary_mesh and type(mesh) is ImportedMesh else None
+            if row is not None:
+                pending.append(row)
+            else:
+                _append_moments(pending, coms, vols, sim.device)
+                local_pos, local_orn = mesh.get_position_orientation(frame="parent")
+                scale = get_prim_scale(prim) if defer_meshes else mesh.scale
+                vols.append(volume * T.prod3(scale))
+                # Trimesh computes the center on the CPU. The local pose and scale use the simulation device.
+                device_com = com.to(local_orn.device, non_blocking=NATIVE_ASSETS)
+                coms.append(import_rotation_matrix(local_orn) @ (device_com * scale) + local_pos)
             # If the ratio between the max extent and min radius is too large (i.e. shape too oblong), use
             # boundingCube approximation for the underlying collision approximation for GPU compatibility
             if check_dimensions and not check_extent_radius_ratio(mesh, com, prim=prim):
@@ -237,6 +280,7 @@ def import_link_geometry(root, scene, name, prepared, *, defer_meshes, contact_o
                     set_prim_attribute(prim, "purpose", "guide")
 
     # If we have any collision meshes, compute the center of mass from collision geometry
+    _append_moments(pending, coms, vols, sim.device)
     center = None
     if coms:
         coms_tensor = th.stack(coms)

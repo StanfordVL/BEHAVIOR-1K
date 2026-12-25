@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 
 import omnigibson as og
 import omnigibson.lazy as lazy
+from omnigibson.usd import get_asset_importer
 from omnigibson.utils.usd_utils import (
     get_sdf_value_type_name,
     activate_prim_and_children,
@@ -61,12 +62,24 @@ def get_prim_attribute(prim, attr) -> Any:
     return attribute.Get() if attribute.IsValid() else None
 
 
+def write_attribute(attribute, value):
+    """Publish the authored value to both the public stage and the physics input."""
+    if attribute.Set(value):
+        importer = get_asset_importer(attribute.GetStage())
+        if importer is not None:
+            name = attribute.GetName()
+            if name == "points":
+                importer.set_points(attribute.GetPrim(), value)
+            elif name != "purpose":
+                importer.set(attribute.GetPrimPath().pathString, name, value)
+
+
 def set_prim_attribute(prim, attr, val):
     with og.require_simulator().editing_usd():
         attribute = prim.GetAttribute(attr)
         if not attribute.IsValid():
             attribute = prim.CreateAttribute(attr, get_sdf_value_type_name(val))
-        attribute.Set(val)
+        write_attribute(attribute, val)
 
 
 def set_prim_visibility(prim, visible):
