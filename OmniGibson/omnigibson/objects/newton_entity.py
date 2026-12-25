@@ -17,6 +17,7 @@ from omnigibson.entities.joint import JointAPI
 from omnigibson.entities.dynamic import DynamicBodyAPI
 from omnigibson.entities.kinematic import KinematicBodyAPI
 from omnigibson.entities.rigid import RigidBodyAPI
+from omnigibson.usd import get_asset_importer
 from omnigibson.usd.cloth import ClothAPI
 from omnigibson.usd.entity import bind_address, import_entity
 from omnigibson.usd.transform import TransformAPI
@@ -91,8 +92,14 @@ class NewtonEntity(ArticulationAPI):
     def _post_load(self):
         # A composed scene may have additional fixed joints or overrides.
         # Discard the index before object-state callbacks can edit the stage.
+        importer = get_asset_importer()
         if self._prim_type == PrimType.RIGID:
-            self._import_topology = read_topology(self.prim)
+            if importer is None:
+                self._import_topology = read_topology(self.prim)
+            else:
+                with og.require_simulator().editing_usd():
+                    importer.prepare_links(self.prim)
+                self._import_topology = importer.load(self)
         try:
             super()._post_load()
         finally:
@@ -124,9 +131,26 @@ class NewtonEntity(ArticulationAPI):
                 self._retire_bindings(self._joints)
             if self._links:
                 self._retire_bindings(self._links)
+        importer = get_asset_importer()
+        if importer is not None:
+            importer.remove(self.prim_path, self)
         super()._detach()
 
+    def _topology(self):
+        if self._import_topology is not None:
+            return self._import_topology
+        if self._prim_type == PrimType.RIGID:
+            importer = get_asset_importer()
+            if importer is not None:
+                return importer.topology(self)
+        return None
+
     def _bind_link(self, link, prim):
+        if self._prim_type == PrimType.CLOTH:
+            importer = get_asset_importer()
+            if importer is not None:
+                # Cloth setup can edit the mesh or fail. The parent owns the input in either case.
+                importer.load_cloth(prim, self)
         import_entity(link, self.scene, child=prim)
 
     def update_links(self):

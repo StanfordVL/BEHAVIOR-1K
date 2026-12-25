@@ -5,6 +5,8 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros
+from omnigibson.usd import get_asset_importer
+from omnigibson.usd.authoring import local_pose_for_write, local_poses_for_snapshot
 from omnigibson.usd.geometry import (
     ImportedMesh,
     editable_mesh,
@@ -13,7 +15,7 @@ from omnigibson.usd.geometry import (
     set_mesh_physics_material,
     set_mesh_scale,
 )
-from omnigibson.usd.stage import set_prim_visibility
+from omnigibson.usd.stage import set_prim_visibility, write_attribute
 from omnigibson.systems.system_base import BaseSystem, PhysicalParticleSystem, VisualParticleSystem
 from omnigibson.utils.constants import PrimType
 from omnigibson.utils.python_utils import torch_delete
@@ -24,6 +26,7 @@ from omnigibson.utils.ui_utils import create_module_logger, suppress_omni_log
 from omnigibson.utils.usd_utils import (
     PhysicsMaterial,
     absolute_prim_path_to_scene_relative,
+    ensure_collision_schemas,
     ensure_usd_api,
     get_prim_at_path,
     scene_relative_prim_path_to_absolute,
@@ -749,6 +752,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
             poses = th.zeros((n_particles, 4, 4), device=og.sim.device)
             for i, name in enumerate(particles):
                 poses[i] = self._particles_local_mat[name]
+            return local_poses_for_snapshot(poses)
         else:
             # Iterate over all particles and compute link tfs programmatically, then batch the matrix transform
             link_tfs = dict()
@@ -978,7 +982,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
             name (str): Name of the particle to compute local transform matrix for
             mat (n-array): (4, 4) homogeneous transform matrix
         """
-        set_mesh_local_pose(self._particles[name], *T.mat2pose(mat))
+        set_mesh_local_pose(self._particles[name], *local_pose_for_write(mat))
 
         # Store updated value
         self._particles_local_mat[name] = mat
@@ -1290,19 +1294,26 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
     def _load_new_particle(self, relative_prim_path, name):
         # We copy the template prim and generate the new object if the prim doesn't already exist, otherwise we
         # reference the pre-existing one
+        sim = og.require_simulator()
         prim_path = scene_relative_prim_path_to_absolute(self.scene, relative_prim_path)
+        mass_api = None
         if not get_prim_at_path(prim_path):
-            with og.sim.editing_usd():
-                og.require_simulator().render_backend.copy_prim(self._particle_geometry.prim_path, prim_path)
+            with sim.editing_usd():
+                sim.render_backend.copy_prim(self._particle_geometry.prim_path, prim_path)
             # Apply RigidBodyAPI to it so it is subject to physics
             prim = get_prim_at_path(prim_path)
             ensure_usd_api(prim, lazy.pxr.UsdPhysics.RigidBodyAPI)
             mass_api = ensure_usd_api(prim, lazy.pxr.UsdPhysics.MassAPI)
-            with og.sim.editing_usd():
-                mass_api.GetDensityAttr().Set(self.particle_density)
             add_semantic_label(prim=prim, label=self.name)
         result = import_visual_mesh(self.scene, relative_prim_path, name)
-        setup_collision_apis(result.prim)
+        schemas = ensure_collision_schemas(result.prim)
+        importer = get_asset_importer()
+        if importer is not None:
+            importer.load_particle(result.prim)
+        if mass_api is not None:
+            with sim.editing_usd():
+                write_attribute(mass_api.GetDensityAttr(), self.particle_density)
+        setup_collision_apis(result.prim, schemas=schemas)
         set_mesh_physics_material(result, self.particle_physics_material)
         return result
 
