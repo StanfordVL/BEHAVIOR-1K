@@ -495,6 +495,11 @@ class VisualParticleSystem(BaseSystem):
         raise NotImplementedError()
 
     @property
+    def particle_aabb_extent(self):
+        """World-space extent of the particle template, including its current scale."""
+        return self.particle_object.aabb_extent
+
+    @property
     def groups(self):
         """
         Returns:
@@ -667,7 +672,7 @@ class VisualParticleSystem(BaseSystem):
         )
 
         # Convert these into scaling factors for the x and y axes for our particle object
-        particle_bbox = self.particle_object.aabb_extent
+        particle_bbox = self.particle_aabb_extent
         minimum = th.tensor(
             [bbox_lower_limit / particle_bbox[0], bbox_lower_limit / particle_bbox[1], 1.0], device=particle_bbox.device
         )

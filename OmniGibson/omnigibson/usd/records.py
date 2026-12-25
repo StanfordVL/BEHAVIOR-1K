@@ -24,4 +24,7 @@ IMPLEMENTATION_MODULES: dict[tuple[str, str], str] = {
     (f"omnigibson.prims.{old}", name): f"omnigibson.usd.{new}"
     for name, (old, new) in (PRIM_CLASSES | _MATERIAL_CLASSES).items()
 }
+IMPLEMENTATION_MODULES[("omnigibson.systems.micro_particle_system", "PhysxParticleInstancer")] = (
+    "omnigibson.physics_backends.physx_particles"
+)
 SAVED_MODULES = {(new, name): old for (old, name), new in IMPLEMENTATION_MODULES.items()}

@@ -354,6 +354,24 @@ class PhysXBackend(PhysicsBackend):
     def physics_sim_view(self):
         return self._sim_context.physics_sim_view
 
+    def create_scene_rigid_body_view(self):
+        from omnigibson.entities.kinematic import KinematicBodyAPI
+        from omnigibson.utils.constants import PrimType
+
+        if self.sim is None:
+            raise RuntimeError("Cannot enumerate scene links before simulator initialization")
+        # PhysX returns an invalid view when the pattern matches no bodies.
+        # A kinematic root can still have dynamic children, so check each link.
+        if all(
+            isinstance(link, KinematicBodyAPI)
+            for scene in self.sim.scenes
+            for obj in scene.objects
+            if obj.prim_type == PrimType.RIGID
+            for link in obj.links.values()
+        ):
+            return None
+        return super().create_scene_rigid_body_view()
+
     def refresh_physics_sim_view(self):
         SimulationManager = lazy.isaacsim.core.simulation_manager.SimulationManager
         IsaacEvents = lazy.isaacsim.core.simulation_manager.IsaacEvents
@@ -426,18 +444,21 @@ class PhysXBackend(PhysicsBackend):
     def create_cloth_crumple_walls(self, scene, centers, normals, half_extent):
         # Bare (Kit-only) ground planes, which PhysX simulates
         import omnigibson.utils.transform_utils as T
-        from omnigibson.prims.xform_prim import XFormPrim
+        from omnigibson.usd.handles import XFormPrim
 
         walls = []
         for i, (center, normal) in enumerate(zip(centers, normals)):
-            plane = lazy.isaacsim.core.api.objects.ground_plane.GroundPlane(
-                prim_path=f"/World/plane_{i}",
-                name=f"plane_{i}",
-                z_position=0,
-                size=half_extent[2].item(),
-                color=None,
-                visible=False,
-            )
+            if self.sim is None:
+                raise RuntimeError("Cannot create cloth walls before simulator initialization")
+            with self.sim.editing_usd():
+                plane = lazy.isaacsim.core.api.objects.ground_plane.GroundPlane(
+                    prim_path=f"/World/plane_{i}",
+                    name=f"plane_{i}",
+                    z_position=0,
+                    size=half_extent[2].item(),
+                    color=None,
+                    visible=False,
+                )
 
             plane_as_prim = XFormPrim(
                 relative_prim_path=f"/plane_{i}",
@@ -545,7 +566,7 @@ class PhysXBackend(PhysicsBackend):
     def create_particle_instancer(
         self, system, name, idn, particle_group, positions, velocities, orientations, scales, prototype_indices
     ):
-        from omnigibson.systems.micro_particle_system import PhysxParticleInstancer
+        from omnigibson.physics_backends.physx_particles import PhysxParticleInstancer
         from omnigibson.utils.physx_utils import create_physx_particleset_pointinstancer
         from omnigibson.utils.usd_utils import absolute_prim_path_to_scene_relative
 
