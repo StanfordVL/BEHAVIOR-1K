@@ -15,7 +15,7 @@ import omnigibson.utils.asset_utils
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import gm
 from omnigibson.objects.usd_object import USDObject
-from omnigibson.prims.xform_prim import XFormPrim
+from omnigibson.usd.transform import import_frame, remove_frame
 from omnigibson.robots import REGISTERED_ROBOTS
 from omnigibson.systems import Cloth
 from omnigibson.systems.micro_particle_system import FluidSystem
@@ -357,11 +357,7 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
                 scene_prim_obj = add_asset_to_stage(asset_path=self.prebuild(), prim_path=scene_absolute_path)
 
         # Store world prim and load the scene into the simulator
-        self._scene_prim = XFormPrim(
-            relative_prim_path=scene_relative_path,
-            name=f"scene_{self.idx}",
-        )
-        self._scene_prim.load(None)
+        self._scene_prim = import_frame(None, scene_relative_path, f"scene_{self.idx}")
         if self.scene_file is not None:
             assert self._scene_prim.prim_path == scene_prim_obj.GetPath().pathString, "Scene prim path mismatch!"
 
@@ -533,7 +529,7 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
         og.sim.batch_remove_objects(list(self.objects))
 
         # Remove the scene prim.
-        self._scene_prim.remove()
+        remove_frame(self._scene_prim)
 
         if gm.ENABLE_TRANSITION_RULES:
             # Clear the transition rule API

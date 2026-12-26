@@ -2,6 +2,7 @@ import pytest
 
 import omnigibson as og
 from omnigibson.objects import DatasetObject
+from omnigibson.usd import NATIVE_ASSETS
 
 
 def test_removal_and_readdition(env):
@@ -36,6 +37,13 @@ def test_removal_and_readdition(env):
     )
     env.scene.add_object(apple2)
     og.sim.step()
+
+    # A retired handle must not be able to remove the new object at the same path.
+    if NATIVE_ASSETS:
+        assert not apple.is_valid()
+        with pytest.raises(ValueError):
+            apple.remove()
+        assert apple2.is_valid()
 
     # Clear the stuff we added
     env.scene.remove_object(apple2)

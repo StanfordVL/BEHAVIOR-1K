@@ -162,8 +162,9 @@ class CameraLabels:
         stage = sim.stage
         known_classes = semantic_class_name_to_id()
         objects = {obj.prim_path: obj.category for scene in sim.scenes for obj in scene.objects}
-        if sim.floor_plane is not None:
-            objects[sim.floor_plane.prim_path] = "floors"
+        floor_path = sim.floor_plane_path
+        if floor_path is not None:
+            objects[floor_path] = "floors"
 
         @lru_cache(maxsize=None)
         def resolve(path):
@@ -222,8 +223,8 @@ class CameraLabels:
         # The lookup tables are valid for the lifetime of these raw scene labels.
         self.sensor_label_tables = {}
         self._instance_ids = mappings[1]
-        if sim.floor_plane is not None:
-            self._instance_ids.pop(sim.floor_plane.prim_path, None)
+        if floor_path is not None:
+            self._instance_ids.pop(floor_path, None)
         self._instance_labels = None
 
     def _labels_for_scene(self, sensor):

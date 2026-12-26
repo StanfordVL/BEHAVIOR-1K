@@ -9,8 +9,6 @@ from omnigibson.object_states.joint_break_subscribed_state_mixin import JointBre
 from omnigibson.object_states.link_based_state_mixin import LinkBasedStateMixin
 from omnigibson.object_states.object_state_base import BooleanStateMixin, RelativeObjectState
 from omnigibson.object_states.update_state_mixin import UpdateStateMixin
-from omnigibson.prims.geom_prim import GeomPrim
-from omnigibson.prims.material_prim import OmniPBRMaterialPrim
 from omnigibson.utils.constants import JointType
 from omnigibson.utils.python_utils import classproperty
 from omnigibson.utils.ui_utils import create_module_logger
@@ -159,6 +157,9 @@ class AttachedTo(
         The markers start at the attachment point and extend in their respective directions:
         X-axis (Red), Y-axis (Green), Z-axis (Blue).
         """
+        from omnigibson.usd.handles import GeomPrim
+        from omnigibson.usd.material import OmniPBRMaterialPrim
+
         scene = self.obj.scene
 
         # Create materials for each axis

@@ -16,8 +16,15 @@ from omnigibson.object_states.object_state_base import IntrinsicObjectState
 from omnigibson.object_states.saturated import ModifiedParticles, Saturated
 from omnigibson.object_states.toggle import ToggledOn
 from omnigibson.object_states.update_state_mixin import UpdateStateMixin
-from omnigibson.prims.geom_prim import GeomPrim
-from omnigibson.prims.prim_base import BasePrim
+from omnigibson.usd.geometry import (
+    ImportedMesh,
+    detach_mesh_import,
+    editable_mesh,
+    import_visual_mesh,
+    set_mesh_local_pose,
+    set_mesh_scale,
+)
+from omnigibson.usd.stage import require_prim, set_prim_visibility
 from omnigibson.systems import MicroParticleSystem
 from omnigibson.systems.system_base import PhysicalParticleSystem
 
@@ -75,6 +82,24 @@ m.PROJECTION_VISUALIZATION_SPREAD_FACTOR = 0.8
 
 # Whether to visualize direction vector for particle applier
 m.USE_PARTICLE_APPLIER_DIRECTION_INDICATOR = True
+
+
+def _import_projection_mesh(scene, path, name, *, visible):
+    mesh = import_visual_mesh(scene, absolute_prim_path_to_scene_relative(scene, path), name)
+    if not isinstance(mesh, ImportedMesh):
+        mesh.initialize()
+    set_prim_visibility(mesh.prim, visible)
+    return mesh
+
+
+def _align_projection(mesh, shape, extents):
+    # Spheres are centered on the link. Other shapes start at the link and extend along negative z.
+    z_offset = 0.0 if shape == "Sphere" else extents[2] / 2
+    set_mesh_local_pose(
+        mesh,
+        position=th.tensor([0, 0, -z_offset]),
+        orientation=T.euler2quat(th.tensor([0, 0, 0], dtype=th.float32)),
+    )
 
 
 def create_projection_visualization(
@@ -158,6 +183,8 @@ def create_projection_visualization(
     prototype_path = "/".join(sprite_path.split("/")[:-1]) + "/prototype"
     create_primitive_mesh(prototype_path, primitive_type="Sphere")
     relative_prototype_path = absolute_prim_path_to_scene_relative(scene, prototype_path)
+    from omnigibson.usd.handles import GeomPrim
+
     prototype = GeomPrim(relative_prim_path=relative_prototype_path, name=f"{projection_name}_prototype")
     prototype.load(scene)
     prototype.initialize()
@@ -236,7 +263,7 @@ class ParticleModifier(IntrinsicObjectState, LinkBasedStateMixin, UpdateStateMix
         # Store internal variables
         self.method = method
         self.projection_source_sphere = None
-        self.projection_mesh = None
+        self._projection_mesh = None
         self._check_overlap = None
         self._link_prim_paths = None
         self._current_step = None
@@ -247,6 +274,21 @@ class ParticleModifier(IntrinsicObjectState, LinkBasedStateMixin, UpdateStateMix
 
         # Parse conditions
         self._conditions = self._parse_conditions(conditions=conditions)
+
+    @property
+    def projection_mesh(self):
+        """Expose the editable projection volume only when requested."""
+        if isinstance(self._projection_mesh, ImportedMesh):
+            self._projection_mesh = editable_mesh(self._projection_mesh, self.obj.scene, initialized=True)
+        return self._projection_mesh
+
+    @projection_mesh.setter
+    def projection_mesh(self, mesh):
+        self._projection_mesh = mesh
+
+    def remove(self):
+        super().remove()
+        detach_mesh_import(self._projection_mesh)
 
     @property
     def conditions(self):
@@ -402,50 +444,32 @@ class ParticleModifier(IntrinsicObjectState, LinkBasedStateMixin, UpdateStateMix
                         f"pre-existing mesh type ({mesh_type})"
                     )
 
-            # Create the visual geom instance referencing the generated mesh prim, and then hide it
-            self.projection_mesh = GeomPrim(
-                relative_prim_path=absolute_prim_path_to_scene_relative(self.obj.scene, mesh_prim_path),
-                name=f"{name_prefix}_projection_mesh",
+            projection = _import_projection_mesh(
+                self.obj.scene, mesh_prim_path, f"{name_prefix}_projection_mesh", visible=False
             )
-            self.projection_mesh.load(self.obj.scene)
-            self.projection_mesh.initialize()
-            self.projection_mesh.visible = False
+            self._projection_mesh = projection
 
             # Make sure the shape-based attributes are not set, and only the scaling is set
-            property_names = set(self.projection_mesh.prim.GetPropertyNames())
+            property_names = set(require_prim(projection.prim).GetPropertyNames())
             for shape_attr, default_val in shape_defaults.items():
                 if shape_attr in property_names:
-                    val = self.projection_mesh.get_attribute(shape_attr)
+                    val = projection.get_attribute(shape_attr)
                     assert val == default_val, (
                         f"Projection mesh should have shape-based attribute {shape_attr} == {default_val}! Got: {val}"
                     )
 
             # Set the scale based on projection mesh params
-            self.projection_mesh.scale = self._projection_mesh_params["extents"]
+            extents = self._projection_mesh_params["extents"]
+            shape = self._projection_mesh_params["type"]
+            set_mesh_scale(projection, extents)
 
             # Make sure the object updates its meshes, and assert that there's only a single visual mesh
             # TODO: This is a bad idea. It creates orphaned prims when the mesh lists get overwritten. Why do we need this?
             self.link.update_meshes()
-            assert len(self.link.visual_meshes) == 1, (
-                f"Expected only a single projection mesh for {self.link}, got: {len(self.link.visual_meshes)}"
-            )
+            count = len(self.link.geometry(visual=True))
+            assert count == 1, f"Expected only a single projection mesh for {self.link}, got: {count}"
 
-            # Make sure the mesh is translated so that its tip lies at the meta link origin, and rotated so the vector
-            # from tip to tail faces the positive x axis
-            z_offset = (
-                0.0
-                if self._projection_mesh_params["type"] == "Sphere"
-                else self._projection_mesh_params["extents"][2] / 2
-            )
-
-            self.projection_mesh.set_position_orientation(
-                position=th.tensor([0, 0, -z_offset]),
-                orientation=T.euler2quat(th.tensor([0, 0, 0], dtype=th.float32)),
-                frame="parent",
-            )
-
-            # Store the projection mesh's IDs
-            # projection_mesh_ids = lazy.pxr.PhysicsSchemaTools.encodeSdfPath(self.projection_mesh.prim_path)
+            _align_projection(projection, shape, extents)
 
             # We also generate the function for checking overlaps at runtime
             def check_overlap():
@@ -469,34 +493,24 @@ class ParticleModifier(IntrinsicObjectState, LinkBasedStateMixin, UpdateStateMix
                 indicator_mesh_path = f"{mesh_prim_path}_direction_indicator"
                 with og.sim.editing_usd():
                     indicator_mesh_prim = (
-                        getattr(lazy.pxr.UsdGeom, self._projection_mesh_params["type"])
-                        .Define(og.sim.stage, indicator_mesh_path)
+                        getattr(lazy.pxr.UsdGeom, shape)
+                        .Define(og.require_simulator().stage, indicator_mesh_path)
                         .GetPrim()
                     )
                     property_names = set(indicator_mesh_prim.GetPropertyNames())
                     for shape_attr, default_val in shape_defaults.items():
                         if shape_attr in property_names:
                             indicator_mesh_prim.GetAttribute(shape_attr).Set(default_val)
-                indicator_mesh = GeomPrim(
-                    relative_prim_path=absolute_prim_path_to_scene_relative(self.obj.scene, indicator_mesh_path),
-                    name=f"{name_prefix}_projection_mesh_direction_indicator",
+                indicator_mesh = _import_projection_mesh(
+                    self.obj.scene,
+                    indicator_mesh_path,
+                    f"{name_prefix}_projection_mesh_direction_indicator",
+                    visible=True,
                 )
-                indicator_mesh.load(self.obj.scene)
-                indicator_mesh.initialize()
-                indicator_mesh.visible = True
                 # Scale is 5% of the full scale
-                indicator_mesh_rel_scale = 0.05
-                indicator_mesh.scale = self._projection_mesh_params["extents"] * indicator_mesh_rel_scale
-                indicator_z_offset = (
-                    0.0
-                    if self._projection_mesh_params["type"] == "Sphere"
-                    else self._projection_mesh_params["extents"][2] * indicator_mesh_rel_scale / 2
-                )
-                indicator_mesh.set_position_orientation(
-                    position=th.tensor([0, 0, -indicator_z_offset]),
-                    orientation=T.euler2quat(th.tensor([0, 0, 0], dtype=th.float32)),
-                    frame="parent",
-                )
+                indicator_extents = extents * 0.05
+                set_mesh_scale(indicator_mesh, indicator_extents)
+                _align_projection(indicator_mesh, shape, indicator_extents)
 
         elif self.method == ParticleModifyMethod.ADJACENCY:
             # Define the function for checking overlaps at runtime
@@ -1067,8 +1081,7 @@ class ParticleApplier(ParticleModifier):
         self.projection_system_prim = None
         self.projection_emitter = None
 
-        # TODO: particle visualization module has been deprecated since Isaac 4.2.0
-        # this is a placeholder to replace a part of the visualization code
+        # Keep the public activity flag independent of the retired Isaac emitter.
         self._projection_is_active = False
 
         # Run super
@@ -1082,81 +1095,6 @@ class ParticleApplier(ParticleModifier):
 
         # This will initialize the system if it's not initialized already.
         system = self.obj.scene.get_system(system_name, force_init=gm.USE_GPU_DYNAMICS)
-
-        # TODO: particle visualization module has been deprecated since Isaac 4.2.0
-        # We need to find a new way for this visualization; keeping this code for now for future reference
-        if self.visualize and False:
-            assert self._projection_mesh_params["type"] in {
-                "Cylinder",
-                "Cone",
-            }, f"{self.__class__.__name__} visualization only supports Cylinder and Cone types!"
-            radius, height = (
-                th.mean(self._projection_mesh_params["extents"][:2]) / 2.0,
-                self._projection_mesh_params["extents"][2],
-            )
-            # Generate the projection visualization
-            particle_radius = (
-                m.VISUAL_PARTICLE_PROJECTION_PARTICLE_RADIUS
-                if self.obj.scene.is_visual_particle_system(system_name=system.name)
-                else system.particle_radius
-            )
-
-            name_prefix = f"{self.obj.name}_{self.__class__.__name__}"
-            # Create the projection visualization if it doesn't already exist, otherwise we reference it directly
-            projection_name = f"{name_prefix}_projection_visualization"
-            projection_path = f"/OmniGraph/{projection_name}"
-            projection_visualization_path = f"{self.link.prim_path}/projection_visualization"
-            if lazy.isaacsim.core.utils.prims.is_prim_path_valid(projection_path):
-                self.projection_system = lazy.isaacsim.core.utils.prims.get_prim_at_path(projection_path)
-                self.projection_emitter = lazy.isaacsim.core.utils.prims.get_prim_at_path(f"{projection_path}/emitter")
-            else:
-                self.projection_system, self.projection_emitter = create_projection_visualization(
-                    scene=self.obj.scene,
-                    prim_path=projection_visualization_path,
-                    shape=self._projection_mesh_params["type"],
-                    projection_name=projection_name,
-                    projection_radius=radius,
-                    projection_height=height,
-                    particle_radius=particle_radius,
-                    parent_scale=self.link.scale,
-                    material=system.material,
-                )
-            relative_projection_system_path = absolute_prim_path_to_scene_relative(
-                self.obj.scene, self.projection_system.GetPrimPath().pathString
-            )
-            self.projection_system_prim = BasePrim(
-                relative_prim_path=relative_projection_system_path, name=projection_name
-            )
-            self.projection_system_prim.load(self.obj.scene)
-
-            # Create the visual geom instance referencing the generated source mesh prim, and then hide it
-            relative_projection_source_path = absolute_prim_path_to_scene_relative(
-                self.obj.scene, projection_visualization_path
-            )
-            self.projection_source_sphere = GeomPrim(
-                relative_prim_path=relative_projection_source_path, name=f"{name_prefix}_projection_source_sphere"
-            )
-            self.projection_source_sphere.load(self.obj.scene)
-            self.projection_source_sphere.initialize()
-            self.projection_source_sphere.visible = False
-            # Rotate by 90 degrees in y-axis so that the projection visualization aligns with the projection mesh
-            self.projection_source_sphere.set_position_orientation(
-                orientation=T.euler2quat(th.tensor([0, math.pi / 2, 0], dtype=th.float32)), frame="parent"
-            )
-
-            # Make sure the meta mesh is aligned with the meta link if visualizing
-            # This corresponds to checking (a) position of tip of projection mesh should align with origin of
-            # metalink, and (b) zero relative orientation between the metalink and the projection mesh
-            local_pos, local_quat = self.projection_mesh.get_position_orientation(frame="parent")
-            assert th.all(
-                th.isclose(
-                    local_pos + th.tensor([0, 0, height / 2.0], device=local_pos.device), th.zeros_like(local_pos)
-                )
-            ), "Projection mesh tip should align with metalink position!"
-            local_euler = T.quat2euler(local_quat)
-            assert th.all(th.isclose(local_euler, th.zeros_like(local_euler))), (
-                "Projection mesh orientation should align with metalink orientation!"
-            )
 
         # Store which method to use for sampling particle locations
         if self._sample_with_raycast:
@@ -1264,15 +1202,13 @@ class ParticleApplier(ParticleModifier):
         if self.visualize and self._current_step == 0:
             # Only one system in our conditions, so next(iter()) suffices
             is_active = all(condition(self.obj) for condition in next(iter(self.conditions.values())))
-            # TODO: particle visualization module has been deprecated since Isaac 4.2.0
-            # We need to find a new way for this visualization; keeping this code for now for future reference
-            # self.projection_emitter.GetProperty("inputs:active").Set(is_active)
             self._projection_is_active = is_active
 
         # Run super
         super()._update()
 
     def remove(self):
+        super().remove()
         # We need to remove the projection visualization if it exists
         if self.projection_system_prim is not None:
             og.sim.remove_prim(self.projection_system_prim)
@@ -1291,7 +1227,7 @@ class ParticleApplier(ParticleModifier):
                     system.create_attachment_group(obj=self.obj)
                 avg_scale = th.pow(T.prod3(self.obj.scale), 1 / 3)
                 scales = system.sample_scales_by_group(group=group, n=len(start_points))
-                cuboid_dimensions = scales * system.particle_object.aabb_extent.reshape(1, 3) * avg_scale
+                cuboid_dimensions = scales * system.particle_aabb_extent.reshape(1, 3) * avg_scale
             else:
                 scales = None
                 cuboid_dimensions = th.zeros(3, device=start_points.device)
@@ -1562,10 +1498,6 @@ class ParticleApplier(ParticleModifier):
 
     @property
     def projection_is_active(self):
-        # TODO: particle visualization module has been deprecated since Isaac 4.2.0
-        # We need to find a new way for this visualization; keeping this code for now for future reference
-        # # Only active if the projection mesh is enabled
-        # return self.projection_emitter.GetProperty("inputs:active").Get()
         return self._projection_is_active
 
     @classproperty

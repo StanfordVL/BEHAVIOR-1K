@@ -5,7 +5,15 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros
-from omnigibson.prims.geom_prim import GeomPrim
+from omnigibson.usd.geometry import (
+    ImportedMesh,
+    editable_mesh,
+    import_visual_mesh,
+    set_mesh_local_pose,
+    set_mesh_physics_material,
+    set_mesh_scale,
+)
+from omnigibson.usd.stage import set_prim_visibility
 from omnigibson.systems.system_base import BaseSystem, PhysicalParticleSystem, VisualParticleSystem
 from omnigibson.utils.constants import PrimType
 from omnigibson.utils.python_utils import torch_delete
@@ -80,7 +88,7 @@ class MacroParticleSystem(BaseSystem):
 
         # Make sure there is no ambiguity about which mesh to use as the particle from this template
         assert len(particle_template.links) == 1, "MacroParticleSystem particle template has more than one link"
-        assert len(particle_template.root_link.visual_meshes) == 1, (
+        assert len(particle_template.root_link.geometry(visual=True)) == 1, (
             "MacroParticleSystem particle template has more than one visual mesh"
         )
 
@@ -90,8 +98,33 @@ class MacroParticleSystem(BaseSystem):
         self.process_particle_object()
 
     @property
+    def _particle_geometry(self):
+        # Resolve on each access so a public edit or a link refresh remains visible.
+        if self._particle_template is None:
+            raise RuntimeError("Particle geometry requires a loaded template")
+        return next(iter(self._particle_template.root_link.geometry(visual=True)))
+
+    @property
     def particle_object(self):
         return list(self._particle_template.root_link.visual_meshes.values())[0]
+
+    @property
+    def particles(self):
+        """The public dictionary of editable particle meshes."""
+        if self._particles is not None and not self._particles_published:
+            self._publish_particles()
+            self._particles_published = True
+        return self._particles
+
+    @particles.setter
+    def particles(self, particles):
+        self._particles = particles
+        self._particles_published = particles is not None
+
+    def _publish_particles(self):
+        for name, particle in self._particles.items():
+            if isinstance(particle, ImportedMesh):
+                self._particles[name] = editable_mesh(particle, self.scene, initialized=False)
 
     @property
     def particle_idns(self):
@@ -99,7 +132,9 @@ class MacroParticleSystem(BaseSystem):
         Returns:
             set: idn of all the particles across all groups.
         """
-        return {self.particle_name2idn(particle_name) for particle_name in self.particles} if self.particles else set()
+        return (
+            {self.particle_name2idn(particle_name) for particle_name in self._particles} if self._particles else set()
+        )
 
     @property
     def next_available_particle_idn(self):
@@ -123,8 +158,8 @@ class MacroParticleSystem(BaseSystem):
 
     def remove_all_particles(self):
         # Use list explicitly to prevent mid-loop mutation of dict
-        if self.particles is not None:
-            for particle_name in tuple(self.particles.keys()):
+        if self._particles is not None:
+            for particle_name in tuple(self._particles.keys()):
                 self.remove_particle_by_name(name=particle_name)
 
     def reset(self):
@@ -146,11 +181,11 @@ class MacroParticleSystem(BaseSystem):
 
     @property
     def n_particles(self):
-        return len(self.particles) if self.particles is not None else 0
+        return len(self._particles) if self._particles is not None else 0
 
     @property
     def material(self):
-        return self.particle_object.material
+        return self._particle_geometry.material
 
     @property
     def particle_name_prefix(self):
@@ -164,8 +199,8 @@ class MacroParticleSystem(BaseSystem):
     def _dump_state(self):
         state = super()._dump_state()
         state["scales"] = (
-            th.stack([particle.scale for particle in self.particles.values()])
-            if self.particles is not None and self.particles != {}
+            th.stack([particle.scale for particle in self._particles.values()])
+            if self._particles is not None and self._particles != {}
             else th.empty(0, device=og.sim.device)
         )
         state["particle_counter"] = self._particle_counter
@@ -176,9 +211,9 @@ class MacroParticleSystem(BaseSystem):
         super()._load_state(state=state)
 
         # Set particle scales
-        if self.particles is not None:
-            for particle, scale in zip(self.particles.values(), state["scales"]):
-                particle.scale = scale
+        if self._particles is not None:
+            for particle, scale in zip(self._particles.values(), state["scales"]):
+                set_mesh_scale(particle, scale)
 
         # Set counter to next available ID, or 0 if no particles exist
         # TODO: remove particle counter from dump and load state after data collection
@@ -215,8 +250,9 @@ class MacroParticleSystem(BaseSystem):
         """
         # Update color if the particle object has any material
         color = th.ones(3)
-        if self.particle_object.material is not None:
-            color = self.particle_object.material.average_diffuse_color
+        material = self._particle_geometry.material
+        if material is not None:
+            color = material.average_diffuse_color
         self._color = color
 
     def add_particle(self, relative_prim_path, scale, idn=None):
@@ -232,22 +268,30 @@ class MacroParticleSystem(BaseSystem):
         Returns:
             XFormPrim: Newly created particle instance, which is added internally as well
         """
-        # Generate the new particle
+        return self._add_particle(relative_prim_path, scale, idn, public=True)
+
+    def _add_particle(self, relative_prim_path, scale, idn=None, *, public=False):
+        """Keep internal generation private until a caller requests an editable particle."""
         name = self.particle_idn2name(idn=self.next_available_particle_idn if idn is None else idn)
         # Make sure name doesn't already exist
-        assert self.particles is None or name not in self.particles.keys(), (
+        assert self._particles is None or name not in self._particles.keys(), (
             f"Cannot create particle with name {name} because it already exists!"
         )
         new_particle = self._load_new_particle(relative_prim_path=f"{relative_prim_path}/{name}", name=name)
 
-        # Set the scale and make sure the particle is visible
-        new_particle.scale *= scale
-        new_particle.visible = True
+        if isinstance(new_particle, ImportedMesh) and (public or self._particles_published):
+            new_particle = editable_mesh(new_particle, self.scene, initialized=False)
+
+        # Keep the in-place cast of the scale in the original tensor dtype.
+        current = new_particle.scale
+        current *= scale
+        set_mesh_scale(new_particle, current)
+        set_prim_visibility(new_particle.prim, True)
 
         # Track this particle as well
-        if self.particles is None:
-            self.particles = dict()
-        self.particles[new_particle.name] = new_particle
+        if self._particles is None:
+            self._particles = dict()
+        self._particles[new_particle.name] = new_particle
 
         # Increment counter
         self._particle_counter += 1
@@ -255,16 +299,15 @@ class MacroParticleSystem(BaseSystem):
         return new_particle
 
     def remove_particle_by_name(self, name):
-        assert name in self.particles, f"Got invalid name for particle to remove {name}"
-        particle = self.particles.pop(name)
-        og.sim.remove_prim(particle)
+        assert name in self._particles, f"Got invalid name for particle to remove {name}"
+        og.require_simulator().remove_prim(self._particles.pop(name))
 
     def remove_particles(
         self,
         idxs,
         **kwargs,
     ):
-        particle_names = tuple(self.particles.keys()) if self.particles else []
+        particle_names = tuple(self._particles.keys()) if self._particles else []
         for idx in idxs:
             self.remove_particle_by_name(particle_names[idx])
 
@@ -290,7 +333,7 @@ class MacroParticleSystem(BaseSystem):
 
         # Add particles
         for scale in scales:
-            self.add_particle(relative_prim_path=f"{self.relative_prim_path}/particles", scale=scale)
+            self._add_particle(relative_prim_path=f"{self.relative_prim_path}/particles", scale=scale)
 
         # Set the tfs
         self.set_particles_position_orientation(positions=positions, orientations=orientations)
@@ -425,7 +468,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
         # Run super first
         super().update()
 
-        z_extent = self.particle_object.aabb_extent[2]
+        z_extent = self._particle_geometry.aabb_extent[2]
         # Iterate over all objects, and update all particles belonging to any cloth objects
         for name, obj in self._group_objects.items():
             group = self.get_group_name(obj=obj)
@@ -459,18 +502,26 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
                     group=group, positions=positions, orientations=orientations
                 )
 
+    @property
+    def particle_aabb_extent(self):
+        return self._particle_geometry.aabb_extent
+
+    def _publish_particles(self):
+        super()._publish_particles()
+        for group in self._group_particles.values():
+            for name in group:
+                group[name] = self._particles[name]
+
     def _load_new_particle(self, relative_prim_path, name):
         # We copy the template prim and generate the new object if the prim doesn't already exist, otherwise we
         # reference the pre-existing one
         prim_path = scene_relative_prim_path_to_absolute(self.scene, relative_prim_path)
         if not get_prim_at_path(prim_path):
             with og.sim.editing_usd():
-                og.sim.render_backend.copy_prim(self.particle_object.prim_path, prim_path)
+                og.require_simulator().render_backend.copy_prim(self._particle_geometry.prim_path, prim_path)
             prim = get_prim_at_path(prim_path)
             add_semantic_label(prim=prim, label=self.name)
-        result = GeomPrim(relative_prim_path=relative_prim_path, name=name)
-        result.load(self.scene)
-        return result
+        return import_visual_mesh(self.scene, relative_prim_path, name)
 
     def _clear(self):
         # Run super method first
@@ -549,7 +600,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
 
         scales = self.sample_scales_by_group(group=group, n=n_particles) if scales is None else scales
 
-        bbox_extents_local = [(self.particle_object.aabb_extent * scale).tolist() for scale in scales]
+        bbox_extents_local = [(self._particle_geometry.aabb_extent * scale).tolist() for scale in scales]
 
         # Generate particles
         z_up = th.zeros((3, 1), device=og.sim.device)
@@ -572,7 +623,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
 
             # Create particle
             particle_prim_path = obj.prim_path if is_cloth else link_prim_path
-            particle = self.add_particle(
+            particle = self._add_particle(
                 relative_prim_path=absolute_prim_path_to_scene_relative(self.scene, particle_prim_path),
                 scale=scale,
             )
@@ -606,7 +657,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
         # which is what we would get naively if we directly use @scales
         avg_scale = th.pow(T.prod3(obj.scale), 1 / 3)
 
-        bbox_extents_global = scales * self.particle_object.aabb_extent.reshape(1, 3) * avg_scale
+        bbox_extents_global = scales * self._particle_geometry.aabb_extent.reshape(1, 3) * avg_scale
 
         if obj.prim_type == PrimType.CLOTH:
             # Sample locations based on randomly sampled keyfaces
@@ -729,10 +780,10 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
         return T.mat2pose_batched(poses)
 
     def get_particles_position_orientation(self):
-        return self._compute_batch_particles_position_orientation(particles=self.particles, local=False)
+        return self._compute_batch_particles_position_orientation(particles=self._particles, local=False)
 
     def get_particles_local_pose(self):
-        return self._compute_batch_particles_position_orientation(particles=self.particles, local=True)
+        return self._compute_batch_particles_position_orientation(particles=self._particles, local=True)
 
     def get_group_particles_position_orientation(self, group):
         return self._compute_batch_particles_position_orientation(particles=self._group_particles[group], local=False)
@@ -741,7 +792,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
         return self._compute_batch_particles_position_orientation(particles=self._group_particles[group], local=True)
 
     def get_particle_position_orientation(self, idx):
-        name = list(self.particles.keys())[idx]
+        name = list(self._particles.keys())[idx]
         # First, get local pose, scale it by the parent link's scale, and then convert into a matrix
         # Note that particles_local_mat already takes the parent scale into account when computing the transform!
         parent_obj = self._particles_info[name]["obj"]
@@ -759,8 +810,8 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
         return T.mat2pose(link_tf @ local_mat)
 
     def get_particle_local_pose(self, idx):
-        name = list(self.particles.keys())[idx]
-        return self.particles[name].get_position_orientation(frame="parent")
+        name = list(self._particles.keys())[idx]
+        return self._particles[name].get_position_orientation(frame="parent")
 
     def _modify_batch_particles_position_orientation(self, particles, positions=None, orientations=None, local=False):
         """
@@ -825,12 +876,12 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
 
     def set_particles_position_orientation(self, positions=None, orientations=None):
         return self._modify_batch_particles_position_orientation(
-            particles=self.particles, positions=positions, orientations=orientations, local=False
+            particles=self._particles, positions=positions, orientations=orientations, local=False
         )
 
     def set_particles_local_pose(self, positions=None, orientations=None):
         return self._modify_batch_particles_position_orientation(
-            particles=self.particles, positions=positions, orientations=orientations, local=True
+            particles=self._particles, positions=positions, orientations=orientations, local=True
         )
 
     def set_group_particles_position_orientation(self, group, positions=None, orientations=None):
@@ -858,7 +909,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
             else th.tensor(orientation, dtype=th.float32, device=og.sim.device)
         )
 
-        name = list(self.particles.keys())[idx]
+        name = list(self._particles.keys())[idx]
         global_mat = th.zeros((4, 4), device=position.device)
         global_mat[-1, -1] = 1.0
         global_mat[:3, 3] = position
@@ -886,7 +937,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
             else th.tensor(orientation, dtype=th.float32, device=og.sim.device)
         )
 
-        name = list(self.particles.keys())[idx]
+        name = list(self._particles.keys())[idx]
         local_mat = th.zeros((4, 4), device=position.device)
         local_mat[-1, -1] = 1.0
         local_mat[:3, 3] = position
@@ -915,7 +966,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
         Returns:
             th.tensor: (4, 4) homogeneous transform matrix
         """
-        particle = self.particles[name]
+        particle = self._particles[name]
         local_pos, local_quat = particle.get_position_orientation(frame="parent")
         return T.pose2mat((local_pos, local_quat))
 
@@ -927,9 +978,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
             name (str): Name of the particle to compute local transform matrix for
             mat (n-array): (4, 4) homogeneous transform matrix
         """
-        particle = self.particles[name]
-        local_pos, local_quat = T.mat2pose(mat)
-        particle.set_position_orientation(position=local_pos, orientation=local_quat, frame="parent")
+        set_mesh_local_pose(self._particles[name], *T.mat2pose(mat))
 
         # Store updated value
         self._particles_local_mat[name] = mat
@@ -1001,7 +1050,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
                 # Create the necessary particles
                 # Use scale (1,1,1) since it will get overridden anyways when loading state
                 particle_prim_path = obj.prim_path if is_cloth else obj.links[reference].prim_path
-                particle = self.add_particle(
+                particle = self._add_particle(
                     relative_prim_path=absolute_prim_path_to_scene_relative(self.scene, particle_prim_path),
                     scale=th.ones(3, device=og.sim.device),
                     idn=int(particle_idn),
@@ -1031,7 +1080,7 @@ class MacroVisualParticleSystem(MacroParticleSystem, VisualParticleSystem):
 
     def _dump_state(self):
         state = super()._dump_state()
-        particle_names = list(self.particles.keys()) if self.particles else []
+        particle_names = list(self._particles.keys()) if self._particles else []
         # Add in per-group information
         groups_dict = dict()
         name2idx = {name: idx for idx, name in enumerate(particle_names)}
@@ -1244,7 +1293,7 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
         prim_path = scene_relative_prim_path_to_absolute(self.scene, relative_prim_path)
         if not get_prim_at_path(prim_path):
             with og.sim.editing_usd():
-                og.sim.render_backend.copy_prim(self.particle_object.prim_path, prim_path)
+                og.require_simulator().render_backend.copy_prim(self._particle_geometry.prim_path, prim_path)
             # Apply RigidBodyAPI to it so it is subject to physics
             prim = get_prim_at_path(prim_path)
             ensure_usd_api(prim, lazy.pxr.UsdPhysics.RigidBodyAPI)
@@ -1252,10 +1301,9 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
             with og.sim.editing_usd():
                 mass_api.GetDensityAttr().Set(self.particle_density)
             add_semantic_label(prim=prim, label=self.name)
-        result = GeomPrim(relative_prim_path=relative_prim_path, name=name)
-        result.load(self.scene)
+        result = import_visual_mesh(self.scene, relative_prim_path, name)
         setup_collision_apis(result.prim)
-        result.apply_physics_material(self.particle_physics_material)
+        set_mesh_physics_material(result, self.particle_physics_material)
         return result
 
     def process_particle_object(self):
@@ -1263,10 +1311,9 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
         super().process_particle_object()
 
         # Compute particle radius
+        template = self._particle_geometry
         vertices = (
-            th.tensor(self.particle_object.get_attribute("points"))
-            * self.particle_object.scale.cpu()
-            * self.max_scale.cpu().reshape(1, 3)
+            th.tensor(template.get_attribute("points")) * template.scale.cpu() * self.max_scale.cpu().reshape(1, 3)
         )
 
         particle_offset, particle_radius = trimesh.nsphere.minimum_nsphere(trimesh.Trimesh(vertices=vertices))
@@ -1275,7 +1322,8 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
 
         if particle_radius < m.MIN_PARTICLE_RADIUS:
             ratio = m.MIN_PARTICLE_RADIUS / particle_radius
-            self.particle_object.scale = self.particle_object.scale * ratio.to(self.particle_object.scale.device)
+            scale = template.scale
+            set_mesh_scale(template, scale * ratio.to(scale.device))
             particle_offset *= ratio
             particle_radius = m.MIN_PARTICLE_RADIUS
 
@@ -1315,13 +1363,10 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
         # Update the handles
         og.sim.update_handles()
 
-    def add_particle(self, relative_prim_path, scale, idn=None):
-        # Run super first
-        particle = super().add_particle(relative_prim_path=relative_prim_path, scale=scale, idn=idn)
-
-        # Update the handles
+    def _add_particle(self, relative_prim_path, scale, idn=None, *, public=False):
+        # Both internal generation and public edits change the rigid-body view.
+        particle = super()._add_particle(relative_prim_path, scale, idn, public=public)
         og.sim.update_handles()
-
         return particle
 
     def get_particles_position_orientation(self):
@@ -1518,7 +1563,7 @@ class MacroPhysicalParticleSystem(MacroParticleSystem, PhysicalParticleSystem):
         if n_particles_to_generate > 0:
             for i in range(n_particles_to_generate):
                 # Min scale == max scale, so no need for sampling
-                self.add_particle(relative_prim_path=f"{self.relative_prim_path}/particles", scale=self.max_scale)
+                self._add_particle(relative_prim_path=f"{self.relative_prim_path}/particles", scale=self.max_scale)
         else:
             # Remove excess particles
             self.remove_particles(idxs=th.arange(-n_particles_to_generate))

@@ -1,13 +1,15 @@
 import math
-from collections import deque
+import weakref
 from contextlib import ExitStack
 
 import numpy as np
 import torch as th
 from packaging.version import Version
 
+from og_newton_runtime.entities import NewtonEntityIndex, register_view
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
+from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
@@ -34,7 +36,7 @@ def raw_world_transform(prim):
     return world
 
 
-def _wp_to_torch(array):
+def _wp_to_torch(array) -> th.Tensor:
     import warp as wp
 
     if array.size == 0:
@@ -289,37 +291,12 @@ def _native_to_handle_dof_cols(handle, dof_start, dof_count):
     return sorted(set(range(dof_count)) - set(handle_cols)) + handle_cols
 
 
-def _breadth_first_joint_order(model, global_joint_idx):
-    joint_parent = model.joint_parent.numpy()
-    joint_child = model.joint_child.numpy()
-    by_parent = {}
-    for j in global_joint_idx:
-        by_parent.setdefault(int(joint_parent[j]), []).append(j)
-    child_bodies = {int(joint_child[j]) for j in global_joint_idx}
-    queue = deque(sorted(set(by_parent) - child_bodies))
-    ordered, seen_joints, seen_bodies = [], set(), set(queue)
-    while queue:
-        body = queue.popleft()
-        for j in by_parent.get(body, ()):
-            if j in seen_joints:
-                continue
-            seen_joints.add(j)
-            ordered.append(j)
-            child = int(joint_child[j])
-            if child not in seen_bodies:
-                seen_bodies.add(child)
-                queue.append(child)
-    ordered.extend(j for j in global_joint_idx if j not in seen_joints)
-    assert sorted(ordered) == sorted(global_joint_idx), "joint reordering dropped or duplicated a joint"
-    return ordered
-
-
 class NewtonArticulationHandle:
     def __init__(self, backend, prim_path):
         self._backend = backend
         self.prim_path = prim_path
         self._root_link_prim_path = prim_path
-        self._valid = False
+        self._index_ref = None
         self._global_joint_idx = []
         self._joint_dof_counts = []
         self._joint_dof_offsets = []
@@ -330,50 +307,17 @@ class NewtonArticulationHandle:
         self._root_free_joint_q_start = None
 
     def initialize(self, physics_sim_view):
-        model = self._backend._model
-        path_body_map = self._backend._path_body_map
-        path_joint_map = self._backend._path_joint_map
-
-        if model is None:
-            self._valid = False
+        self._index_ref = None
+        entities = self._backend._entities
+        root = self._root_link_prim_path
+        if entities is None or root not in entities.bodies:
             return
 
-        root_body_idx = path_body_map.get(self._root_link_prim_path)
-        if root_body_idx is None:
-            self._valid = False
-            return
-
-        entity_prefix = self._root_link_prim_path.rsplit("/", 1)[0] + "/"
-        body_idx_set = {root_body_idx} | {idx for path, idx in path_body_map.items() if path.startswith(entity_prefix)}
-
-        joint_child = model.joint_child.numpy()
-        joint_type = model.joint_type.numpy()
-        import newton
-
-        JOINT_FREE = int(newton.JointType.FREE)
-        root_free_joint = next(
-            (j for j in range(model.joint_count) if joint_child[j] == root_body_idx and joint_type[j] == JOINT_FREE),
-            None,
-        )
-        has_free_joint = root_free_joint is not None
-        self.prim_path = entity_prefix[:-1] if not has_free_joint else self._root_link_prim_path
-        self._root_free_joint_q_start = int(model.joint_q_start.numpy()[root_free_joint]) if has_free_joint else None
-
-        joint_child = model.joint_child.numpy()
-        joint_q_start = model.joint_q_start.numpy()
-        joint_qd_start = model.joint_qd_start.numpy()
-        n_joints_total = model.joint_count
-        path_by_joint_idx = {idx: path for path, idx in path_joint_map.items()}
-
-        def qd_count_at(j):
-            return (model.joint_dof_count if j == n_joints_total - 1 else joint_qd_start[j + 1]) - joint_qd_start[j]
-
-        global_joint_idx = sorted(
-            i for i in range(n_joints_total) if joint_child[i] in body_idx_set and i in path_by_joint_idx
-        )
-        # Re-emit joints in PhysX's DOF order so indices and serialized state are backend-independent.
-        global_joint_idx = _breadth_first_joint_order(model, global_joint_idx)
-
+        self._root_free_joint_q_start, _ = entities.root_offsets(entities.bodies[root])
+        self.prim_path = root if self._root_free_joint_q_start is not None else root.rsplit("/", 1)[0]
+        joint_q_start = entities.q_start
+        joint_qd_start = entities.qd_start
+        global_joint_idx = entities.articulation_joints(root)
         self._global_joint_idx = global_joint_idx
         self._joint_dof_counts = []
         self._joint_dof_offsets = []
@@ -383,8 +327,8 @@ class NewtonArticulationHandle:
         global_q_idx = []
         offset = 0
         for j in global_joint_idx:
-            n_dof = int(qd_count_at(j))
-            path = path_by_joint_idx[j]
+            n_dof = int(joint_qd_start[j + 1] - joint_qd_start[j])
+            path = entities.joint_paths[j]
             name = path.split("/")[-1]
             self._joint_dof_counts.append(n_dof)
             self._joint_dof_offsets.append(offset)
@@ -397,18 +341,23 @@ class NewtonArticulationHandle:
 
         self._global_qd_idx = th.as_tensor(global_qd_idx, dtype=th.long, device=self._backend.sim.device)
         self._global_q_idx = th.as_tensor(global_q_idx, dtype=th.long, device=self._backend.sim.device)
-        self._valid = True
+        self._index_ref = weakref.ref(entities)
 
     @property
     def is_valid(self):
         return True
 
     def is_physics_handle_valid(self):
-        return self._valid
+        index = self._backend._entities
+        return self._index_ref is not None and index is not None and self._index_ref() is index
+
+    def _require_articulation(self):
+        if not self.is_physics_handle_valid():
+            raise RuntimeError(f"No active articulation for {self._root_link_prim_path}")
 
     @property
     def has_dof_metadata(self):
-        return self._valid
+        return self.is_physics_handle_valid()
 
     @property
     def num_dof(self):
@@ -437,9 +386,11 @@ class NewtonArticulationHandle:
         return self._local_dof_to_path.index(prim_path)
 
     def _idx(self, joint_indices=None):
+        self._require_articulation()
         return self._global_qd_idx if joint_indices is None else self._global_qd_idx[joint_indices]
 
     def _idx_q(self, joint_indices=None):
+        self._require_articulation()
         return self._global_q_idx if joint_indices is None else self._global_q_idx[joint_indices]
 
     def get_joint_positions(self, joint_indices=None, clone=True):
@@ -493,14 +444,16 @@ class NewtonArticulationHandle:
         _assign(self._backend._control.joint_target_qd, idx, velocities)
 
     def get_applied_actions(self):
+        self._require_articulation()
         pos = _wp_to_torch(self._backend._control.joint_target_q)[self._global_q_idx].unsqueeze(0)
         vel = _wp_to_torch(self._backend._control.joint_target_qd)[self._global_qd_idx].unsqueeze(0)
         return _AppliedActions(pos, vel)
 
     def get_dof_is_rotational(self):
+        self._require_articulation()
         import newton
 
-        joint_type = self._backend._model.joint_type.numpy()
+        joint_type = self._backend._entities.types
         revolute = int(newton.JointType.REVOLUTE)
         is_rotational = []
         for j, n_dof in zip(self._global_joint_idx, self._joint_dof_counts):
@@ -568,6 +521,7 @@ class NewtonArticulationHandle:
         self._backend._notify_dof_properties_changed()
 
     def set_world_poses(self, positions, orientations):
+        self._require_articulation()
         root_body_idx = self._backend._path_body_map[self._root_link_prim_path]
         body_q = _wp_to_torch(self._backend._state_0.body_q)
         positions = th.as_tensor(positions).reshape(-1).to(device=body_q.device, dtype=body_q.dtype)
@@ -606,39 +560,47 @@ class NewtonRigidBodyHandle:
         self._backend = backend
         self.prim_path = prim_path
         self._body_idx = None
-        self._valid = False
+        self._index_ref = None
         self._physics_view = _AlwaysValidPhysicsView()
         self._root_free_joint_q_start = None
         self._root_free_joint_qd_start = None
 
     def initialize(self, physics_sim_view):
-        self._body_idx = self._backend._path_body_map.get(self.prim_path)
-        self._valid = self._body_idx is not None
-        self._root_free_joint_q_start = None
-        self._root_free_joint_qd_start = None
-        if self._valid:
-            import newton
-
-            model = self._backend._model
-            joint_child = model.joint_child.numpy()
-            joint_type = model.joint_type.numpy()
-            JOINT_FREE = int(newton.JointType.FREE)
-            for j in range(model.joint_count):
-                if joint_child[j] == self._body_idx and joint_type[j] == JOINT_FREE:
-                    self._root_free_joint_q_start = int(model.joint_q_start.numpy()[j])
-                    self._root_free_joint_qd_start = int(model.joint_qd_start.numpy()[j])
-                    break
+        entities = self._backend._entities
+        self._body_idx = entities.bodies.get(self.prim_path) if entities is not None else None
+        # Keep the previous weak reference when a rebuild removes this body.
+        # Only a never-bound handle may fall back to a path that can be reused.
+        if entities is not None and self._body_idx is not None:
+            self._index_ref = weakref.ref(entities)
+            self._root_free_joint_q_start, self._root_free_joint_qd_start = entities.root_offsets(self._body_idx)
+        else:
+            self._root_free_joint_q_start = self._root_free_joint_qd_start = None
 
     @property
     def is_valid(self):
         return True
 
     def is_physics_handle_valid(self):
-        return self._valid
+        index = self._backend._entities
+        return (
+            self._body_idx is not None
+            and self._index_ref is not None
+            and index is not None
+            and self._index_ref() is index
+        )
+
+    def _has_body(self):
+        # Unbound handles can author USD before play. A displaced handle must
+        # never address a new object through either its path or its old row.
+        if self._index_ref is None:
+            return False
+        if not self.is_physics_handle_valid():
+            raise RuntimeError(f"Cannot use a stale Newton body handle for {self.prim_path}")
+        return True
 
     def get_world_poses(self, clone=True):
         # Stopped: poses are set on USD and the Newton state is stale until the next play() rebuilds it from USD
-        if not self._valid or self._backend.is_stopped():
+        if not self._has_body() or self._backend.is_stopped():
             from omnigibson.utils.usd_utils import get_world_pose
 
             pos, quat_wxyz_from_xyzw = get_world_pose(self.prim_path)
@@ -650,7 +612,7 @@ class NewtonRigidBodyHandle:
         return pos.clone(), quat_wxyz.clone()
 
     def set_world_poses(self, positions, orientations):
-        if not self._valid:
+        if not self._has_body():
             return
         body_q = _wp_to_torch(self._backend._state_0.body_q)
         positions = th.as_tensor(positions).reshape(-1).to(device=body_q.device, dtype=body_q.dtype)
@@ -668,7 +630,7 @@ class NewtonRigidBodyHandle:
         self._backend._bvh_dirty = True
 
     def get_linear_velocities(self, clone=True):
-        if not self._valid:
+        if not self._has_body():
             return th.zeros(1, 3, device=self._backend.sim.device)
         return _wp_to_torch(self._backend._state_0.body_qd)[self._body_idx, :3].unsqueeze(0).clone()
 
@@ -682,36 +644,43 @@ class NewtonRigidBodyHandle:
         )
 
     def set_linear_velocities(self, velocities):
-        if not self._valid:
+        if not self._has_body():
             return
         _assign(self._backend._state_0.body_qd, (self._body_idx, slice(0, 3)), velocities)
         self._set_root_free_joint_qd(0, velocities)
 
     def get_angular_velocities(self, clone=True):
-        if not self._valid:
+        if not self._has_body():
             return th.zeros(1, 3, device=self._backend.sim.device)
         return _wp_to_torch(self._backend._state_0.body_qd)[self._body_idx, 3:6].unsqueeze(0).clone()
 
     def set_angular_velocities(self, velocities):
-        if not self._valid:
+        if not self._has_body():
             return
         _assign(self._backend._state_0.body_qd, (self._body_idx, slice(3, 6)), velocities)
         self._set_root_free_joint_qd(3, velocities)
 
     def get_coms(self, clone=True):
+        if not self._has_body():
+            raise RuntimeError(f"No center of mass before model binding for {self.prim_path}")
         com = _wp_to_torch(self._backend._model.body_com)[self._body_idx].reshape(1, 1, 3).clone()
         return com, th.tensor([[[1.0, 0.0, 0.0, 0.0]]], device=com.device)
 
     def set_coms(self, positions):
+        # Before the build, Newton derives the center from the imported shapes.
+        # A None row would broadcast this assignment to every body in the previous model.
+        if not self._has_body():
+            return
         _assign(self._backend._model.body_com, self._body_idx, th.as_tensor(positions).reshape(-1)[:3])
         self._backend._notify_inertial_properties_changed()
 
     def _mass_api(self, apply=False):
+        self._has_body()
         prim = self._backend.sim.stage.GetPrimAtPath(self.prim_path)
         return lazy.pxr.UsdPhysics.MassAPI.Apply(prim) if apply else lazy.pxr.UsdPhysics.MassAPI(prim)
 
     def get_masses(self):
-        if self._valid:
+        if self._has_body():
             return _wp_to_torch(self._backend._model.body_mass)[self._body_idx].unsqueeze(0).clone()
         mass = self._mass_api().GetMassAttr().Get()
         return th.tensor([0.0 if mass is None else float(mass)], device=self._backend.sim.device)
@@ -719,7 +688,7 @@ class NewtonRigidBodyHandle:
     def set_masses(self, masses):
         mass = float(th.as_tensor(masses).reshape(-1)[0])
         self._mass_api(apply=True).CreateMassAttr().Set(mass)
-        if not self._valid:
+        if not self._has_body():
             return
         if mass <= 0.0:
             self._backend._mass_properties_dirty = True
@@ -732,13 +701,14 @@ class NewtonRigidBodyHandle:
 
     def set_densities(self, densities):
         self._mass_api(apply=True).CreateDensityAttr().Set(float(th.as_tensor(densities).reshape(-1)[0]))
-        if self._valid:
+        if self._has_body():
             self._backend._mass_properties_dirty = True
 
     def _set_gravcomp(self, value):
+        bound = self._has_body()
         prim = self._backend.sim.stage.GetPrimAtPath(self.prim_path)
         prim.CreateAttribute("mjc:gravcomp", lazy.pxr.Sdf.ValueTypeNames.Float).Set(value)
-        if self._valid:
+        if bound:
             self._backend._mass_properties_dirty = True
 
     def enable_gravities(self):
@@ -752,29 +722,41 @@ class _NewtonBatchArticulationView:
     def __init__(self, backend, handles):
         self._backend = backend
         self._handles = handles
-        self._link_paths_per_robot = []
-        self._body_idx_per_robot = []
-        for h in handles:
-            entity_prefix = (
-                h.prim_path + "/" if h.prim_path not in backend._path_body_map else h.prim_path.rsplit("/", 1)[0] + "/"
-            )
-            items = sorted(
-                (
-                    (p, idx)
-                    for p, idx in backend._path_body_map.items()
-                    if p == h.prim_path or p.startswith(entity_prefix)
-                ),
-                key=lambda kv: kv[1],
-            )
-            self._link_paths_per_robot.append([p for p, _ in items])
-            self._body_idx_per_robot.append([idx for _, idx in items])
+        self._bind_rows()
+
+    def _bind_rows(self):
+        """Keep only indices. Newton swaps its state buffers between steps."""
+        if any(not h.is_physics_handle_valid() for h in self._handles):
+            raise RuntimeError("Controller view contains a stale articulation")
+        backend = self._backend
+        links = [backend._entities.entity_links(h.prim_path) for h in self._handles]
+        self._link_paths_per_robot = [[path for path, _ in group] for group in links]
+        self._link_rows = [
+            th.tensor([i for _, i in group], dtype=th.long, device=backend.sim.device) for group in links
+        ]
+        self._body_rows = self._stack_rows(self._link_rows)
+        self._q_rows = self._stack_rows([h._global_q_idx for h in self._handles])
+        self._qd_rows = self._stack_rows([h._global_qd_idx for h in self._handles])
+        self._generation = backend._model_generation
+
+    @staticmethod
+    def _stack_rows(rows):
+        if rows and all(len(row) == len(rows[0]) for row in rows):
+            return th.stack(rows)
+        return None
+
+    def _refresh_if_stale(self):
+        if self._generation != self._backend._model_generation:
+            self._bind_rows()
 
     @property
     def prim_paths(self):
+        self._refresh_if_stale()
         return [h.prim_path for h in self._handles]
 
     @property
     def link_paths(self):
+        self._refresh_if_stale()
         return self._link_paths_per_robot
 
     def _stack_dof(self, getter):
@@ -784,44 +766,54 @@ class _NewtonBatchArticulationView:
         return th.stack(padded, dim=0)
 
     def get_dof_positions(self):
+        self._refresh_if_stale()
+        if self._q_rows is not None:
+            return _wp_to_torch(self._backend._state_0.joint_q)[self._q_rows]
         return self._stack_dof(lambda h: h.get_joint_positions())
 
     def get_dof_velocities(self):
+        self._refresh_if_stale()
+        if self._qd_rows is not None:
+            return _wp_to_torch(self._backend._state_0.joint_qd)[self._qd_rows]
         return self._stack_dof(lambda h: h.get_joint_velocities())
 
     def get_dof_position_targets(self):
+        self._refresh_if_stale()
+        if self._q_rows is not None:
+            return _wp_to_torch(self._backend._control.joint_target_q)[self._q_rows]
         return self._stack_dof(lambda h: h.get_joint_position_targets())
 
     def get_dof_velocity_targets(self):
+        self._refresh_if_stale()
+        if self._qd_rows is not None:
+            return _wp_to_torch(self._backend._control.joint_target_qd)[self._qd_rows]
         return self._stack_dof(lambda h: h.get_joint_velocity_targets())
 
     def get_dof_actuation_forces(self):
+        self._refresh_if_stale()
         return self._stack_dof(lambda h: h.get_measured_joint_efforts())
 
+    def _body_state(self, array, *, roots=False):
+        self._refresh_if_stale()
+        values = _wp_to_torch(array)
+        if self._body_rows is not None:
+            return values[self._body_rows[:, 0] if roots else self._body_rows]
+        return th.stack([values[ids[0] if roots else ids] for ids in self._link_rows])
+
     def get_root_transforms(self):
-        body_q = _wp_to_torch(self._backend._state_0.body_q)
-        transforms = []
-        for idxs in self._body_idx_per_robot:
-            root_idx = idxs[0]
-            transforms.append(body_q[root_idx, :7].clone())
-        return th.stack(transforms, dim=0)
+        return self._body_state(self._backend._state_0.body_q, roots=True)
 
     def get_root_velocities(self):
-        body_qd = _wp_to_torch(self._backend._state_0.body_qd)
-        return th.stack([body_qd[idxs[0]] for idxs in self._body_idx_per_robot], dim=0)
+        return self._body_state(self._backend._state_0.body_qd, roots=True)
 
     def get_link_transforms(self):
-        body_q = _wp_to_torch(self._backend._state_0.body_q)
-        result = []
-        for idxs in self._body_idx_per_robot:
-            result.append(th.stack([body_q[idx, :7] for idx in idxs], dim=0))
-        return th.stack(result, dim=0)
+        return self._body_state(self._backend._state_0.body_q)
 
     def get_link_velocities(self):
-        body_qd = _wp_to_torch(self._backend._state_0.body_qd)
-        return th.stack([th.stack([body_qd[idx] for idx in idxs], dim=0) for idxs in self._body_idx_per_robot], dim=0)
+        return self._body_state(self._backend._state_0.body_qd)
 
     def get_generalized_mass_matrices(self):
+        self._refresh_if_stale()
         return th.stack([self._backend._compute_mass_matrix(h) for h in self._handles], dim=0)
 
     def get_gravity_compensation_forces(self):
@@ -833,28 +825,31 @@ class _NewtonBatchArticulationView:
         )
 
     def get_jacobians(self):
+        self._refresh_if_stale()
         return th.stack([self._backend._compute_jacobian(h) for h in self._handles], dim=0)
 
     def get_dof_projected_joint_forces(self):
         raise NotImplementedError("Projected joint forces are not implemented for the Newton backend.")
 
-    def set_dof_position_targets_fast(self, data, indices):
-        target = _wp_to_torch(self._backend._control.joint_target_q)
+    def _write_controls(self, array, data, indices, *, positions=False):
+        self._refresh_if_stale()
+        target = _wp_to_torch(array)
         data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
+        # Preserve row order even if two entries address the same articulation.
+        # Newton 1.9 indexes position targets by coordinate, all other controls by DOF.
         for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_q_idx] = data[row]
+            handle = self._handles[row]
+            columns = handle._global_q_idx if positions else handle._global_qd_idx
+            target[columns] = data[row]
+
+    def set_dof_position_targets_fast(self, data, indices):
+        self._write_controls(self._backend._control.joint_target_q, data, indices, positions=True)
 
     def set_dof_velocity_targets_fast(self, data, indices):
-        target = _wp_to_torch(self._backend._control.joint_target_qd)
-        data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._write_controls(self._backend._control.joint_target_qd, data, indices)
 
     def set_dof_actuation_forces_fast(self, data, indices):
-        target = _wp_to_torch(self._backend._control.joint_f)
-        data = th.as_tensor(data).to(device=target.device, dtype=target.dtype)
-        for row in indices.tolist() if hasattr(indices, "tolist") else indices:
-            target[self._handles[row]._global_qd_idx] = data[row]
+        self._write_controls(self._backend._control.joint_f, data, indices)
 
 
 class NewtonParticleInstancer(ParticleInstancer):
@@ -1008,15 +1003,19 @@ class _NewtonRigidBodyBatchView:
     def __init__(self, backend, body_indices, prim_paths, pattern=None):
         self._backend = backend
         self._pattern = pattern
-        self._generation = backend._model_generation
         self._set_bodies(body_indices, prim_paths)
 
     def _set_bodies(self, body_indices, prim_paths):
         backend = self._backend
-        self._body_indices = th.as_tensor(body_indices, dtype=th.long, device=backend.sim.device)
-        self._prim_paths = list(prim_paths)
-        self._root_free_joint_q_start = self._compute_root_free_joint_starts(qd=False)
-        self._root_free_joint_qd_start = self._compute_root_free_joint_starts(qd=True)
+        # Resolve offsets on the host. Publish the generation only once all
+        # rows are ready, so a failed refresh cannot mix old and new indices.
+        offsets = ({}, {}) if backend._entities is None else backend._entities.batch_offsets(body_indices)
+        paths = list(prim_paths)
+        indices = th.as_tensor(body_indices, dtype=th.long, device=backend.sim.device)
+        self._prim_paths = paths
+        self._body_indices = indices
+        self._root_free_joint_q_start, self._root_free_joint_qd_start = offsets
+        self._generation = backend._model_generation
 
     def _refresh_if_stale(self):
         if self._pattern is None:
@@ -1025,26 +1024,8 @@ class _NewtonRigidBodyBatchView:
         if backend._macro_particles_dirty and _match_paths(self._pattern, backend._macro_particle_roots()):
             backend.ensure_model_current()
         if self._generation != backend._model_generation:
-            self._generation = self._backend._model_generation
-            paths, idxs = _match_body_paths(self._backend, self._pattern)
+            paths, idxs = _match_body_paths(backend, self._pattern)
             self._set_bodies(idxs, paths)
-
-    def _compute_root_free_joint_starts(self, qd):
-        model = self._backend._model
-        if model is None or model.joint_count == 0:
-            return {}
-        import newton
-
-        joint_child = model.joint_child.numpy()
-        joint_type = model.joint_type.numpy()
-        joint_start = (model.joint_qd_start if qd else model.joint_q_start).numpy()
-        free_joint = int(newton.JointType.FREE)
-        body_set = {int(b) for b in self._body_indices.tolist()}
-        return {
-            int(joint_child[j]): int(joint_start[j])
-            for j in range(model.joint_count)
-            if joint_type[j] == free_joint and int(joint_child[j]) in body_set
-        }
 
     @property
     def prim_paths(self):
@@ -1316,6 +1297,7 @@ class NewtonBackend(PhysicsBackend):
         super().__init__(sim)
         self._sim_context = None
         self._model = None
+        self._entities = None
         # Per-DOF authored drive effort limit for robot DOFs (NaN elsewhere), see _apply_robot_effort_limits()
         self._robot_authored_effort_limit = None
         self._state_0 = None
@@ -1343,9 +1325,11 @@ class NewtonBackend(PhysicsBackend):
         self._pre_step_cb = None
         self._post_step_cb = None
         self._joint_break_cb = None
+        self.collision_geometry = None
         self._path_body_map = {}
         self._world_transform_attachments = (0, {})
         self._world_transform_cache = None
+        self._world_frames = {}
         self._body_path_map = {}
         # Prim paths opted into contact reporting; RigidContactAPI rows are exactly these bodies, as on PhysX
         self._contact_reporting_paths = set()
@@ -1361,9 +1345,7 @@ class NewtonBackend(PhysicsBackend):
         self._held_cloth_steps_left = 0
         # Cloth prim paths whose particle velocities were set since the last step
         self._cloth_velocities_set = set()
-        # body index -> its FIXED world joint
-        self._kinematic_world_joints = None
-        # Kinematic moves to apply during the next og.sim.step(), spread across its physics steps
+        # Spread kinematic moves across the physics steps of the next environment step.
         self._kinematic_moves = {}
         self._kinematic_move_steps = self._kinematic_move_steps_left = 0
         # Whether the model was stepped since its last rebuild
@@ -1415,6 +1397,11 @@ class NewtonBackend(PhysicsBackend):
         self._attachment_slot_count = self._MIN_ATTACHMENT_SLOTS
         self._warned_cpu_device = False
 
+    def _require_entities(self) -> NewtonEntityIndex:
+        if self._entities is None:
+            raise RuntimeError("No finalized Newton model")
+        return self._entities
+
     def enable_contact_reporting(self, prim):
         self._contact_reporting_paths.add(str(prim.GetPath()))
 
@@ -1464,7 +1451,13 @@ class NewtonBackend(PhysicsBackend):
                 self.sim.stage.DefinePrim(prim_path, "Xform")
 
     def create_physics_context(self, physics_dt, rendering_dt, device):
+        self.collision_geometry = None
+        if NATIVE_ASSETS and gm.RENDER_BACKEND == "none":
+            from og_newton_runtime.geometry import CollisionGeometryPool
+
+            self.collision_geometry = CollisionGeometryPool()
         self._world_transform_cache = None
+        self._world_frames.clear()
         self._sim_context = StandaloneSimulationContext(
             backend=self,
             physics_dt=physics_dt,
@@ -1966,23 +1959,40 @@ class NewtonBackend(PhysicsBackend):
         view.set_dof_actuation_forces_fast(data, indices)
 
     def get_world_transform_with_scale(self, prim_path):
-        prim = self.sim.stage.GetPrimAtPath(prim_path)
-        raw_matrix = lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
-        live_pose = self.get_live_world_pose(prim_path)
-        if live_pose is not None:
-            return _live_matrix_from_pose(raw_matrix, live_pose)
+        # Never cache a live pose. Only the authored frame and its attachment
+        # to a Newton body survive until the next stage edit or model rebuild.
+        if self._rebuilding or self.is_stopped() or self._state_0 is None or self._state_0.body_q is None:
+            prim = self.stage.GetPrimAtPath(prim_path)
+            return lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
 
-        ancestor_prim = prim.GetParent()
-        while ancestor_prim and ancestor_prim.IsValid():
-            ancestor_live_pose = self.get_live_world_pose(str(ancestor_prim.GetPath()))
-            if ancestor_live_pose is not None:
-                ancestor_raw_matrix = lazy.pxr.UsdGeom.Xformable(ancestor_prim).ComputeLocalToWorldTransform(
-                    lazy.pxr.Usd.TimeCode.Default()
-                )
-                local_to_ancestor = raw_matrix * ancestor_raw_matrix.GetInverse()
-                return local_to_ancestor * _live_matrix_from_pose(ancestor_raw_matrix, ancestor_live_pose)
-            ancestor_prim = ancestor_prim.GetParent()
-        return raw_matrix
+        body_q = self._state_0.body_q
+        key = prim_path, body_q.shape[0]
+        frame = self._world_frames.get(key)
+        if frame is None:
+            frame = self._resolve_world_frame(*key)
+            if NATIVE_ASSETS:
+                self._world_frames[key] = frame
+        index, authored, local = frame
+        if index is None:
+            return lazy.pxr.Gf.Matrix4d(authored)
+        pose = _wp_to_torch(body_q)[index]
+        world = _live_matrix_from_pose(authored, (pose[:3], pose[3:7]))
+        return world if local is None else local * world
+
+    def _resolve_world_frame(self, prim_path, body_count):
+        prim = self.stage.GetPrimAtPath(prim_path)
+        time = lazy.pxr.Usd.TimeCode.Default()
+        matrix = lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(time)
+        ancestor = prim
+        while ancestor and ancestor.IsValid():
+            index = self._path_body_map.get(str(ancestor.GetPath()))
+            if index is not None and index < body_count:
+                if ancestor == prim:
+                    return index, matrix, None
+                mount = lazy.pxr.UsdGeom.Xformable(ancestor).ComputeLocalToWorldTransform(time)
+                return index, mount, matrix * mount.GetInverse()
+            ancestor = ancestor.GetParent()
+        return None, matrix, None
 
     def get_world_transforms_with_scale(self, prims, body_q):
         """Read world transforms from one Newton pose snapshot and USD transform cache."""
@@ -2085,14 +2095,7 @@ class NewtonBackend(PhysicsBackend):
             return
         import newton
 
-        model = self._model
-        if self._kinematic_world_joints is None:
-            joint_parent, joint_child = model.joint_parent.numpy(), model.joint_child.numpy()
-            fixed = model.joint_type.numpy() == int(newton.JointType.FIXED)
-            self._kinematic_world_joints = {
-                int(joint_child[j]): j for j in range(model.joint_count) if fixed[j] and joint_parent[j] == -1
-            }
-        joint_idx = self._kinematic_world_joints.get(body_idx)
+        joint_idx = self._require_entities().world_joint(body_idx, newton.JointType.FIXED)
         if joint_idx is None:
             return
         # The USD world pose, not the live one, which hasn't moved yet
@@ -2155,16 +2158,11 @@ class NewtonBackend(PhysicsBackend):
             return
         import newton
 
-        prefix = prim_path.rstrip("/") + "/"
-        moved_bodies = {idx for path, idx in self._path_body_map.items() if path.startswith(prefix)}
+        index = self._require_entities()
+        moved_bodies = {idx for _, idx in index.links_below(prim_path)}
         if not moved_bodies:
             return
 
-        joint_parent = self._model.joint_parent.numpy()
-        joint_child = self._model.joint_child.numpy()
-        joint_type = self._model.joint_type.numpy()
-        joint_q_start = self._model.joint_q_start.numpy()
-        joint_qd_start = self._model.joint_qd_start.numpy()
         joint_q = _wp_to_torch(self._state_0.joint_q)
         joint_qd = _wp_to_torch(self._state_0.joint_qd)
         joint_X_p = _wp_to_torch(self._model.joint_X_p)
@@ -2178,11 +2176,11 @@ class NewtonBackend(PhysicsBackend):
         # Moving the world-attached root joint of every articulation and body under @prim_path moves the whole subtree
         JOINT_FREE = int(newton.JointType.FREE)
         moved_fixed_root = False
-        for j in range(self._model.joint_count):
-            if int(joint_parent[j]) != -1 or int(joint_child[j]) not in moved_bodies:
+        for j, parent in enumerate(index.parent):
+            if parent != -1 or int(index.child[j]) not in moved_bodies:
                 continue
-            if joint_type[j] == JOINT_FREE:
-                q_start, qd_start = int(joint_q_start[j]), int(joint_qd_start[j])
+            if index.types[j] == JOINT_FREE:
+                q_start, qd_start = int(index.q_start[j]), int(index.qd_start[j])
                 joint_q[q_start : q_start + 7] = moved(joint_q[q_start : q_start + 7]).to(joint_q.dtype)
                 for offset in (0, 3):
                     vel = joint_qd[qd_start + offset : qd_start + offset + 3]
@@ -2215,6 +2213,7 @@ class NewtonBackend(PhysicsBackend):
     def _on_usd_joint_changed(self, notice, stage):
         # USD's transform cache does not invalidate itself when the stage changes.
         self._world_transform_cache = None
+        self._world_frames.clear()
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
@@ -2235,13 +2234,13 @@ class NewtonBackend(PhysicsBackend):
         """Whether every joint in _joints_friction_authored has its stage friction in the model already."""
         model = self._model
         friction = _wp_to_torch(model.joint_friction)
-        qd_start = model.joint_qd_start.numpy()
+        qd_start = self._require_entities().qd_start
         for path in self._joints_friction_authored:
             j = self._path_joint_map.get(path)
             value = self.sim.stage.GetPrimAtPath(path).GetAttribute("physxJoint:jointFriction").Get()
             if j is None or value is None:
                 return False
-            stop = qd_start[j + 1] if j + 1 < model.joint_count else model.joint_dof_count
+            stop = qd_start[j + 1]
             if not th.allclose(friction[qd_start[j] : stop], th.tensor(float(value), device=friction.device)):
                 return False
         return True
@@ -2568,14 +2567,11 @@ class NewtonBackend(PhysicsBackend):
                 )
                 self._attachment_slots.append(slot["mujoco:equality_constraint_type"])
 
-        self._path_body_map = path_body_map
         self._world_transform_attachments = (0, {})
         self._world_transform_cache = None
-        self._body_path_map = {idx: path for path, idx in path_body_map.items()}
-        self._path_joint_map = path_joint_map
+        self._world_frames.clear()
         self._path_cloth_particle_map = path_cloth_particle_map
         self._held_cloth_particles = None
-        self._kinematic_world_joints = None
         self._kinematic_moves = {}
         self._stepped_since_rebuild = False
 
@@ -2683,7 +2679,13 @@ class NewtonBackend(PhysicsBackend):
         if builder.particle_count > 0 and builder.tri_count > 0:
             # SolverVBD solves the cloth particles in parallel by color
             builder.color(include_bending=True)
-        self._model = builder.finalize(device=self._sim_context.device or "cpu")
+        model = builder.finalize(device=self.get_device() or "cpu")
+        index = NewtonEntityIndex.from_builder(builder, path_body_map, path_joint_map, int(newton.JointType.FREE))
+        self._model = model
+        self._entities = index
+        self._path_body_map = index.bodies
+        self._body_path_map = index.body_paths
+        self._path_joint_map = index.joints
         self._robot_authored_effort_limit = th.full(
             (self._model.joint_dof_count,), float("nan"), device=_wp_to_torch(self._model.joint_effort_limit).device
         )
@@ -2699,12 +2701,12 @@ class NewtonBackend(PhysicsBackend):
         self._balance_body_inertia()
 
         joint_q = _wp_to_torch(self._model.joint_q)
-        joint_q_start = self._model.joint_q_start.numpy()
+        joint_q_start = index.q_start
         joint_X_p = _wp_to_torch(self._model.joint_X_p)
-        joint_type = self._model.joint_type.numpy()
-        joint_parent = self._model.joint_parent.numpy()
-        joint_child = self._model.joint_child.numpy()
-        body_idx_to_path = {idx: path for path, idx in path_body_map.items()}
+        joint_type = index.types
+        joint_parent = index.parent
+        joint_child = index.child
+        body_idx_to_path = index.body_paths
         JOINT_FREE = int(newton.JointType.FREE)
 
         def _raw_root_pose(body_path):
@@ -2756,7 +2758,7 @@ class NewtonBackend(PhysicsBackend):
 
         joint_limit_lower = _wp_to_torch(self._model.joint_limit_lower)
         joint_limit_upper = _wp_to_torch(self._model.joint_limit_upper)
-        joint_qd_start_np = self._model.joint_qd_start.numpy()
+        joint_qd_start_np = index.qd_start
         JOINT_BALL = int(newton.JointType.BALL)
         for j in range(self._model.joint_count):
             if joint_type[j] in (JOINT_FREE, JOINT_BALL):
@@ -4307,14 +4309,10 @@ class NewtonBackend(PhysicsBackend):
         self._dof_properties_dirty = True
 
     def create_articulation_view(self, prim_path):
-        handle = NewtonArticulationHandle(self, prim_path)
-        self._articulation_handles[prim_path] = handle
-        return handle
+        return register_view(self._articulation_handles, prim_path, NewtonArticulationHandle(self, prim_path))
 
     def create_rigid_body_view(self, prim_path):
-        handle = NewtonRigidBodyHandle(self, prim_path)
-        self._rigid_body_handles[prim_path] = handle
-        return handle
+        return register_view(self._rigid_body_handles, prim_path, NewtonRigidBodyHandle(self, prim_path))
 
     def is_asleep(self, prim_path):
         return False
@@ -4358,8 +4356,10 @@ class NewtonBackend(PhysicsBackend):
         path = self._body_path_map.get(body_idx)
         if path is not None:
             return path
-        if body_idx == -1 and self.sim is not None and getattr(self.sim, "floor_plane", None) is not None:
-            return self.sim.floor_plane.prim_path + "/collisionPlane"
+        if body_idx == -1:
+            floor_path = getattr(self.sim, "floor_plane_path", None)
+            if floor_path is not None:
+                return floor_path + "/collisionPlane"
         return None
 
     def _shape_world_aabbs(self):
@@ -4795,7 +4795,7 @@ class NewtonBackend(PhysicsBackend):
         shape_ids = out_shape_id.numpy()
         hit_dists = out_dist.numpy()
         hit_normals = out_normal.numpy()
-        shape_body = self._model.shape_body.numpy()
+        shape_body = self._require_entities().shape_body
 
         results = []
         for i in range(n_rays):
@@ -4857,7 +4857,7 @@ class NewtonBackend(PhysicsBackend):
             if seg_dist > remaining:
                 break
             hit_dist = traveled + seg_dist
-            body_idx = int(self._model.shape_body.numpy()[shape_id])
+            body_idx = int(self._require_entities().shape_body[shape_id])
             rigid_body = self._resolve_body_path(body_idx)
             position = (origin_t + dir_t * hit_dist).tolist()
             hit = _SceneQueryHit(

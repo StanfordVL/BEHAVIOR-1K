@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from typing import TYPE_CHECKING
 
 from omnigibson.controllers import REGISTERED_CONTROLLERS
 from omnigibson.envs import Environment
@@ -17,6 +18,42 @@ from omnigibson.scenes import REGISTERED_SCENES
 from omnigibson.sensors import ALL_SENSOR_MODALITIES
 from omnigibson.simulator import _launch_simulator as launch
 from omnigibson.tasks import REGISTERED_TASKS
+from omnigibson.usd import NATIVE_ASSETS as _NATIVE_ASSETS
+
+
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+    from typing import Protocol
+
+    from pxr import Usd
+
+    from omnigibson.physics_backends.newton_backend import NewtonBackend
+    from omnigibson.physics_backends.physx_backend import PhysXBackend
+    from omnigibson.render_backends.base import RenderBackend
+
+    class FabricHierarchy(Protocol):
+        def update_world_xforms(self) -> None: ...
+
+    class AssetSimulator(Protocol):
+        """Services available to an imported asset while the simulator is active."""
+
+        physics_backend: NewtonBackend | PhysXBackend
+        render_backend: RenderBackend
+        device: str
+        stage: Usd.Stage
+        floor_plane_path: str | None
+        fabric_hierarchy: FabricHierarchy | None
+
+        @property
+        def usd_revision(self) -> int | None: ...
+
+        def editing_usd(self, stage=None) -> AbstractContextManager: ...
+        def is_playing(self) -> bool: ...
+        def is_stopped(self) -> bool: ...
+        def sync_physx_to_fabric(self) -> None: ...
+        def update_handles(self) -> None: ...
+        def remove_prim(self, prim) -> None: ...
+        def step(self) -> None: ...
 
 
 # Create logger
@@ -68,6 +105,14 @@ app = None  # (this is a singleton so it's okay that it's global)
 sim = None  # (this is a singleton so it's okay that it's global)
 
 
+def require_simulator() -> "AssetSimulator":
+    """Get the current simulator without retaining it across clear and relaunch."""
+    current = sim
+    if current is None:
+        raise RuntimeError("This operation requires a running simulator. Call og.launch() first.")
+    return current
+
+
 # Create and expose a temporary directory for any use cases. It will get destroyed upon omni
 # shutdown by the shutdown function.
 tempdir = tempfile.mkdtemp()
@@ -100,6 +145,15 @@ def beep():
         print("\a", end="", file=terminal, flush=True)
 
     threading.Thread(target=play, daemon=True).start()
+
+
+def __getattr__(name):
+    # Older scripts access og.prims directly after importing omnigibson.
+    if name == "prims" and not _NATIVE_ASSETS:
+        from importlib import import_module
+
+        return import_module(".prims", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def clear(
@@ -176,12 +230,12 @@ def clear(
 def _clear_load_caches():
     """Empties the module-level caches that loading fills (see og.clear())"""
     from omnigibson.objects import usd_object
-    from omnigibson.prims import xform_prim
+    from omnigibson.usd.authoring import clear_pose_cache
     from omnigibson.utils import usd_utils
 
     usd_object._PREPARED_USDS.clear()
     usd_utils._MESH_VOLUME_AND_COM.clear()
-    xform_prim._PARENT_POSES.clear()
+    clear_pose_cache()
 
 
 def cleanup(*args, **kwargs):

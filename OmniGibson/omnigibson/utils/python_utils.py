@@ -14,6 +14,8 @@ import sys
 import h5py
 import torch as th
 
+from omnigibson.usd.records import IMPLEMENTATION_MODULES, SAVED_MODULES
+
 # Global dictionary storing all unique names
 NAMES = set()
 CLASS_NAMES = set()
@@ -72,7 +74,8 @@ def save_init_info(func):
 
         # Initialize class's self._init_info.
         self._init_info = {}
-        self._init_info["class_module"] = self.__class__.__module__
+        module = self.__class__.__module__
+        self._init_info["class_module"] = SAVED_MODULES.get((module, self.__class__.__name__), module)
         self._init_info["class_name"] = self.__class__.__name__
         self._init_info["args"] = {}
 
@@ -143,7 +146,8 @@ def create_object_from_init_info(init_info):
     Returns:
         any: Newly created object.
     """
-    module = import_module(init_info["class_module"])
+    name: str = init_info["class_module"]
+    module = import_module(IMPLEMENTATION_MODULES.get((name, init_info["class_name"]), name))
     cls = getattr(module, init_info["class_name"])
     return cls(**init_info["args"], **init_info.get("kwargs", {}))
 
