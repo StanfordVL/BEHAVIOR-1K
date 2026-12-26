@@ -8,7 +8,10 @@ volume calculations. Never substitute one representation for the other.
 from dataclasses import dataclass
 
 import numpy as np
-import trimesh
+
+# Match the two distinct identity tests in Trimesh.apply_transform.
+_IDENTITY_TOLERANCE = 1e-8
+_ROTATION_TOLERANCE = 1e-6
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +20,7 @@ class Triangles:
 
     points: bytes
     indices: bytes
+    merge_digits: int
 
     def arrays(self):
         return (
@@ -44,7 +48,11 @@ def read_triangles(prim, max_bytes):
         and points.nbytes + indices.nbytes <= max_bytes
     ):
         return None
-    return Triangles(points.tobytes(), indices.tobytes())
+    # A change to the merge tolerance also invalidates a cached volume.
+    import trimesh
+
+    digits = trimesh.util.decimal_to_digits(trimesh.constants.tol.merge)
+    return Triangles(points.tobytes(), indices.tobytes(), digits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,20 +76,100 @@ class CollisionGeometry:
         return self.source == read_triangles(prim, len(self.source.points) + len(self.source.indices))
 
     def world_volume(self, transform):
-        # Keep Trimesh's exact transform, including its near-identity test and winding rule.
-        # Reprocessing these already merged points can change vertex order.
-        transformed = trimesh.Trimesh(
-            vertices=np.frombuffer(self.vertices, dtype=np.float64).reshape(-1, 3).copy(),
-            faces=np.frombuffer(self.faces, dtype=np.int64).reshape(-1, 3).copy(),
-            process=False,
-        )
-        transformed.apply_transform(transform)
-        # The source already passed the closed-manifold and winding checks. A
-        # transform can reverse every face at once but cannot change connectivity.
-        # Let the caller use the normal convex-hull fallback for invalid results.
-        if np.isfinite(transformed.center_mass).all() and transformed.volume > 0.0:
-            return transformed.volume
+        """Measure the processed triangles without creating another full mesh."""
+        import trimesh
+
+        matrix = np.asanyarray(transform, dtype=np.float64, order="C")
+        if matrix.shape != (4, 4):
+            raise ValueError("Transformation matrix must be (4, 4)!")
+        if trimesh.util.allclose(matrix, np.eye(4), _IDENTITY_TOLERANCE):
+            return self.volume
+
+        vertices = np.frombuffer(self.vertices, dtype=np.float64).reshape(-1, 3)
+        faces = np.frombuffer(self.faces, dtype=np.int64).reshape(-1, 3)
+        world = trimesh.transformations.transform_points(vertices, matrix)
+        # Follow Trimesh.apply_transform, including its conditional winding
+        # test. The test can consume random samples even for a proper rotation.
+        if not trimesh.util.allclose(
+            matrix[:3, :3], np.eye(3), atol=_ROTATION_TOLERANCE
+        ) and trimesh.transformations.flips_winding(matrix):
+            faces = faces[:, ::-1]
+        return _volume_with_finite_center(np.ascontiguousarray(world)[faces])
+
+
+def _volume_with_finite_center(triangles):
+    moments = _first_moments(triangles)
+    return None if moments is None else moments[0]
+
+
+def _first_moments(triangles):
+    """Integrate volume and first moments in the same order as Trimesh, without inertia."""
+    # The divergence theorem reduces each integral to a sum over oriented
+    # triangles. Keep one contiguous row per integral for NumPy's reduction.
+    sides = triangles[:, 1:] - triangles[:, :2]
+    cross = np.cross(sides[:, 0], sides[:, 1])
+    a, b, c = triangles[:, 0], triangles[:, 1], triangles[:, 2]
+    linear = a + b + c
+    quadratic = a**2 + b**2 + a * b + c * linear
+    terms = np.empty((4, len(triangles)), dtype=np.float64)
+    terms[0] = cross[:, 0] * linear[:, 0]
+    terms[1:] = (cross * quadratic).T
+    integrals = terms.sum(axis=1)
+    volume = integrals[0] / 6.0
+    if volume > 0.0:
+        center = (integrals[1:] / 24.0) / volume
+        if np.isfinite(center).all():
+            return volume, center
+    return None
+
+
+def _process_triangles(vertices, faces, digits):
+    """Weld finite, untextured triangles for volume only. Preserve USD buffers for Newton."""
+    # Trimesh.merge_vertices drops unreferenced points and keeps the first occurrence
+    # of each rounded position. There are no vertex normals or UVs in this input.
+    used = np.zeros(len(vertices), dtype=bool)
+    used[faces] = True
+    points = vertices[used].astype(np.float64)
+    rounded = (points * (10**digits)).round().astype(np.int64)
+    rows = rounded.view(np.dtype((np.void, rounded.strides[0]))).ravel()
+    _, first, inverse = np.unique(rows, return_index=True, return_inverse=True)
+    order = first.argsort()
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    remap = np.zeros(len(vertices), dtype=np.int64)
+    remap[used] = rank[inverse]
+    return points[first[order]], remap[faces]
+
+
+def _closed_and_oriented(faces):
+    """Each undirected edge must occur exactly twice, once in each direction."""
+    if len(faces) % 2:
+        return False
+    a, b = faces.ravel(), faces[:, [1, 2, 0]].ravel()
+    # The source has nonnegative int32 indices and welding only reduces them.
+    keys = (np.minimum(a, b) << 32) | np.maximum(a, b)
+    order = keys.argsort()
+    keys = keys[order]
+    return (
+        np.array_equal(keys[::2], keys[1::2])
+        and not np.any(keys[1:-1:2] == keys[2::2])
+        and np.array_equal(a[order[::2]], b[order[1::2]])
+    )
+
+
+def _prepare_collision(source):
+    """Pure numerical work. No stage, registry, device or random state."""
+    vertices, faces = source.arrays()
+    if faces.min() < 0 or faces.max() >= len(vertices) or not np.isfinite(vertices).all():
         return None
+    points, triangles = _process_triangles(vertices, faces, source.merge_digits)
+    if not _closed_and_oriented(triangles):
+        return None
+    moments = _first_moments(points[triangles])
+    if moments is None:
+        return None
+    volume, center = moments
+    return CollisionGeometry(source, points.tobytes(), triangles.tobytes(), volume, center.tobytes())
 
 
 # Bound dictionary overhead and retained buffers separately. One large input
@@ -109,20 +197,8 @@ class CollisionGeometryPool:
             return known
         if len(self._items) >= self._max_entries or len(source.points) + len(source.indices) > self._remaining:
             return None
-        vertices, faces = source.arrays()
-        if faces.min() < 0 or faces.max() >= len(vertices) or not np.isfinite(vertices).all():
-            return None
-        mesh = trimesh.Trimesh(vertices=vertices.copy(), faces=faces.copy())
-        if not mesh.is_volume or mesh.vertices.dtype != np.float64 or mesh.faces.dtype != np.int64:
-            return None
-        data = CollisionGeometry(
-            source,
-            mesh.vertices.tobytes(),
-            mesh.faces.tobytes(),
-            mesh.volume,
-            np.asarray(mesh.center_mass, dtype=np.float64).tobytes(),
-        )
-        if data.size > self._remaining:
+        data = _prepare_collision(source)
+        if data is None or data.size > self._remaining:
             return None
         self._items[source] = data
         self._remaining -= data.size

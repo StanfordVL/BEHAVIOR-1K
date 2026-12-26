@@ -15,7 +15,6 @@ import cv2
 import gymnasium as gym
 import torch as th
 from aenum import IntEnum, auto
-from matplotlib import pyplot as plt
 
 import omnigibson as og
 import omnigibson.utils.transform_utils as T
@@ -1555,6 +1554,8 @@ class StarterSemanticActionPrimitives(BaseActionPrimitiveSet):
 
     # (TODO) add a function to draw curobo-generated plans.
     def _draw_plan(self, plan):
+        from matplotlib import pyplot as plt
+
         SEARCHED = []
         trav_map = self.robot.scene._trav_map
         for q in plan:

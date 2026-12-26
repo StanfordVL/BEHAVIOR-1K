@@ -9,7 +9,7 @@ import torch as th
 import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.usd import NATIVE_ASSETS
-from omnigibson.usd.authoring import get_prim_scale
+from omnigibson.usd.authoring import get_prim_scale, import_rotation_matrix
 from omnigibson.usd.geometry import ImportedMesh, editable_mesh, import_mesh, remove_prim_or_mesh
 from omnigibson.usd.stage import stage_reference, set_prim_attribute
 from omnigibson.utils.constants import GEOM_TYPES
@@ -208,7 +208,8 @@ def import_link_geometry(root, scene, name, prepared, *, defer_meshes, contact_o
             scale = get_prim_scale(prim) if defer_meshes else mesh.scale
             vols.append(volume * T.prod3(scale))
             # Trimesh computes the center on the CPU. The local pose and scale use the simulation device.
-            coms.append(T.quat2mat(local_orn) @ (com.to(local_orn.device) * scale) + local_pos)
+            device_com = com.to(local_orn.device, non_blocking=NATIVE_ASSETS)
+            coms.append(import_rotation_matrix(local_orn) @ (device_com * scale) + local_pos)
             # If the ratio between the max extent and min radius is too large (i.e. shape too oblong), use
             # boundingCube approximation for the underlying collision approximation for GPU compatibility
             if check_dimensions and not check_extent_radius_ratio(mesh, com, prim=prim):

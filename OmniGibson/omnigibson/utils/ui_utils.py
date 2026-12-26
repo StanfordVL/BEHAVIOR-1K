@@ -7,10 +7,7 @@ import logging
 import random
 import sys
 
-import matplotlib.path as mpath
 import torch as th
-from IPython import embed
-from matplotlib.text import TextPath
 from scipy.spatial.transform import Rotation as R
 from termcolor import colored
 
@@ -303,6 +300,8 @@ def disclaimer(msg):
 
 
 def debug_breakpoint(msg):
+    from IPython import embed
+
     og.log.error(msg)
     embed()
 
@@ -805,6 +804,8 @@ def draw_text(
     """
     Draws text at a given position.
     """
+    import matplotlib.path as mpath
+    from matplotlib.text import TextPath
 
     # First, get the line segments corresponding to the text
     # font_family = "Ariel"

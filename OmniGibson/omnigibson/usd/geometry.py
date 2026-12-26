@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import TYPE_CHECKING
 
+import numpy as np
 from scipy.spatial import Delaunay
 import torch as th
 
@@ -481,6 +482,38 @@ def import_mesh(scene, relative_prim_path, name, load_config=None, *, prim=None,
         _load_config=load_config,
         _stage_ref=stage_reference(prim),
     )
+
+
+def collision_points_in_link_frame(meshes, world_to_link):
+    """Transform each mesh through world space into the scaled link frame."""
+    sim = og.require_simulator()
+    read = getattr(sim.physics_backend, "get_world_transforms_with_scale", None)
+    if (
+        not NATIVE_ASSETS
+        or len(meshes) < 2
+        or read is None
+        or world_to_link.dtype != th.float32
+        or not all(type(mesh) is ImportedMesh for mesh in meshes)
+    ):
+        for mesh in meshes:
+            points = mesh.points_in_world_frame
+            if points is not None and len(points):
+                yield mesh, T.transform_points(points, world_to_link)
+        return
+
+    matrices = read([mesh.prim for mesh in meshes])
+    transforms = th.as_tensor(np.asarray(matrices, dtype=np.float32), device=sim.device).mT
+    # Read the predicate results once per link. Keep both matrix products at their
+    # original shapes and in the original order to preserve rounding and signed zeros.
+    checks = th.cat((transforms, world_to_link.unsqueeze(0)))
+    skip = T.is_identity_transform(checks).tolist()
+    link_is_identity = skip.pop()
+    for mesh, transform, mesh_is_identity in zip(meshes, transforms, skip, strict=True):
+        points = mesh.points.to(transform.device)
+        if not len(points):
+            continue
+        world = points.clone().contiguous() if mesh_is_identity else T.apply_point_transform(points, transform)
+        yield mesh, world.clone().contiguous() if link_is_identity else T.apply_point_transform(world, world_to_link)
 
 
 @dataclass(eq=False)
