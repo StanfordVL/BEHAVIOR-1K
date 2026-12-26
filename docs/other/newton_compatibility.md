@@ -54,6 +54,21 @@ the simulator with the flag off, `Scene._load_scene_prim_with_objects` skips sav
 Newton. The device transfer above only runs for systems that the scene actually restores.
 Check both configurations separately before changing which systems load from an archive.
 
+## Ordered assembly and the stage importer
+
+See [headless loading](newton_loading.md) for the mode matrix, dependencies and rollback.
+The shared stage remains the authoring surface. An ordered mixed build may still use
+in-memory rigid inputs. Counting every mixed build as a stage import would hide the
+difference between an assembly decision and an input reread.
+
+| Owner | Consumer and behavior | Before removal |
+| --- | --- | --- |
+| `physics_backends/newton_backend.py` | The stage importer supports stock Newton, visual meshes and the original bindings. The in-memory path needs the companion Newton APIs. | Confirm the minimum supported package and test the mode matrix, visual recording and renderer consumers before dropping the stage path. |
+| `objects/usd_object.py`, `../og_newton_runtime/exports.py` | Custom hooks see the expected file and composition. Failed previews and unavailable workers use owner-side preparation. | Exercise a hook between normal objects, a source edit preserving its timestamp, cancellation, a lost worker and a failed owner retry. Keep synchronous loading on unsupported platforms. |
+| `../og_newton_runtime/batch.py`, `../og_newton_runtime/importer.py` | Interdependent roots, shared materials, external joints and edits can invalidate an early read. | Prove identical placement, bindings and joint ownership across edits, ancestor changes, removal and same-path replacement before widening capture. |
+| `../og_newton_runtime/importer.py`, `systems/macro_particle_system.py` | Mixed scenes interleave cloth, particles and rigid objects. Particle membership is refreshed at assembly. | Compare fluid ranges, cloth attachments, body maps and ordered contacts through add, remove, restore and transition rules. Preserve real cutting and cleaning outcomes. |
+| `physics_backends/newton_backend.py` | First-model reuse is limited to the initial import. Dirty inputs and particle changes force rebuilding. Recording uses a separate visual snapshot with current body rows. | Verify startup with and without robots, fresh model generations after edits, renderer snapshots and repeated restores. |
+
 ## Newton model boundaries
 
 | Owner | Contract | Checks before changing it |

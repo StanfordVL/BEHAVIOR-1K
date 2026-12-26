@@ -9,7 +9,7 @@ import torch as th
 import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
-from omnigibson.usd import NATIVE_ASSETS
+from omnigibson.usd import NATIVE_ASSETS, get_asset_importer
 from omnigibson.utils.geometry_utils import (
     check_points_in_cone,
     check_points_in_cube,
@@ -28,13 +28,14 @@ from omnigibson.usd.stage import (
 )
 from omnigibson.usd.authoring import TransformEditor, get_prim_scale
 from omnigibson.usd.transform import TransformAPI, has_bound_material, set_prim_scale
-from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import (
     PhysicsMaterial,
     delete_or_deactivate_prim,
     ensure_usd_api,
     fan_triangulate_faces,
+    imported_topology,
+    mesh_arrays,
     get_local_pose,
     get_world_pose,
     get_world_pose_with_scale,
@@ -90,11 +91,15 @@ def set_mesh_local_pose(mesh, position, orientation):
 
 def set_mesh_physics_material(mesh, physics_material, *, weaker_than_descendants=False):
     """Bind immediately and preserve the material object for later public access."""
-    binding_api = ensure_usd_api(mesh.prim, lazy.pxr.UsdShade.MaterialBindingAPI)
+    prim = mesh.prim
+    binding_api = ensure_usd_api(prim, lazy.pxr.UsdShade.MaterialBindingAPI)
     tokens = lazy.pxr.UsdShade.Tokens
     strength = tokens.weakerThanDescendants if weaker_than_descendants else tokens.strongerThanDescendants
     with og.require_simulator().editing_usd():
         binding_api.Bind(physics_material.material, bindingStrength=strength, materialPurpose="physics")
+    importer = get_asset_importer(prim.GetStage())
+    if importer is not None:
+        importer.bind_material(prim, physics_material)
     mesh._applied_physics_material = physics_material
 
 
@@ -159,9 +164,7 @@ class _MeshGeometry:
         mesh = require_prim(self.prim)
         mesh_type = mesh.GetPrimTypeInfo().GetTypeName()
         if mesh_type == "Mesh":
-            points = vtarray_to_torch(mesh.GetAttribute("points").Get(), dtype=th.float32)
-            face_vertex_counts = vtarray_to_torch(mesh.GetAttribute("faceVertexCounts").Get(), dtype=th.int)
-            face_indices = vtarray_to_torch(mesh.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
+            points, face_indices, face_vertex_counts = mesh_arrays(mesh)
 
             faces = fan_triangulate_faces(face_vertex_counts, face_indices)
         else:
@@ -516,6 +519,84 @@ def collision_points_in_link_frame(meshes, world_to_link):
         yield mesh, world.clone().contiguous() if link_is_identity else T.apply_point_transform(world, world_to_link)
 
 
+# Bound the homogeneous float32 buffer to 4 MiB. Also cap the number
+# of inverse poses and transform queries for runs of tiny links.
+_MAX_BATCH_VERTICES = (4 * 1024**2) // (4 * np.dtype(np.float32).itemsize)
+_MAX_BATCH_LINKS = 64
+
+
+def prepare_link_meshes(links):
+    """Populate cold collision data in bounded runs of native links with private triangle arrays."""
+    from omnigibson.objects.newton_entity import NewtonDynamicLink, NewtonKinematicLink
+
+    def publish(batch):
+        groups = [(meshes, T.pose_inv(T.pose2mat(link.get_position_orientation()))) for link, meshes in batch]
+        for (link, _), points in zip(batch, collision_points_for_links(groups), strict=True):
+            link.collision_mesh_cpu_data = link._join_collision_meshes(points)
+
+    pending = []
+    count = 0
+    for link in links:
+        if "collision_mesh_cpu_data" in vars(link):
+            continue
+        if type(link) not in (NewtonKinematicLink, NewtonDynamicLink):
+            break
+        meshes = link._require_geometry().collision.values()
+        if len(meshes) < 2 or not all(
+            type(m) is ImportedMesh
+            and "points_and_faces" in vars(m)
+            and m.points.device.type == "cpu"
+            and m.points.dtype == th.float32
+            and not m.points.requires_grad
+            and len(m.points)
+            for m in meshes
+        ):
+            continue
+        size = sum(len(m.points) for m in meshes)
+        if size > _MAX_BATCH_VERTICES:
+            continue
+        if pending and (len(pending) >= _MAX_BATCH_LINKS or count + size > _MAX_BATCH_VERTICES):
+            publish(pending)
+            pending.clear()
+            count = 0
+        pending.append((link, meshes))
+        count += size
+    if pending:
+        publish(pending)
+
+
+def collision_points_for_links(groups):
+    """Transform prevalidated CPU meshes, sharing uploads and identity checks across links."""
+    sim = og.require_simulator()
+    meshes = [mesh for group, _ in groups for mesh in group]
+    read = getattr(sim.physics_backend, "get_world_transforms_with_scale", None)
+    if read is None:
+        raise RuntimeError("Batching collision meshes requires a Newton transform reader")
+    matrices = read([mesh.prim for mesh in meshes])
+    transforms = th.as_tensor(np.asarray(matrices, dtype=np.float32), device=sim.device).mT
+    inverses = th.stack([inverse for _, inverse in groups])
+    identity = T.is_identity_transform(th.cat((transforms, inverses))).tolist()
+    vertices = [mesh.points for mesh in meshes]
+    xyz = th.cat(vertices).to(transforms.device, non_blocking=True)
+    xyzw = th.cat((xyz, xyz.new_ones((len(xyz), 1))), dim=1)
+    blocks = xyzw.split([len(points) for points in vertices])
+    row = 0
+    for (group, inverse), link_is_identity in zip(groups, identity[len(meshes) :], strict=True):
+        transformed = []
+        for mesh in group:
+            # Preserve each matrix product and its shape. The second transform
+            # starts with a fresh homogeneous coordinate, just like the first.
+            points = blocks[row]
+            if not identity[row]:
+                points = th.mm(transforms[row], points.t()).t().contiguous()
+                points[:, 3] = 1.0
+            if not link_is_identity:
+                points = th.mm(inverse, points.t()).t()
+            transformed.append((mesh, points[:, :3]))
+            row += 1
+        yield transformed
+
+
 @dataclass(eq=False)
 class ImportedMesh(_MeshGeometry):
     """Link-owned shape data and per-instance query caches, without a USD node."""
@@ -580,7 +661,10 @@ class ImportedMesh(_MeshGeometry):
 
     def imported_world_volume(self):
         data = self._collision_data
-        if data is None or not data.matches(self.prim):
+        if data is None:
+            return None
+        prim = self.prim
+        if not data.matches(prim, imported_topology(prim)):
             return None
         return data.world_volume(get_world_pose_with_scale(self.prim_path, device="cpu"))
 

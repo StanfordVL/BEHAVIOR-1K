@@ -14,6 +14,7 @@ import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros
 from omnigibson.usd.geometry import ImportedMesh, collision_points_in_link_frame
 from omnigibson.usd.rigid import LinkGeometry, import_link_geometry
+from omnigibson.usd.stage import write_attribute
 from omnigibson.usd.transform import TransformAPI
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import (
@@ -199,7 +200,7 @@ class RigidBodyAPI(TransformAPI):
         """
         with og.require_simulator().editing_usd():
             for collision_api in self._require_geometry().edits.colliders():
-                collision_api.GetCollisionEnabledAttr().Set(True)
+                write_attribute(collision_api.GetCollisionEnabledAttr(), True)
 
     def disable_collisions(self):
         """
@@ -207,7 +208,7 @@ class RigidBodyAPI(TransformAPI):
         """
         with og.require_simulator().editing_usd():
             for collision_api in self._require_geometry().edits.colliders():
-                collision_api.GetCollisionEnabledAttr().Set(False)
+                write_attribute(collision_api.GetCollisionEnabledAttr(), False)
 
     def set_contact_offset(self, offset):
         """
@@ -281,6 +282,28 @@ class RigidBodyAPI(TransformAPI):
             str: Name of this body
         """
         return self._body_name
+
+    def _cached_collision_triangles(self):
+        """Yield existing host buffers without reading USD or materializing public GeomPrims.
+
+        Geometry can change after the extent check. These buffers are only hints.
+        The importer must check the current mesh before using any derived quantity.
+        """
+        if self._geometry is None:
+            return
+        for mesh in self._geometry.collision.values():
+            # Prefer the immutable USD triangles used for volume and center of mass.
+            # The processed Trimesh topology and editable extent tensors can differ.
+            data = vars(mesh).get("_collision_data")
+            if data is not None:
+                yield data.source.arrays()
+                continue
+            cached = vars(mesh).get("points_and_faces")
+            if cached is None:
+                continue
+            points, faces = cached
+            if points.device.type == faces.device.type == "cpu":
+                yield points.detach().numpy(), faces.detach().numpy()
 
     def geometry(self, *, visual):
         """Read link geometry in authored order without creating editable USD handles."""
