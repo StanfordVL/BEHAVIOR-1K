@@ -86,7 +86,7 @@ The following is not acceptable because even though all additional objects appea
 ### Activity definition file `:goal` section
 
 Finally, the goal condition (`:goal`) should consist of one logical expression, likely a conjunction of clauses. This expression can use any of the standard logical operators used in the [Planning Domain Definition Language (PDDL)](https://planning.wiki/ref/pddl/problem), namely `and`, `or`, `not`, `imply`, `forall`, and `exists`. It can also use our custom operators: `forn`, `forpairs`, and `fornpairs`. These custom operators are defined as follows:
-- `forn`: for some non-negative integer `n` and some object category `mycat`, the child condition must hold true for at least `n` instances of category `mycat`
+- `forn` requires the child condition to hold for exactly `n` instances of category `mycat`, where `n` is a non-negative integer.
 - `forpairs`: for two object categories `mycat` and `othercat`, the child conditiono must hold true for some one-to-one mapping of object instances of `mycat` to object instances of `othercat` that covers all instances of at least one of the two categories
 - `fornpairs`: for some non-negative integer `n` and two object categories `mycat` and `othercat`, the child condition must hold true for at least `n` pairs of instances of `mycat` and instances of `othercat` that follow a one-to-one mapping. 
 

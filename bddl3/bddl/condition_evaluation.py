@@ -271,7 +271,7 @@ class NQuantifier(Expression):
 
     Satisfied when **exactly N** of the children are satisfied.
 
-    Ground options enumerate all combinations of exactly *N* children.
+    Each ground option must satisfy *N* children and falsify all others.
     """
 
     def __init__(self, scope, body, object_map, generate_ground_options=True):
@@ -305,18 +305,61 @@ class NQuantifier(Expression):
         return sum(self.child_values) == self.N
 
     def get_ground_options(self):
-        options = list(
-            itertools.product(
-                *[child.flattened_condition_options for child in self.children]
-            )
-        )
         self.flattened_condition_options = []
-        for option in options:
-            # Use a minimal solution (exactly N fulfilled, rather than >=N fulfilled)
-            for combination in itertools.combinations(option, self.N):
-                self.flattened_condition_options.append(
-                    list(itertools.chain(*combination))
-                )
+        for selected in itertools.combinations(self.children, self.N):
+            excluded = [child for child in self.children if child not in selected]
+            self.flattened_condition_options.extend(_ground_selection(selected, excluded))
+
+
+def _ground_selection(positive, negative):
+    """Combine one way to satisfy each selected child and falsify each excluded child."""
+    choices = [child.flattened_condition_options for child in positive]
+    choices.extend(_negated_options(child, inside_forn=True) for child in negative)
+    for parts in itertools.product(*choices):
+        yield list(itertools.chain.from_iterable(parts))
+
+
+def _contains_forn(expression):
+    return isinstance(expression, NQuantifier) or any(
+        _contains_forn(child) for child in expression.children if isinstance(child, Expression)
+    )
+
+
+def _negated_options(child, inside_forn=False):
+    """Push negation down to exact counts before expanding their alternatives."""
+    if isinstance(child, NQuantifier):
+        # Negating the expanded options for exactly one of k atoms would
+        # enumerate k**k combinations. Instead witness too many or too few.
+        if child.N > len(child.children):
+            yield []
+            return
+        for selected in itertools.combinations(child.children, child.N + 1):
+            yield from _ground_selection(selected, [])
+        for excluded in itertools.combinations(child.children, len(child.children) - child.N + 1):
+            yield from _ground_selection([], excluded)
+        return
+
+    # For excluded children, negate the expression before multiplying its
+    # alternatives. Keep the existing option order for unrelated goals.
+    if inside_forn or _contains_forn(child):
+        if isinstance(child, (Conjunction, Universal)):
+            for term in child.children:
+                yield from _negated_options(term, inside_forn=inside_forn)
+            return
+        if isinstance(child, (Disjunction, Existential)):
+            yield from _ground_selection([], child.children)
+            return
+        if isinstance(child, Implication):
+            antecedent, consequent = child.children
+            yield from _ground_selection([antecedent], [consequent])
+            return
+        if isinstance(child, Negation):
+            yield from child.children[0].flattened_condition_options
+            return
+
+    # A child is false when at least one literal in each option is false.
+    for literals in itertools.product(*child.flattened_condition_options):
+        yield [literal[1] if inside_forn and literal[0] == "not" else ["not", literal] for literal in literals]
 
 
 class ForPairs(Expression):
@@ -514,20 +557,7 @@ class Negation(Expression):
         return not self.child_values[0]
 
     def get_ground_options(self):
-        # De Morgan's law: NOT(a OR b) = (NOT a) AND (NOT b)
-        self.flattened_condition_options = []
-        child = self.children[0]
-        negated_options = []
-        for option in child.flattened_condition_options:
-            negated_conds = []
-            for cond in option:
-                negated_conds.append(["not", cond])
-            negated_options.append(negated_conds)
-        # Pick one negated condition from each set of disjuncts
-        for negated_option_selections in itertools.product(*negated_options):
-            self.flattened_condition_options.append(
-                list(itertools.chain(negated_option_selections))
-            )
+        self.flattened_condition_options = list(_negated_options(self.children[0]))
 
 
 # IMPLICATION
@@ -577,24 +607,8 @@ class Implication(Expression):
 
     def get_ground_options(self):
         # (not antecedent) or consequent
-        flattened_neg_antecedent_options = []
-        antecedent = self.children[0]
-        negated_options = []
-        for option in antecedent.flattened_condition_options:
-            negated_conds = []
-            for cond in option:
-                negated_conds.append(["not", cond])
-            negated_options.append(negated_conds)
-        for negated_option_selections in itertools.product(*negated_options):
-            flattened_neg_antecedent_options.append(
-                list(itertools.chain(negated_option_selections))
-            )
-
-        flattened_consequent_options = self.children[1].flattened_condition_options
-
-        self.flattened_condition_options = (
-            flattened_neg_antecedent_options + flattened_consequent_options
-        )
+        antecedent, consequent = self.children
+        self.flattened_condition_options = list(_negated_options(antecedent)) + consequent.flattened_condition_options
 
 
 # HEAD
