@@ -537,45 +537,29 @@ def gen_natural_language_condition(parsed_condition, indent=0):
                 )
 
         else:
-            # print(indent)
-            if len(term) == 2:
-                # fixed_term1 = term[1].lstrip('?').split('.')[0]
-                # if '_' in term[1]:
-                #     fixed_term1 += term[1].split('_')[-1]
-                article1 = "the " if "_" not in term[1] else ""
-                desc = (
-                    READABLE_PREDICATE_NAMES[term[0]]
-                    if term[0] in READABLE_PREDICATE_NAMES
-                    else term[0]
-                )
-                yield f"{indent_string}{article1}{nlterm(term[1])} is {desc}"
-            elif len(term) == 3:
-                article1 = "the " if "_" not in term[1] else ""
-                article2 = "the " if "_" not in term[2] else ""
-                desc = (
-                    READABLE_PREDICATE_NAMES[term[0]]
-                    if term[0] in READABLE_PREDICATE_NAMES
-                    else term[0]
-                )
-                yield f"{indent_string}{article1}{nlterm(term[1])} is {desc} {article2}{nlterm(term[2])}"
+            if len(term) in (2, 3):
+                desc = READABLE_PREDICATE_NAMES.get(term[0], term[0])
+                subject = nlterm(term[1], article=True)
+                if len(term) == 2:
+                    yield f"{indent_string}{subject} is {desc}"
+                else:
+                    target = nlterm(term[2], article=True)
+                    yield f"{indent_string}{subject} is {desc} {target}"
 
     else:
         raise ValueError("encountered non-list:", term)
         yield ""
 
 
-def nlterm(term):
-    """Convert a BDDL term into a more readable natural-language token.
-
-    Strips the ``?`` prefix and WordNet synset notation, keeping only the
-    lemma and optional instance number.
-    """
-    natural_term = term.lstrip("?")
-    natural_term = natural_term.split(".")[0]
-    if "_" in term:
-        # print('it is present')
-        natural_term += term.split("_")[-1]
-    return natural_term
+def nlterm(term, *, article=False):
+    """Render a lemma with its instance number or an optional definite article."""
+    term = term.lstrip("?")
+    # Only a numeric suffix denotes an instance. Lemmas and room names
+    # can themselves contain underscores, e.g. wicker_basket.n.01 and living_room.
+    name, _, suffix = term.rpartition("_")
+    if name and suffix.isdigit():
+        return name.split(".")[0] + suffix
+    return ("the " if article else "") + term.split(".")[0]
 
 
 def gen_natural_language_conditions(parsed_conditions):
