@@ -18,7 +18,7 @@ from omnigibson.entities.dynamic import DynamicBodyAPI
 from omnigibson.entities.kinematic import KinematicBodyAPI
 from omnigibson.entities.rigid import RigidBodyAPI
 from omnigibson.usd.cloth import ClothAPI
-from omnigibson.usd.entity import bind_address, import_entity
+from omnigibson.entities.state import bind_scene, import_entity
 from omnigibson.usd.transform import TransformAPI
 from omnigibson.utils.constants import PrimType
 
@@ -67,7 +67,7 @@ class NewtonJoint(JointAPI):
     def _bind_layout(self, scene, layout):
         # Drive schemas can change on an explicit refresh. The layout itself
         # comes from Newton and needs no USD load or post-load callback.
-        with bind_address(self, scene) as prim:
+        with bind_scene(self, scene) as prim:
             self._read_joint_properties(prim)
             self._layout = layout
             self.initialize()

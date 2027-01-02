@@ -1,9 +1,7 @@
 """USD import and on-demand edits for public Newton entities."""
 
-from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
-from og_newton_runtime.entities import stage_views
 import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.usd.stage import (
@@ -32,42 +30,6 @@ if TYPE_CHECKING:
 log = create_module_logger(module_name=__name__)
 
 
-@contextmanager
-def bind_address(entity, scene, *, child=None):
-    """Borrow the USD node until all load callbacks have succeeded.
-
-    Authoring may target an existing subtree. On failure release only the
-    bindings created by this import, leaving the caller's stage intact.
-    """
-    assert not entity.loaded, f"Already loaded {entity.name}"
-    entity._scene = scene
-    try:
-        path = entity._path = scene_relative_prim_path_to_absolute(scene, entity.relative_prim_path)
-        stage = og.require_simulator().stage
-        if not is_active_child(child, stage, path):
-            child = resolve_for_load(path, entity._load)
-        entity._stage_ref = stage_reference(child)
-        entity._loaded = True
-        entity._authoring = child
-        yield child
-        entity._current_stage()
-    except BaseException:
-        if entity.loaded:
-            entity._detach()
-        entity._loaded = entity._initialized = False
-        entity._path = None
-        del entity._scene
-        raise
-    finally:
-        vars(entity).pop("_authoring", None)
-
-
-def import_entity(entity, scene, *, child=None):
-    with bind_address(entity, scene, child=child) as prim:
-        entity._post_load()
-        return prim
-
-
 class UsdProperties:
     """Public stage operations for objects, links and joints.
 
@@ -79,6 +41,8 @@ class UsdProperties:
         from omnigibson.scenes.scene_base import Scene
 
         _loaded: bool
+
+        def _load(self): ...
 
         @property
         def name(self) -> str: ...
@@ -105,12 +69,17 @@ class UsdProperties:
             return self._path
         return scene_relative_prim_path_to_absolute(self.scene, self.relative_prim_path)
 
-    def load(self, scene):
-        with stage_views():
-            return import_entity(self, scene)
-
-    def _post_load(self):
-        """End the cooperative authoring chain after the binding has been established."""
+    def _bind_address(self, scene, child):
+        # Freeze the path before creation. An authoring callback can edit the scene.
+        path = self._path = scene_relative_prim_path_to_absolute(scene, self.relative_prim_path)
+        try:
+            if not is_active_child(child, og.require_simulator().stage, path):
+                child = resolve_for_load(path, self._load)
+            self._stage_ref = stage_reference(child)
+            return child
+        except BaseException:
+            self._path = None
+            raise
 
     def _current_stage(self) -> "Usd.Stage":
         stage = self._stage_ref.current() if self._stage_ref is not None else None
@@ -133,17 +102,17 @@ class UsdProperties:
             return self._authoring
         return self._current_stage().GetPrimAtPath(self.prim_path)
 
-    def remove(self) -> None:
-        if not self._loaded:
-            raise ValueError("Cannot remove an entity that was never loaded.")
+    def _delete_node(self):
         if delete_or_deactivate_prim(self._stage_path):
-            self._detach()
-        else:
-            log.warning(f"Entity {self.name} at {self.prim_path} could not be deleted or deactivated.")
+            return True
+        log.warning(f"Entity {self.name} at {self.prim_path} could not be deleted or deactivated.")
+        return False
 
     def _detach(self):
         """Release this binding without deleting a node that may have a new owner."""
         self._stage_ref = None
+        if self._authoring is not None:
+            self._path = None
 
     @property
     def property_names(self):

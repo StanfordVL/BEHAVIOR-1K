@@ -9,13 +9,10 @@ from omnigibson.entities.state import EntityState
 from omnigibson.usd.entity import UsdProperties
 from omnigibson.usd.stage import resolve_for_load
 from omnigibson.utils.python_utils import Recreatable
-from omnigibson.utils.ui_utils import create_module_logger
-from omnigibson.utils.usd_utils import delete_or_deactivate_prim, is_prim_path_valid
+from omnigibson.utils.usd_utils import is_prim_path_valid
 
 if TYPE_CHECKING:
     from pxr import Usd
-
-log = create_module_logger(module_name=__name__)
 
 
 class BasePrim(UsdProperties, EntityState, Recreatable, ABC):
@@ -55,9 +52,7 @@ class BasePrim(UsdProperties, EntityState, Recreatable, ABC):
 
         if NATIVE_ASSETS and self._prim is None:
             return  # An explicit edit may have removed this node before its owner.
-        if not delete_or_deactivate_prim(self._stage_path):
-            log.warning(f"Prim {self.name} at prim_path {self.prim_path} could not be deleted or deactivated.")
-        elif NATIVE_ASSETS:
+        if self._delete_node() and NATIVE_ASSETS:
             # Deactivation can leave the same Usd.Prim valid after reactivation.
             self._detach()
 
