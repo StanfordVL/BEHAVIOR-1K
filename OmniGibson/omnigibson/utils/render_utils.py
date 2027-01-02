@@ -21,13 +21,15 @@ def make_glass(prim):
         prim (EntityPrim or RigidPrim or GeomPrim): Desired prim to convert into glass
     """
     # Do this here to avoid circular imports
-    from omnigibson.prims import EntityPrim, RigidPrim, GeomPrim
+    from omnigibson.entities.articulation import ArticulationAPI
+    from omnigibson.entities.rigid import RigidBodyAPI
+    from omnigibson.usd.handles import GeomPrim
 
     # Generate the set of visual meshes we'll convert into glass
-    if isinstance(prim, EntityPrim):
+    if isinstance(prim, ArticulationAPI):
         # Grab all visual meshes from all links
         visual_meshes = [vm for link in prim.links.values() for vm in link.visual_meshes.values()]
-    elif isinstance(prim, RigidPrim):
+    elif isinstance(prim, RigidBodyAPI):
         # Grab all visual meshes from the link
         visual_meshes = [vm for vm in prim.visual_meshes.values()]
     elif isinstance(prim, GeomPrim):

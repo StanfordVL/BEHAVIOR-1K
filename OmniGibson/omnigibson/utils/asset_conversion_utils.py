@@ -19,7 +19,7 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.objects import DatasetObject
-from omnigibson.prims.material_prim import MaterialPrim
+from omnigibson.usd.material import MaterialPrim
 from omnigibson.scenes import Scene
 from omnigibson.utils.asset_utils import get_dataset_path
 from omnigibson.utils.ui_utils import create_module_logger

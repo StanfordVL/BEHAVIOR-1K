@@ -6,6 +6,8 @@ import torch as th
 import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.objects.usd_object import USDObject
+from omnigibson.usd.geometry import set_mesh_color, set_mesh_opacity
+from omnigibson.usd.stage import require_prim
 from omnigibson.utils.constants import PRIMITIVE_MESH_TYPES, PrimType
 from omnigibson.utils.python_utils import assert_valid_key
 from omnigibson.utils.ui_utils import create_module_logger
@@ -67,10 +69,8 @@ class PrimitiveObject(USDObject):
                 are satisfied (see usd_object.py post_load function), else False.
             self_collisions (bool): Whether to enable self collisions for this object
             prim_type (PrimType): Which type of prim the object is, Valid options are: {PrimType.RIGID, PrimType.CLOTH}
-            link_physics_materials (None or dict): If specified, dictionary mapping link name to kwargs used to generate
-                a specific physical material for that link's collision meshes, where the kwargs are arguments directly
-                passed into the isaacsim.core.api.materials.physics_material.PhysicsMaterial constructor, e.g.: "static_friction",
-                "dynamic_friction", and "restitution"
+            link_physics_materials (None or dict): Maps link names to collision material parameters.
+                Each entry can specify "static_friction", "dynamic_friction", and "restitution".
             load_config (None or dict): If specified, should contain keyword-mapped values that are relevant for
                 loading this prim at runtime.
             abilities (None or dict): If specified, manually adds specific object states to this object. It should be
@@ -95,8 +95,6 @@ class PrimitiveObject(USDObject):
         load_config["size"] = size
 
         # Initialize other internal variables
-        self._vis_geom = None
-        self._col_geom = None
         self._extents = th.ones(3)  # (x,y,z extents)
 
         # Make sure primitive type is valid
@@ -150,10 +148,24 @@ class PrimitiveObject(USDObject):
         del side_stage
         return usd_path
 
-    def _post_load(self):
-        self._vis_geom = lazy.pxr.UsdGeom.Mesh(og.sim.stage.GetPrimAtPath(f"{self.prim_path}/base_link/visuals"))
-        self._col_geom = lazy.pxr.UsdGeom.Mesh(og.sim.stage.GetPrimAtPath(f"{self.prim_path}/base_link/collisions"))
+    def _meshes_for_resize(self):
+        """Borrow the current visual and collision schemas for one size edit."""
+        if not self.loaded:
+            return ()
+        link = require_prim(self.prim).GetChild("base_link")
+        return tuple(lazy.pxr.UsdGeom.Mesh(link.GetChild(name)) for name in ("visuals", "collisions"))
 
+    def _write_mesh_extent(self, mesh):
+        mesh.GetExtentAttr().Set(
+            lazy.pxr.Vt.Vec3fArray(
+                [
+                    lazy.pxr.Gf.Vec3f(*(-self._extents / 2.0).tolist()),
+                    lazy.pxr.Gf.Vec3f(*(self._extents / 2.0).tolist()),
+                ]
+            )
+        )
+
+    def _post_load(self):
         # Create a material and bind it to the visual geom. Purely visual, so only a render backend
         # that actually draws does anything here (this is also the only reason the step is deferred
         # to here rather than done in _prepare_to_load(): Kit's own create_pbr_material/bind_material
@@ -161,7 +173,7 @@ class PrimitiveObject(USDObject):
         og.sim.render_backend.create_default_pbr_material(
             scope_path=f"{self.prim_path}/Looks",
             material_path=f"{self.prim_path}/Looks/default",
-            target_prim_path=self._vis_geom.GetPrim().GetPrimPath().pathString,
+            target_prim_path=f"{self.prim_path}/base_link/visuals",
         )
 
         # Possibly set scalings (only if the scale value is not set)
@@ -196,18 +208,15 @@ class PrimitiveObject(USDObject):
 
         # Set color and opacity
         if self._prim_type == PrimType.RIGID:
-            visual_geom_prim = list(self.root_link.visual_meshes.values())[0]
+            mesh = next(iter(self.root_link.geometry(visual=True)))
         elif self._prim_type == PrimType.CLOTH:
-            visual_geom_prim = self.root_link
+            mesh = self.root_link
         else:
             raise ValueError("Prim type must either be PrimType.RIGID or PrimType.CLOTH for loading a primitive object")
 
-        visual_geom_prim.color = self._load_config["color"]
-        visual_geom_prim.opacity = (
-            self._load_config["opacity"].item()
-            if isinstance(self._load_config["opacity"], th.Tensor)
-            else self._load_config["opacity"]
-        )
+        set_mesh_color(mesh, self._load_config["color"])
+        opacity = self._load_config["opacity"]
+        set_mesh_opacity(mesh, opacity.item() if isinstance(opacity, th.Tensor) else opacity)
 
     @property
     def radius(self):
@@ -242,19 +251,11 @@ class PrimitiveObject(USDObject):
         )
         attr_pairs = []
         with og.sim.editing_usd():
-            for geom in self._vis_geom, self._col_geom:
-                if geom is not None:
-                    for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
-                        vals = th.tensor(attr.Get()).double()
-                        attr_pairs.append([attr, vals])
-                    geom.GetExtentAttr().Set(
-                        lazy.pxr.Vt.Vec3fArray(
-                            [
-                                lazy.pxr.Gf.Vec3f(*(-self._extents / 2.0).tolist()),
-                                lazy.pxr.Gf.Vec3f(*(self._extents / 2.0).tolist()),
-                            ]
-                        )
-                    )
+            for geom in self._meshes_for_resize():
+                for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
+                    vals = th.tensor(attr.Get()).double()
+                    attr_pairs.append([attr, vals])
+                self._write_mesh_extent(geom)
 
             # Calculate how much to scale extents by and then modify the points / normals accordingly
             scaling_factor = 2.0 * radius / original_extent[0]
@@ -299,21 +300,13 @@ class PrimitiveObject(USDObject):
         # Calculate the correct scaling factor and scale the points and normals appropriately
         scaling_factor = height / original_extent[2]
         with og.sim.editing_usd():
-            for geom in self._vis_geom, self._col_geom:
-                if geom is not None:
-                    for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
-                        vals = th.tensor(attr.Get()).double()
-                        # Scale the z axis by the scaling factor
-                        vals[:, 2] = vals[:, 2] * scaling_factor
-                        attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v) for v in vals.tolist()]))
-                    geom.GetExtentAttr().Set(
-                        lazy.pxr.Vt.Vec3fArray(
-                            [
-                                lazy.pxr.Gf.Vec3f(*(-self._extents / 2.0).tolist()),
-                                lazy.pxr.Gf.Vec3f(*(self._extents / 2.0).tolist()),
-                            ]
-                        )
-                    )
+            for geom in self._meshes_for_resize():
+                for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
+                    vals = th.tensor(attr.Get()).double()
+                    # Scale the z axis by the scaling factor
+                    vals[:, 2] = vals[:, 2] * scaling_factor
+                    attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v) for v in vals.tolist()]))
+                self._write_mesh_extent(geom)
 
     @property
     def size(self):
@@ -347,20 +340,12 @@ class PrimitiveObject(USDObject):
         # Calculate the correct scaling factor and scale the points and normals appropriately
         scaling_factor = size / original_extent[0]
         with og.sim.editing_usd():
-            for geom in self._vis_geom, self._col_geom:
-                if geom is not None:
-                    for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
-                        # Scale all three axes by the scaling factor
-                        vals = th.tensor(attr.Get()).double() * scaling_factor
-                        attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v.tolist()) for v in vals]))
-                    geom.GetExtentAttr().Set(
-                        lazy.pxr.Vt.Vec3fArray(
-                            [
-                                lazy.pxr.Gf.Vec3f(*(-self._extents / 2.0).tolist()),
-                                lazy.pxr.Gf.Vec3f(*(self._extents / 2.0).tolist()),
-                            ]
-                        )
-                    )
+            for geom in self._meshes_for_resize():
+                for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
+                    # Scale all three axes by the scaling factor
+                    vals = th.tensor(attr.Get()).double() * scaling_factor
+                    attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v.tolist()) for v in vals]))
+                self._write_mesh_extent(geom)
 
     def _dump_state(self):
         state = super()._dump_state()

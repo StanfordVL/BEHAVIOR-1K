@@ -114,9 +114,9 @@ class ScanSensor(BaseSensor):
         )
 
     def _load(self):
-        # Define a LIDAR prim at the current stage
-        result, lidar = lazy.omni.kit.commands.execute("RangeSensorCreateLidar", path=self.prim_path)
-
+        commands = lazy.omni.kit.commands
+        with og.require_simulator().editing_usd():
+            _, lidar = commands.execute("RangeSensorCreateLidar", path=self.prim_path)
         return lidar.GetPrim()
 
     def _post_load(self):

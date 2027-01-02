@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import pytest
 import torch as th
 
-from omnigibson.prims import geom_prim
+from omnigibson.usd import geometry as geom_prim
+from omnigibson.usd.handles import GeomPrim
 
 
 @pytest.fixture(autouse=True)
@@ -15,7 +16,7 @@ def stopped_newton(monkeypatch):
 
 
 def geometry(points):
-    mesh = object.__new__(geom_prim.GeomPrim)
+    mesh = object.__new__(GeomPrim)
     # Seed the cached property without constructing a USD stage.
     vars(mesh)["points_and_faces"] = (points, th.empty((0, 3), dtype=th.int))
     return mesh

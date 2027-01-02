@@ -1,8 +1,12 @@
 import torch as th
-from typing import Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, Optional, Tuple
 import hashlib
 
 from omnigibson.utils.backend_utils import _compute_backend as cb
+
+
+if TYPE_CHECKING:
+    from omnigibson.controllers.controller_base import BaseController
 
 
 class ControllerView:
@@ -37,7 +41,7 @@ class ControllerView:
     """
 
     # Maps group_key -> BaseController instance
-    _controller_groups: Dict[str, object] = {}
+    _controller_groups: Dict[str, "BaseController"] = {}
 
     @classmethod
     def register(
@@ -260,10 +264,18 @@ class ControllerView:
         return controller.isaac_kp_is_default and controller.isaac_kd_is_default
 
     @classmethod
-    def get_command_input_limits(cls, group_key: str):
-        limits = cls._controller_groups[group_key].command_input_limits
+    def get_command_input_limits(cls, group_key: str, *, include_unbounded: bool = False):
+        """Return the limits, optionally expanding an unbounded group on its controller backend."""
+        controller = cls._controller_groups[group_key]
+        limits = controller.command_input_limits
         if limits is None:
-            return None
+            if not include_unbounded:
+                return None
+            shape = (controller.command_dim,)
+            full = cb.full
+            if full is None:
+                raise RuntimeError("Compute backend is not initialized")
+            limits = (full(shape, -th.inf), full(shape, th.inf))
         lo, hi = limits
         return (cb.to_torch(lo), cb.to_torch(hi))
 

@@ -8,7 +8,15 @@ from omnigibson.object_states.link_based_state_mixin import LinkBasedStateMixin
 from omnigibson.object_states.object_state_base import BooleanStateMixin
 from omnigibson.object_states.open_state import Open
 from omnigibson.object_states.tensorized_absolute_state import TensorizedAbsoluteState
-from omnigibson.prims.geom_prim import GeomPrim
+from omnigibson.usd.geometry import (
+    ImportedMesh,
+    detach_mesh_import,
+    editable_mesh,
+    import_visual_mesh,
+    set_mesh_color,
+    set_mesh_scale,
+)
+from omnigibson.usd.stage import set_prim_visibility
 from omnigibson.utils.constants import PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.python_utils import classproperty
@@ -141,6 +149,14 @@ def _set_toggle_value_kernel(
         values[s, o] = wp.uint8(1) - values[s, o]
 
 
+@classproperty
+def _pending_visual_markers(cls):
+    """Publish the ordinary, writable list on first access in this layout."""
+    markers = [[obj.states[ToggledOn].marker if obj is not None else None for obj in row] for row in cls.IDX_OBJS]
+    cls.visual_markers = markers
+    return markers
+
+
 class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin):
     """
     Boolean state representing whether an object has been toggled on.
@@ -157,8 +173,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
     _requires_closed_obj_idxes_in_open_values = None
     _requires_closed_obj_idxes_in_this_values = None
 
-    # list[list[GeomPrim]]: visual toggle-button markers, one per tracked object. Shape (S, O).
-    # Used in _check_overlap and color updates.
+    # The public matrix is rebuilt lazily for each object layout.
     visual_markers = None
 
     # Contact masks
@@ -356,7 +371,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
                 # fully _initialize'd, or asset has no togglebutton meta link). Their marker
                 # static info is left at zeros, so we must also skip here so the kernel
                 # doesn't query BVH with a garbage parent pose.
-                if toggle_obj is None or toggle_obj.states[ToggledOn].marker is None:
+                if toggle_obj is None or toggle_obj.states[ToggledOn]._marker is None:
                     continue
                 marker_idx_flat = scene_idx * O + obj_idx
                 for link_flat in finger_link_flat_idxs:
@@ -396,7 +411,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
     def _init_marker(cls, S, O, marker_finger_pairs):
         """
         Init marker info for check_overlap_kernel
-          - cls.visual_markers[s][o]: GeomPrim handle (for color updates in post_update).
+          - cls.visual_markers: invalidate public handles from the previous object layout.
           - _marker_to_obj_idx_flat: m → flat (s*O + o) for the atomic_max target.
           - _marker_parent_link_idx: m → flat link idx in RigidBodyViewAPI.POSE_MATRICES.
           - _marker_local_offset: m → marker center expressed in parent link's local frame.
@@ -408,7 +423,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         current pose @ this static local offset — no per-step USD reads.
         """
         n_markers = S * O
-        cls.visual_markers = [[None] * O for _ in range(S)]
+        cls.visual_markers = _pending_visual_markers
         # CPU scratch tensors — convenient for the Python fill loop; dropped after wp conversion.
         marker_to_obj_idx_flat_cpu = th.zeros((n_markers,), dtype=th.int32)
         marker_parent_link_idx_cpu = th.zeros((n_markers,), dtype=th.int32)
@@ -420,28 +435,28 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
                 if toggle_obj is None:
                     continue
                 state = toggle_obj.states[ToggledOn]
-                cls.visual_markers[scene_idx][obj_idx] = state.marker
+                marker = state._marker
 
                 marker_idx_flat = scene_idx * O + obj_idx
                 marker_to_obj_idx_flat_cpu[marker_idx_flat] = marker_idx_flat
                 # Skip if marker isn't initialized yet — state.link would assert and there's
                 # nothing meaningful to bake. _init_finger also skips pair generation for these
                 # markers, so the kernel never reads parent_link_idx / local_offset / radii here.
-                if state.marker is None:
+                if marker is None:
                     continue
                 link = state.link  # safe: marker exists ⇒ _initialize completed ⇒ link valid
                 # Compute marker center in link's local frame from current world poses. This reads
                 # Fabric world poses, so it must not run mid-step; the simulator defers the
                 # tensorized-state view rebuild past the physics step (see Simulator.update_handles /
                 # _on_post_physics_step) so _init_marker() is only ever reached with currently_stepping=False.
-                marker_pos, _ = state.marker.get_position_orientation()
+                marker_pos, _ = marker.get_position_orientation()
                 link_pos, link_ori = link.get_position_orientation()
                 marker_parent_link_idx_cpu[marker_idx_flat] = RigidBodyViewAPI.get_flat_idx(link.prim_path)
                 marker_local_offset_cpu[marker_idx_flat] = T.quat2mat(link_ori).T @ (marker_pos - link_pos)
                 # extent is always CPU (raw local mesh geometry); scale now tracks og.sim.device -- match
                 # extent's device here since this is a purely local-frame geometric computation feeding a
                 # CPU tensor slot anyway.
-                marker_radii_cpu[marker_idx_flat] = th.min(state.marker.extent * state.marker.scale.cpu()).item()
+                marker_radii_cpu[marker_idx_flat] = th.min(marker.extent * marker.scale.cpu()).item()
 
         # Scalar-typed → create_tensor_from_list; vec3 has no helper, so use wp.array directly
         # — it reinterprets the CPU torch (N, 3) float32 buffer as (N,) vec3.
@@ -465,9 +480,28 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         # Only used for being written into class tensor by initialize_view()
         self._requires_closed_individual = requires_closed
 
-        self.marker = None  # init as None, will be filled in initialize()
+        self._marker = None
 
         super().__init__(obj)
+
+    @property
+    def marker(self):
+        """Return the editable geometry, preserving the marker's initial scale and identity."""
+        if isinstance(self._marker, ImportedMesh):
+            self._marker = editable_mesh(self._marker, self.obj.scene, initialized=True)
+        return self._marker
+
+    @marker.setter
+    def marker(self, marker):
+        self._marker = marker
+
+    def remove(self):
+        super().remove()
+        detach_mesh_import(self._marker)
+
+    def _sync_marker_color(self, value):
+        if self._marker is not None:
+            set_mesh_color(self._marker, self.COLOR_ON if value else self.COLOR_OFF)
 
     @property
     def requires_closed(self):
@@ -663,13 +697,16 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
                     # alive by another scene sharing the relative prim path — see IDX_OBJS.
                     continue
                 obj.state_updated()
-                marker = cls.visual_markers[s_idx][obj_idx]
-                # Assets without a togglebutton meta link get no marker (_init_marker leaves
-                # the entry None and skips them); there is no color to sync. Same guard as
-                # _check_overlap's.
-                if marker is None:
-                    continue
-                marker.color = cls.COLOR_ON if bool(cls.VALUES_CPU[s_idx, obj_idx].item()) else cls.COLOR_OFF
+                value = bool(cls.VALUES_CPU[s_idx, obj_idx].item())
+                # Avoid publishing handles during ordinary updates. After publication,
+                # honor a caller's replacement of the list or any individual marker.
+                markers = vars(cls)["visual_markers"]
+                if markers is _pending_visual_markers:
+                    obj.states[ToggledOn]._sync_marker_color(value)
+                else:
+                    marker = markers[s_idx][obj_idx]
+                    if marker is not None:
+                        marker.color = cls.COLOR_ON if value else cls.COLOR_OFF
 
     def _get_value(self):
         s = self.obj.scene.idx
@@ -694,8 +731,7 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
         s = self.obj.scene.idx
         obj_idx = self.OBJ_IDXS[self.obj.relative_prim_path]
         self.VALUES[s, obj_idx] = 1.0 if new_value else 0.0
-        if self.marker is not None:
-            self.marker.color = type(self).COLOR_ON if new_value else type(self).COLOR_OFF
+        self._sync_marker_color(new_value)
         return True
 
     def _initialize(self):
@@ -730,12 +766,12 @@ class ToggledOn(TensorizedAbsoluteState, BooleanStateMixin, LinkBasedStateMixin)
 
         # Create the visual geom instance referencing the generated mesh prim
         relative_prim_path = absolute_prim_path_to_scene_relative(self.obj.scene, mesh_prim_path)
-        self.marker = GeomPrim(relative_prim_path=relative_prim_path, name=f"{self.obj.name}_visual_marker")
-        self.marker.load(self.obj.scene)
-        self.marker.scale = self.scale
-        self.marker.initialize()
-        self.marker.visible = True
-        self.marker.color = type(self).COLOR_OFF
+        self._marker = import_visual_mesh(self.obj.scene, relative_prim_path, f"{self.obj.name}_visual_marker")
+        set_mesh_scale(self._marker, self.scale)
+        if not isinstance(self._marker, ImportedMesh):
+            self._marker.initialize()
+        set_prim_visibility(self._marker.prim, True)
+        self._sync_marker_color(False)
 
     @staticmethod
     def get_texture_change_params():

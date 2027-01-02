@@ -708,11 +708,12 @@ class RigidBodyViewAPI:
         poses_list = []
 
         with suppress_omni_log(channels=["omni.physx.tensors.plugin"]):
-            cls._RIGID_BODY_VIEW = og.sim.physics_sim_view.create_rigid_body_view(pattern="/World/scene_*/*/*")
-            for abs_path in list(cls._RIGID_BODY_VIEW.prim_paths):
-                cls._PATH_TO_IDX[abs_path] = len(cls._PATH_TO_IDX)
-                cls._IDX_TO_PATH.append(abs_path)
-            poses_list.append(cls._RIGID_BODY_VIEW.get_transforms().clone())
+            cls._RIGID_BODY_VIEW = og.require_simulator().physics_backend.create_scene_rigid_body_view()
+            if cls._RIGID_BODY_VIEW is not None:
+                for abs_path in cls._RIGID_BODY_VIEW.prim_paths:
+                    cls._PATH_TO_IDX[abs_path] = len(cls._PATH_TO_IDX)
+                    cls._IDX_TO_PATH.append(abs_path)
+                poses_list.append(cls._RIGID_BODY_VIEW.get_transforms().clone())
 
         # Add physx_untracked kinematic links and remember each registered link object so
         # we can pull its wp.Mesh after _PATH_TO_IDX is finalized below.
@@ -743,7 +744,7 @@ class RigidBodyViewAPI:
                         else:
                             pos, quat_xyzw = link.get_position_orientation()
                             pose = th.cat([pos, quat_xyzw]).unsqueeze(0)
-                        poses_list.append(pose.to(poses_list[0].device))
+                        poses_list.append(pose.to(poses_list[0].device) if poses_list else pose)
 
                     if abs_path in cls._PATH_TO_IDX:
                         link_by_idx[cls._PATH_TO_IDX[abs_path]] = link
@@ -834,20 +835,19 @@ class RigidBodyViewAPI:
 
         physx_untracked links are never touched here; they are updated only by invalidate_kinematic().
         """
-        if not cls._RIGID_BODY_VIEW:
+        if cls.POSES is None:
             return
-        try:
-            transforms = cls._RIGID_BODY_VIEW.get_transforms()  # torch CPU tensor
-        except Exception:
-            log.warning(
-                "RigidBodyViewAPI cannot fetch transforms because the physics sim view is invalid. "
-                "This is expected during initial scene loading."
-            )
-            return
-
-        # Copy PhysX output into the fixed pinned wp.array via a torch view
-        N_physx_tracked = transforms.shape[0]
-        wp.to_torch(cls.POSES)[:N_physx_tracked] = transforms
+        if cls._RIGID_BODY_VIEW is not None:
+            try:
+                transforms = cls._RIGID_BODY_VIEW.get_transforms()  # torch CPU tensor
+            except Exception:
+                log.warning(
+                    "RigidBodyViewAPI cannot fetch transforms because the physics sim view is invalid. "
+                    "This is expected during initial scene loading."
+                )
+                return
+            wp.to_torch(cls.POSES)[: transforms.shape[0]] = transforms
+        # Kinematic links can move through the public pose API even without a physics view.
         wp.copy(cls.POSES_GPU, cls.POSES)
 
     @classmethod
@@ -1221,20 +1221,21 @@ class RigidContactAPIImpl:
     @classmethod
     def get_body_filters(cls):
         filters = dict()
+        floor_path = og.require_simulator().floor_plane_path
         for scene_idx, scene in enumerate(og.sim.scenes):
             filters[scene_idx] = []
 
             # Add the (global) floor plane if there is one
-            if og.sim.floor_plane is not None:
-                filters[scene_idx].append(og.sim.floor_plane.prim_path + "/collisionPlane")
+            if floor_path is not None:
+                filters[scene_idx].append(floor_path + "/collisionPlane")
 
             for obj in scene.objects:
                 if obj.prim_type == PrimType.RIGID:
                     for link in obj.links.values():
-                        from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
-                        from omnigibson.prims.rigid_kinematic_prim import RigidKinematicPrim
+                        from omnigibson.entities.dynamic import DynamicBodyAPI
+                        from omnigibson.entities.kinematic import KinematicBodyAPI
 
-                        if isinstance(link, (RigidDynamicPrim, RigidKinematicPrim)) and link.contact_reporting_enabled:
+                        if isinstance(link, (DynamicBodyAPI, KinematicBodyAPI)) and link.contact_reporting_enabled:
                             filters[scene_idx].append(link.prim_path)
 
         return filters
@@ -1285,9 +1286,9 @@ class RigidContactAPIImpl:
                 for obj in og.sim.scenes[scene_idx].objects:
                     if obj.prim_type == PrimType.RIGID:
                         for link in obj.links.values():
-                            from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
+                            from omnigibson.entities.dynamic import DynamicBodyAPI
 
-                            if isinstance(link, RigidDynamicPrim) and link.contact_reporting_enabled:
+                            if isinstance(link, DynamicBodyAPI) and link.contact_reporting_enabled:
                                 scene_dynamic_body_filters.append(link.prim_path)
 
                 # If there are only kinematic/static bodies, skip view creation for this scene.
@@ -1595,14 +1596,14 @@ class RigidContactAPIImpl:
             list[str]: List of prim paths.
         """
         # Avoid circular imports
-        from omnigibson.prims.entity_prim import EntityPrim
-        from omnigibson.prims.rigid_prim import RigidPrim
+        from omnigibson.entities.articulation import ArticulationAPI
+        from omnigibson.entities.rigid import RigidBodyAPI
 
         outputs = []
         for inp in objects_links_or_prim_paths:
-            if isinstance(inp, EntityPrim):
+            if isinstance(inp, ArticulationAPI):
                 outputs.extend([link.prim_path for link in inp.links.values()])
-            elif isinstance(inp, RigidPrim):
+            elif isinstance(inp, RigidBodyAPI):
                 outputs.append(inp.prim_path)
             elif isinstance(inp, str):
                 outputs.append(inp)
@@ -2142,16 +2143,25 @@ def get_world_pose(prim_path):
             - torch.Tensor: (x,y,z) position in the world frame
             - torch.Tensor: (x,y,z,w) quaternion orientation in the world frame
     """
-    matrix = _get_world_transform_with_scale(prim_path)
+    return _world_pose_tensors(*_world_pose_values(_get_world_transform_with_scale(prim_path)))
+
+
+def _world_pose_values(matrix):
+    """Extract the world xyz and xyzw from a backend Gf.Matrix4d before converting to float32."""
     quaternion = matrix.RemoveScaleShear().ExtractRotationQuat()
+    return matrix.ExtractTranslation(), [*quaternion.GetImaginary(), quaternion.GetReal()]
+
+
+def _world_pose_tensors(translation, quaternion):
     # Must land on og.sim.device explicitly -- the live component of this matrix (if any) is spliced in
     # via _live_matrix_from_pose(), which round-trips through pxr.Gf types (.tolist()), stripping any
     # device info from the source (possibly CUDA-resident) physics-backend tensor. Without an explicit
     # device= here, this always silently defaults to CPU, breaking combination with other pose queries
     # (e.g. RigidDynamicPrim.get_position_orientation(), which stays on whatever device physics state
     # actually lives on) whenever physics runs on a non-CPU device.
-    position = th.tensor(matrix.ExtractTranslation(), dtype=th.float32, device=og.sim.device)
-    orientation = th.tensor([*quaternion.GetImaginary(), quaternion.GetReal()], dtype=th.float32, device=og.sim.device)
+    sim = og.require_simulator()
+    position = th.tensor(translation, dtype=th.float32, device=sim.device)
+    orientation = th.tensor(quaternion, dtype=th.float32, device=sim.device)
     return position, orientation
 
 
@@ -2173,13 +2183,15 @@ def _apply_live_pose(transform, live_pose):
     return transform.GetMatrix()
 
 
-def get_world_pose_with_scale(prim_path):
+def get_world_pose_with_scale(prim_path, *, device=None):
     """
     This is used when information about the prim's global scale is needed,
     e.g. when converting points in the prim frame to the world frame.
     """
 
-    return th.tensor(_get_world_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
+    # Host geometry consumers can request CPU directly. Public pose reads still follow the simulation device.
+    device = og.require_simulator().device if device is None else device
+    return th.tensor(_get_world_transform_with_scale(prim_path), dtype=th.float32, device=device).T
 
 
 def get_local_pose(prim_path):
@@ -3391,7 +3403,7 @@ def _compute_mesh_volume_and_com(mesh_prim, world_frame):
     return volume, com.to(dtype=th.float32)
 
 
-def check_extent_radius_ratio(geom_prim, com):
+def check_extent_radius_ratio(geom_prim, com, *, prim=None):
     """
     Checks if the min extent in world frame and the extent radius ratio in local frame of @geom_prim is within the
     acceptable range for PhysX GPU acceleration (not too thin, and not too oblong)
@@ -3401,11 +3413,14 @@ def check_extent_radius_ratio(geom_prim, com):
     Args:
         geom_prim (GeomPrim): Geom prim to check
         com (th.tensor): Center of mass of the mesh. Obtained from get_mesh_volume_and_com
+        prim (Usd.Prim or None): Already resolved shape during import.
 
     Returns:
         bool: True if the min extent (world) and the extent radius ratio (local frame) is acceptable, False otherwise
     """
-    mesh_type = geom_prim.prim.GetPrimTypeInfo().GetTypeName()
+    if prim is None:
+        prim = geom_prim.prim
+    mesh_type = prim.GetPrimTypeInfo().GetTypeName()
     # Non-mesh prims are always considered to be within the acceptable range
     if mesh_type != "Mesh":
         return True
@@ -3594,6 +3609,14 @@ def get_world_prim():
     return get_prim_at_path("/World")
 
 
+def _is_floor_collision_path(path):
+    """The global floor collision identifier passes through both scene conversions unchanged."""
+    if not path.endswith("/collisionPlane"):
+        return False
+    floor_path = og.require_simulator().floor_plane_path
+    return floor_path is not None and path == floor_path.removeprefix("/World") + "/collisionPlane"
+
+
 def scene_relative_prim_path_to_absolute(scene, relative_prim_path):
     """
     Converts a scene-relative prim path to an absolute prim path.
@@ -3609,11 +3632,7 @@ def scene_relative_prim_path_to_absolute(scene, relative_prim_path):
     if relative_prim_path.startswith("/OmniGraph"):
         return relative_prim_path
 
-    # Special case for global floor plane collision prim — already an absolute path
-    if (
-        og.sim.floor_plane is not None
-        and relative_prim_path == og.sim.floor_plane.relative_prim_path + "/collisionPlane"
-    ):
+    if _is_floor_collision_path(relative_prim_path):
         return relative_prim_path
 
     # Make sure the relative path is actually relative
@@ -3642,11 +3661,7 @@ def absolute_prim_path_to_scene_relative(scene, absolute_prim_path):
     if absolute_prim_path.startswith("/OmniGraph"):
         return absolute_prim_path
 
-    # Special case for global floor plane collision prim — not scene-scoped, return unchanged
-    if (
-        og.sim.floor_plane is not None
-        and absolute_prim_path == og.sim.floor_plane.relative_prim_path + "/collisionPlane"
-    ):
+    if _is_floor_collision_path(absolute_prim_path):
         return absolute_prim_path
 
     assert absolute_prim_path.startswith("/World"), f"Expected absolute prim path, got {absolute_prim_path}"
@@ -3765,6 +3780,9 @@ class PhysicsMaterial:
     """
     Pure-pxr equivalent of ``isaacsim.core.api.materials.PhysicsMaterial``.
 
+    Construct and modify materials inside the caller's ``og.sim.editing_usd()`` block.
+    Unspecified coefficients keep the existing USD value or schema default.
+
     Args:
         prim_path (str): path to define (or reuse, if a valid prim already exists there) the physics
             material prim at.
@@ -3785,17 +3803,35 @@ class PhysicsMaterial:
             lazy.pxr.UsdShade.Material(prim) if prim.IsValid() else lazy.pxr.UsdShade.Material.Define(stage, prim_path)
         )
         self.prim = stage.GetPrimAtPath(prim_path)
-        material_api = (
+        self._material_api = (
             lazy.pxr.UsdPhysics.MaterialAPI(self.prim)
             if self.prim.HasAPI(lazy.pxr.UsdPhysics.MaterialAPI)
             else lazy.pxr.UsdPhysics.MaterialAPI.Apply(self.prim)
         )
         if static_friction is not None:
-            material_api.CreateStaticFrictionAttr().Set(static_friction)
+            self.set_static_friction(static_friction)
         if dynamic_friction is not None:
-            material_api.CreateDynamicFrictionAttr().Set(dynamic_friction)
+            self.set_dynamic_friction(dynamic_friction)
         if restitution is not None:
-            material_api.CreateRestitutionAttr().Set(restitution)
+            self.set_restitution(restitution)
+
+    def get_static_friction(self):
+        return self._material_api.GetStaticFrictionAttr().Get()
+
+    def set_static_friction(self, friction):
+        self._material_api.CreateStaticFrictionAttr().Set(friction)
+
+    def get_dynamic_friction(self):
+        return self._material_api.GetDynamicFrictionAttr().Get()
+
+    def set_dynamic_friction(self, friction):
+        self._material_api.CreateDynamicFrictionAttr().Set(friction)
+
+    def get_restitution(self):
+        return self._material_api.GetRestitutionAttr().Get()
+
+    def set_restitution(self, restitution):
+        self._material_api.CreateRestitutionAttr().Set(restitution)
 
 
 def activate_prim_and_children(prim_path):

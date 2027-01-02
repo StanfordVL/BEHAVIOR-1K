@@ -8,7 +8,7 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros, gm
-from omnigibson.prims.rigid_dynamic_prim import RigidDynamicPrim
+from omnigibson.entities.dynamic import DynamicBodyAPI
 from omnigibson.objects.usd_object import USDObject, _as_key
 from omnigibson.utils.asset_utils import (
     check_minimum_behavior_1k_assets_version,
@@ -33,6 +33,20 @@ log = create_module_logger(module_name=__name__)
 
 # Create settings for this module
 m = create_module_macros(module_path=__file__)
+
+
+def _drive_joints(root):
+    """Group descendants in authored preorder, retaining the order of writes within each drive type."""
+    prismatic, revolute = [], []
+    descendants = iter(lazy.pxr.Usd.PrimRange(root))
+    next(descendants)  # Skip the object root.
+    for prim in descendants:
+        kind = prim.GetTypeName()
+        if "PhysicsPrismaticJoint" in kind:
+            prismatic.append(prim)
+        if "PhysicsRevoluteJoint" in kind:
+            revolute.append(prim)
+    return prismatic, revolute
 
 
 def _get_meta_link_prim(default_prim, meta_link_type, meta_link_id, sub_id):
@@ -215,10 +229,8 @@ class DatasetObject(USDObject):
                 are satisfied (see usd_object.py post_load function), else False.
             self_collisions (bool): Whether to enable self collisions for this object
             prim_type (PrimType): Which type of prim the object is, Valid options are: {PrimType.RIGID, PrimType.CLOTH}
-            link_physics_materials (None or dict): If specified, dictionary mapping link name to kwargs used to generate
-                a specific physical material for that link's collision meshes, where the kwargs are arguments directly
-                passed into the isaacsim.core.api.materials.physics_material.PhysicsMaterial constructor, e.g.: "static_friction",
-                "dynamic_friction", and "restitution"
+            link_physics_materials (None or dict): Maps link names to collision material parameters.
+                Each entry can specify "static_friction", "dynamic_friction", and "restitution".
             load_config (None or dict): If specified, should contain keyword-mapped values that are relevant for
                 loading this prim at runtime.
             abilities (None or dict): If specified, manually adds specific object states to this object. It should be
@@ -359,7 +371,7 @@ class DatasetObject(USDObject):
                     recursive_light_update(child_child_prim)
 
             with og.sim.editing_usd():
-                recursive_light_update(self._prim)
+                recursive_light_update(self.prim)
 
         # Set the joint frictions based on joint type
         for joint in self._joints.values():
@@ -431,7 +443,7 @@ class DatasetObject(USDObject):
                 total_volume = sum(link.volume for link in self._links.values())
                 for link in self._links.values():
                     # If not a meta (virtual) link, set the density based on avg_obj_dims and a zero mass (ignored)
-                    if link.has_collision_meshes and isinstance(link, RigidDynamicPrim):
+                    if link.has_collision_meshes and isinstance(link, DynamicBodyAPI):
                         if gm.FORCE_CATEGORY_MASS:
                             # Each link should get the appropriate fraction of the category mass
                             # based on the link volume
@@ -455,10 +467,7 @@ class DatasetObject(USDObject):
             # 1. we use "acceleration" drive type instead of "force" to properly account for link mass
             # 2. we set non-zero damping to simulate dynamic friction:
             #       the friction coefficient only accounts for static friction
-            from omnigibson.utils.asset_conversion_utils import find_all_prim_children_with_type
-
-            prismatic_joints = find_all_prim_children_with_type(prim_type="PhysicsPrismaticJoint", root_prim=self._prim)
-            revolute_joints = find_all_prim_children_with_type(prim_type="PhysicsRevoluteJoint", root_prim=self._prim)
+            prismatic_joints, revolute_joints = _drive_joints(self.prim)
             with og.sim.editing_usd():
                 for prismatic_joint in prismatic_joints:
                     prismatic_joint.GetAttribute("drive:linear:physics:type").Set("acceleration")

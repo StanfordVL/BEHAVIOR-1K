@@ -1,7 +1,7 @@
 import torch as th
 
 from omnigibson.object_states.object_state_base import BaseObjectState
-from omnigibson.prims.cloth_prim import ClothPrim
+from omnigibson.usd.cloth import ClothAPI
 from omnigibson.utils.python_utils import classproperty
 from omnigibson.utils.ui_utils import create_module_logger
 
@@ -124,7 +124,7 @@ class LinkBasedStateMixin(BaseObjectState):
             if is_appropriate_meta_link or is_default_link:
                 self._links[name] = link
                 # Make sure the scale is similar if the link is not a cloth prim
-                if not isinstance(link, ClothPrim):
+                if not isinstance(link, ClothAPI):
                     assert th.allclose(link.scale, self.obj.scale), (
                         f"the meta link {name} has a inconsistent scale with the object {self.obj.name}"
                     )
