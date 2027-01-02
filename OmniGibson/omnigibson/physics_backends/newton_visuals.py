@@ -25,16 +25,24 @@ class VisualImportResult:
     mesh_sources: tuple
 
 
-def _visual_meshes(stage, root_path):
+def is_visual_mesh(prim):
+    """The caller has already checked that the USD node is a mesh."""
+    return not _is_enabled_collider(prim) and _is_effectively_visible(prim) and _has_render_purpose(prim)
+
+
+def _visual_meshes(stage, root_path, paths=None):
+    if paths is not None:
+        for path in paths:
+            yield stage.GetPrimAtPath(path)
+        return
     for prim in Usd.PrimRange(stage.GetPrimAtPath(root_path)):
-        if prim.GetTypeName() != "Mesh":
-            continue
-        if _is_enabled_collider(prim) or not _is_effectively_visible(prim) or not _has_render_purpose(prim):
-            continue
-        yield prim
+        if prim.GetTypeName() == "Mesh" and is_visual_mesh(prim):
+            yield prim
 
 
-def add_usd_visual_shapes(newton, builder, stage, root_path, path_body_map, *, label_prefix=None):
+def add_usd_visual_shapes(
+    newton, builder, stage, root_path, path_body_map, *, label_prefix=None, visual_paths=None, mesh_inputs=None
+):
     """Add USD meshes (under ``root_path`` on the current stage) as render-only shapes."""
     visual_shape_indices = []
     visual_body_indices = []
@@ -48,7 +56,7 @@ def add_usd_visual_shapes(newton, builder, stage, root_path, path_body_map, *, l
         density=0.0,
     )
 
-    for prim in _visual_meshes(stage, root_path):
+    for prim in _visual_meshes(stage, root_path, visual_paths):
         body_path = _nearest_imported_body_path(prim, path_body_map)
         if body_path is None:
             continue
@@ -56,7 +64,7 @@ def add_usd_visual_shapes(newton, builder, stage, root_path, path_body_map, *, l
         body_idx = path_body_map[body_path]
         xform, scale = _mesh_xform_relative_to_body(prim, body_idx, body_path)
         # Bake scale into the mesh points
-        meshes = _load_render_meshes(newton, prim, scale)
+        meshes = _load_render_meshes(newton, prim, scale, mesh_inputs=mesh_inputs)
         if not meshes:
             continue
 
@@ -81,8 +89,18 @@ def add_usd_visual_shapes(newton, builder, stage, root_path, path_body_map, *, l
     return VisualImportResult(tuple(visual_shape_indices), tuple(visual_body_indices), tuple(visual_mesh_sources))
 
 
-def _load_render_meshes(newton, prim, scale):
+def _load_render_meshes(newton, prim, scale, *, mesh_inputs=None):
     from newton._src.usd import utils as usd_utils
+
+    # Scale is baked into the vertex positions. A translated or rotated
+    # parent can reuse them, but even a one-bit scale change requires USD.
+    variant = ("visual", bytes(scale)) if mesh_inputs is not None else None
+    if mesh_inputs is not None:
+        saved = mesh_inputs.take(prim, variant)
+        if saved is not None:
+            props = _with_mdl_material(usd_utils.resolve_material_properties_for_prim(prim), prim)
+            vertices, indices, uvs = saved
+            return (("", _render_mesh_from_arrays(newton, vertices, indices, uvs, props)),)
 
     try:
         mesh = UsdGeom.Mesh(prim)
@@ -141,6 +159,10 @@ def _load_render_meshes(newton, prim, scale):
         uvs,
         _with_mdl_material(usd_utils.resolve_material_properties_for_prim(prim), prim),
     )
+    # Subsets have their own face order and fallback materials. Only the
+    # single-material path above can be restored from one set of arrays.
+    if mesh_inputs is not None and render_mesh is not None:
+        mesh_inputs.remember(prim, variant, render_mesh.vertices, render_mesh.indices, render_mesh.uvs)
     return (("", render_mesh),) if render_mesh is not None else ()
 
 
@@ -149,6 +171,10 @@ def _make_render_mesh(newton, points, indices, faces, corner_indices, uvs, mater
         return None
 
     points, faces, uvs = _compact_mesh(points, indices, faces, corner_indices, uvs)
+    return _render_mesh_from_arrays(newton, points, faces, uvs, material_props)
+
+
+def _render_mesh_from_arrays(newton, points, faces, uvs, material_props):
     texture = material_props.get("texture") if uvs is not None else None
     color = None if texture is not None else material_props.get("color")
     extra = {}
@@ -303,10 +329,10 @@ def _cached_texture_mean_luminance(path, snapshot):
         return ImageStat.Stat(image.convert("L")).mean[0] / 255.0
 
 
-def _scalar_map_paths(stage, root_path):
+def _scalar_map_paths(stage, root_path, visual_paths=None):
     from newton._src.usd import utils as usd_utils
 
-    for prim in _visual_meshes(stage, root_path):
+    for prim in _visual_meshes(stage, root_path, visual_paths):
         # Material subsets have their own selection rules. Let the importer handle them.
         if any(child.IsA(UsdGeom.Subset) for child in prim.GetChildren()):
             continue
@@ -326,7 +352,7 @@ def _prefetch_mean(path):
         pass
 
 
-def prefetch_vray_maps(stage, root_paths, resources):
+def prefetch_vray_maps(stage, root_paths, resources, *, assets=None):
     """Start independent image reads in import order. Only the caller accesses the USD stage."""
     cache = _cached_texture_mean_luminance.cache_info()
     capacity = (cache.maxsize or 0) - cache.currsize
@@ -339,7 +365,10 @@ def prefetch_vray_maps(stage, root_paths, resources):
     pool = resources.enter_context(ThreadPoolExecutor(max_workers=min(4, cpus - 1)))
     for root in root_paths:
         try:
-            paths = dict.fromkeys(_scalar_map_paths(stage, root))
+            if assets is None:
+                paths = dict.fromkeys(_scalar_map_paths(stage, root))
+            else:
+                paths = dict.fromkeys(_scalar_map_paths(stage, root, assets[root].visual_paths))
         except Exception:
             # Some objects have no imported body. Defer validation to the regular import path.
             continue
@@ -440,6 +469,17 @@ def _compact_mesh(points, indices, faces, corner_indices, uvs):
         faces = np.arange(len(points), dtype=np.int32).reshape(-1, 3)
         return points, faces, uvs
 
+    # Dense, in-range vertex IDs need no sort. A prefix sum of the used
+    # vertices gives the same ascending numbering as unique(return_inverse=True).
+    # Keep temporary storage proportional to face data even for a small subset.
+    if faces.dtype == np.int32 and 0 < len(points) <= faces.size and faces.min() >= 0 and faces.max() < len(points):
+        used = np.zeros(len(points), dtype=bool)
+        used[faces] = True
+        if used.all():
+            return points, faces, uvs
+        new_ids = np.cumsum(used, dtype=np.int32) - 1
+        return points[used], new_ids[faces], None if uvs is None else uvs[used]
+
     used_vertex_indices, remapped_faces = np.unique(faces.reshape(-1), return_inverse=True)
     points = points[used_vertex_indices]
     if uvs is not None:
@@ -464,6 +504,11 @@ def _fan_triangulate_faces(counts, indices, flip_winding, selected_face_indices=
     """
     counts = np.asarray(counts, dtype=np.int64).reshape(-1)
     indices = np.asarray(indices)
+    if selected_face_indices is None and counts.size and len(indices) == 3 * len(counts) and np.all(counts == 3):
+        corners = np.arange(len(indices), dtype=np.int32)
+        if flip_winding:
+            corners = corners.reshape(-1, 3)[:, ::-1].flatten()
+        return indices[corners].astype(np.int32, copy=False).reshape(-1, 3), corners
     starts = np.cumsum(counts) - counts
     n_tris = np.maximum(counts - 2, 0)
     if selected_face_indices is not None:

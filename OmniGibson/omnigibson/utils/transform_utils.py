@@ -687,7 +687,8 @@ def decompose_mat(hmat):
     return scale, shear, quat, translate
 
 
-@torch_compile
+# Both pose adapters delegate to compiled decompose_mat. Compiling the wrappers
+# also specializes a second graph for each input layout and batch size.
 def mat2pose(hmat):
     """
     Converts a homogeneous 4x4 matrix into pose.
@@ -706,7 +707,6 @@ def mat2pose(hmat):
     return translate.squeeze(0), quat.squeeze(0)
 
 
-@torch_compile
 def mat2pose_batched(hmat):
     """
     Converts batched homogeneous 4x4 matrices into poses.
@@ -1545,7 +1545,21 @@ def integer_spiral_coordinates(n: int) -> Tuple[int, int]:
     return int(x), int(y)
 
 
-@torch_compile
+def is_identity_transform(matrix: torch.Tensor) -> torch.Tensor:
+    """Test the trailing homogeneous matrix dimensions, including any translation."""
+    identity = torch.eye(matrix.shape[-1], device=matrix.device)
+    return torch.abs(matrix - identity).amax(dim=(-2, -1)) < 1e-8
+
+
+def apply_point_transform(points: torch.Tensor, matrix: torch.Tensor) -> torch.Tensor:
+    """Apply a non-identity homogeneous matrix to a single point set."""
+    count, dim = points.shape
+    stack = torch.cat((points, torch.ones(count, 1, device=points.device)), dim=1)
+    return torch.mm(matrix, stack.t()).t()[:, :dim]
+
+
+# The identity test branches on a tensor value. Run it directly, so each point
+# count does not need a compiled graph on both sides of that branch.
 def transform_points(points: torch.Tensor, matrix: torch.Tensor, translate: bool = True) -> torch.Tensor:
     """
     Returns points rotated by a homogeneous
@@ -1568,17 +1582,12 @@ def transform_points(points: torch.Tensor, matrix: torch.Tensor, translate: bool
     if len(points) == 0 or matrix is None:
         return points.clone()
 
-    count, dim = points.shape
-    # Check if the matrix is close to an identity matrix
-    identity = torch.eye(dim + 1, device=points.device)
-    if torch.abs(matrix - identity[: dim + 1, : dim + 1]).max() < 1e-8:
+    if is_identity_transform(matrix):
         return points.clone().contiguous()
-
     if translate:
-        stack = torch.cat((points, torch.ones(count, 1, device=points.device)), dim=1)
-        return torch.mm(matrix, stack.t()).t()[:, :dim]
-    else:
-        return torch.mm(matrix[:dim, :dim], points.t()).t()
+        return apply_point_transform(points, matrix)
+    dim = points.shape[1]
+    return torch.mm(matrix[:dim, :dim], points.t()).t()
 
 
 @torch_compile

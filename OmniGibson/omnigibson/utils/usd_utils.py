@@ -3,7 +3,7 @@ import hashlib
 import os
 import re
 from collections.abc import Iterable
-from typing import Tuple
+from typing import NamedTuple, Tuple
 
 import numpy as np
 import torch as th
@@ -18,6 +18,7 @@ import omnigibson.utils.transform_utils_np as NT
 from omnigibson.utils.backend_utils import _compute_backend as cb
 from omnigibson.utils.backend_utils import add_compute_function
 from omnigibson.macros import gm
+from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.utils.constants import PRIMITIVE_MESH_TYPES, JointType, PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.python_utils import assert_valid_key, torch_compile
@@ -594,6 +595,61 @@ def _poses_to_matrices_kernel(
     )
 
 
+class _LinkMeshBatch(NamedTuple):
+    """Own the packed tensors for as long as Warp holds views into them."""
+
+    layout: tuple[tuple[str, int, int, int], ...]
+    points: th.Tensor
+    indices: th.Tensor
+    meshes: tuple[wp.Mesh, ...]
+
+
+def _build_link_mesh_batches(links, previous, device):
+    """Reuse unchanged batches in order and pack the remaining links into a new batch."""
+    layout = tuple((link.prim_path, id(link), len(points), len(indices)) for link, points, indices in links)
+
+    def pack(rows):
+        points = th.cat([p for _, p, _ in rows]).to(device)
+        indices = th.cat([i for _, _, i in rows]).to(device)
+        return points, indices
+
+    start = 0
+    for batch in previous:
+        stop = start + len(batch.layout)
+        if layout[start:stop] != batch.layout:
+            break
+        # In-place edits can preserve both tensor and link identity. Compare the actual
+        # packed buffers once per batch, including signed zero in float32 positions.
+        points, indices = pack(links[start:stop])
+        if (
+            points.device != batch.points.device
+            or points.dtype != batch.points.dtype
+            or indices.dtype != batch.indices.dtype
+            or not th.equal(points.view(th.int32), batch.points.view(th.int32))
+            or not th.equal(indices, batch.indices)
+        ):
+            break
+        yield batch
+        start = stop
+
+    if start == len(links):
+        return
+
+    points, indices = pack(links[start:])
+    meshes = []
+    p, i = 0, 0
+    for _, _, n_points, n_indices in layout[start:]:
+        meshes.append(
+            wp.Mesh(
+                points=wp.from_torch(points[p : p + n_points], dtype=wp.vec3),
+                indices=wp.from_torch(indices[i : i + n_indices]),
+            )
+        )
+        p += n_points
+        i += n_indices
+    yield _LinkMeshBatch(layout[start:], points, indices, tuple(meshes))
+
+
 class RigidBodyViewAPI:
     """
     Batched rigid-body pose cache for all rigid bodies across all scenes.
@@ -613,7 +669,7 @@ class RigidBodyViewAPI:
     Also exposes LINK_MESH_IDS / LINK_VERTEX_COUNTS so the _aabb_reduce_kernel can read each
     link's collision mesh via wp.mesh_get_point. Each link's wp.Mesh is owned by this view
     (built once in initialize_view from link.collision_mesh_cpu_data with batched H2D copies),
-    and stored in cls._link_meshes alongside the GPU-resident points/faces backing tensors.
+    and stored in cls._link_mesh_batches alongside the GPU-resident points/faces backing tensors.
     """
 
     # Rigid body view for batched pose reads (one per scene)
@@ -642,13 +698,7 @@ class RigidBodyViewAPI:
     # thread-table expansion. CPU is fine (small, no transfer needed during expansion).
     LINK_VERTEX_COUNTS = None  # th.Tensor on CPU, shape (N_links_total,) int32
 
-    # Per-link wp.Mesh cache, keyed by absolute prim path. Keeps wp.Mesh objects (and their
-    # backing GPU points/faces tensors) alive across initialize_view() calls so re-init only
-    # rebuilds meshes for newly-registered links. Reuse is gated by Python id(link), so a
-    # rebuild also happens if a path is registered to a different RigidPrim instance.
-    # Each entry: {"link_id": int, "mesh": wp.Mesh, "n_pts": int,
-    #              "pts_buffer": th.Tensor, "faces_buffer": th.Tensor}.
-    _link_mesh_cache = {}
+    _link_mesh_batches: tuple[_LinkMeshBatch, ...] = ()
 
     # K = total number links' vertices of objects with AABB states
     # Cached K-length kernel inputs for the main AABB kernel. Built by
@@ -678,7 +728,8 @@ class RigidBodyViewAPI:
         Also collects each registered link's wp.Mesh id and vertex count into
         LINK_MESH_IDS / LINK_VERTEX_COUNTS for the AABB Warp kernel.
         """
-        assert og.sim.is_playing(), "Cannot create rigid body view while sim is not playing!"
+        sim = og.require_simulator()
+        assert sim.is_playing(), "Cannot create rigid body view while sim is not playing!"
 
         # Ensure Warp's runtime is up before any kernel launches in get_aabb. Idempotent —
         # subsequent calls are no-ops once the runtime has been constructed.
@@ -690,15 +741,17 @@ class RigidBodyViewAPI:
         prev_path_to_idx = dict(cls._PATH_TO_IDX)  # snapshot before clear()
         prev_poses = wp.to_torch(cls.POSES) if cls.POSES is not None else None
 
-        # Reset
+        # A view refresh always rebuilds row mappings. Only geometry can survive the refresh.
+        reuse_meshes = NATIVE_ASSETS and gm.PHYSICS_BACKEND == "newton" and gm.RENDER_BACKEND == "none"
+        previous = cls._link_mesh_batches if reuse_meshes else ()
         cls.clear()
 
-        if len(og.sim.scenes) == 0:
+        if len(sim.scenes) == 0:
             return
 
         # If there are no rigid bodies in any scene, return early (view creation would fail)
         has_rigid_bodies = any(
-            obj.prim_type == PrimType.RIGID and len(obj.links) > 0 for scene in og.sim.scenes for obj in scene.objects
+            obj.prim_type == PrimType.RIGID and len(obj.links) > 0 for scene in sim.scenes for obj in scene.objects
         )
         if not has_rigid_bodies:
             cls.clear()
@@ -719,7 +772,7 @@ class RigidBodyViewAPI:
         # we can pull its wp.Mesh after _PATH_TO_IDX is finalized below.
         link_by_idx = {}  # {flat_idx: link object}
 
-        for _, scene in enumerate(og.sim.scenes):
+        for _, scene in enumerate(sim.scenes):
             for obj in scene.objects:
                 is_untracked = obj.kinematic_only and obj.prim_type != PrimType.CLOTH
                 for link in obj.links.values():
@@ -736,7 +789,7 @@ class RigidBodyViewAPI:
                         if abs_path in prev_path_to_idx and prev_poses is not None:
                             # Reuse the cached pose
                             pose = prev_poses[prev_path_to_idx[abs_path]].unsqueeze(0)
-                        elif og.sim.currently_stepping:
+                        elif sim.currently_stepping:
                             # New kinematic link appearing mid-step, cannot read Fabric.
                             # Use zero placeholder.
                             # Corrected by the next out-of-step initialize_view() or update_handles().
@@ -757,63 +810,20 @@ class RigidBodyViewAPI:
         # Seed POSES via the zero-copy torch view (same memory as the wp.array).
         wp.to_torch(cls.POSES)[:] = initial_poses
 
-        # Build / reuse per-link wp.Mesh objects. Cached entries (same prim path + same RigidPrim
-        # instance) are reused as-is; only newly-registered links flow through a single batched
-        # H2D copy + BVH-build pass. Drop cache entries for paths no longer registered.
-        N_total = len(cls._PATH_TO_IDX)
-        mesh_id_list = [0] * N_total
-        vertex_count_list = [0] * N_total
-
-        new_cache = {}
-        new_links = []  # (idx, abs_path, link, pts_cpu, faces_cpu) for paths needing a rebuild
+        mesh_id_list = [0] * len(cls._PATH_TO_IDX)
+        vertex_count_list = [0] * len(cls._PATH_TO_IDX)
+        rows, links = [], []
         for idx, link in link_by_idx.items():
-            abs_path = link.prim_path
-            cached = cls._link_mesh_cache.get(abs_path)
-            if cached is not None and cached["link_id"] == id(link):
-                mesh_id_list[idx] = cached["mesh"].id
-                vertex_count_list[idx] = cached["n_pts"]
-                new_cache[abs_path] = cached
-                continue
             data = link.collision_mesh_cpu_data
-            if data is None:
-                continue
-            pts_cpu, faces_cpu = data
-            new_links.append((idx, abs_path, link, pts_cpu, faces_cpu))
+            if data is not None:
+                rows.append(idx)
+                links.append((link, *data))
+                vertex_count_list[idx] = len(data[0])
 
-        if new_links:
-            pts_segments = [item[3] for item in new_links]
-            faces_segments = [item[4] for item in new_links]
-            pts_offsets = [0]
-            faces_offsets = [0]
-            for p, f in zip(pts_segments, faces_segments):
-                pts_offsets.append(pts_offsets[-1] + p.shape[0])
-                faces_offsets.append(faces_offsets[-1] + f.shape[0])
-
-            pts_gpu_buf = th.cat(pts_segments, dim=0).cuda()
-            faces_gpu_buf = th.cat(faces_segments, dim=0).cuda()
-
-            for i, (idx, abs_path, link, pts_cpu, _) in enumerate(new_links):
-                p0, p1 = pts_offsets[i], pts_offsets[i + 1]
-                f0, f1 = faces_offsets[i], faces_offsets[i + 1]
-                pts_view = pts_gpu_buf[p0:p1]
-                faces_view = faces_gpu_buf[f0:f1]
-                mesh = wp.Mesh(
-                    points=wp.from_torch(pts_view, dtype=wp.vec3),
-                    indices=wp.from_torch(faces_view),
-                )
-                mesh_id_list[idx] = mesh.id
-                vertex_count_list[idx] = pts_cpu.shape[0]
-                # Hold strong refs to the batch buffers in the cache entry so the wp.array
-                # views into them stay valid for the lifetime of `mesh`.
-                new_cache[abs_path] = {
-                    "link_id": id(link),
-                    "mesh": mesh,
-                    "n_pts": pts_cpu.shape[0],
-                    "pts_buffer": pts_gpu_buf,
-                    "faces_buffer": faces_gpu_buf,
-                }
-
-        cls._link_mesh_cache = new_cache
+        cls._link_mesh_batches = tuple(_build_link_mesh_batches(links, previous, "cuda"))
+        meshes = (mesh for batch in cls._link_mesh_batches for mesh in batch.meshes)
+        for idx, mesh in zip(rows, meshes, strict=True):
+            mesh_id_list[idx] = mesh.id
         cls.LINK_MESH_IDS = wp.array(mesh_id_list, dtype=wp.uint64, device="cuda")
         cls.LINK_VERTEX_COUNTS = th.tensor(vertex_count_list, dtype=th.int32)
 
@@ -1030,7 +1040,7 @@ class RigidBodyViewAPI:
         cls.POSE_MATRICES = None
         cls.LINK_MESH_IDS = None
         cls.LINK_VERTEX_COUNTS = None
-        cls._link_mesh_cache = {}
+        cls._link_mesh_batches = ()
         cls._aabb_links = None
         cls._aabb_vertices = None
         cls._aabb_objs = None
@@ -2143,26 +2153,27 @@ def get_world_pose(prim_path):
             - torch.Tensor: (x,y,z) position in the world frame
             - torch.Tensor: (x,y,z,w) quaternion orientation in the world frame
     """
-    return _world_pose_tensors(*_world_pose_values(_get_world_transform_with_scale(prim_path)))
+    return _pose_tensors(*_pose_values(_get_world_transform_with_scale(prim_path)))
 
 
-def _world_pose_values(matrix):
-    """Extract the world xyz and xyzw from a backend Gf.Matrix4d before converting to float32."""
+def _pose_values(matrix):
+    """Extract xyz and xyzw from a backend Gf.Matrix4d before converting to float32."""
     quaternion = matrix.RemoveScaleShear().ExtractRotationQuat()
     return matrix.ExtractTranslation(), [*quaternion.GetImaginary(), quaternion.GetReal()]
 
 
-def _world_pose_tensors(translation, quaternion):
-    # Must land on og.sim.device explicitly -- the live component of this matrix (if any) is spliced in
-    # via _live_matrix_from_pose(), which round-trips through pxr.Gf types (.tolist()), stripping any
-    # device info from the source (possibly CUDA-resident) physics-backend tensor. Without an explicit
-    # device= here, this always silently defaults to CPU, breaking combination with other pose queries
-    # (e.g. RigidDynamicPrim.get_position_orientation(), which stays on whatever device physics state
-    # actually lives on) whenever physics runs on a non-CPU device.
-    sim = og.require_simulator()
-    position = th.tensor(translation, dtype=th.float32, device=sim.device)
-    orientation = th.tensor(quaternion, dtype=th.float32, device=sim.device)
-    return position, orientation
+def _pose_tensors(translation, quaternion):
+    """Keep each vector independent and on the simulator device, including live poses read through Gf."""
+    device = og.require_simulator().device
+    if NATIVE_ASSETS and th.device(device).type == "cuda":
+        # These host values are a Gf.Vec3d and a list of Python floats. Convert
+        # to float32 before the upload and let the consuming stream order reads.
+        position = th.from_numpy(np.asarray(translation, dtype=np.float32)).to(device, non_blocking=True)
+        orientation = th.from_numpy(np.asarray(quaternion, dtype=np.float32)).to(device, non_blocking=True)
+        return position, orientation
+    return th.tensor(translation, dtype=th.float32, device=device), th.tensor(
+        quaternion, dtype=th.float32, device=device
+    )
 
 
 def _get_world_transform_with_scale(prim_path):
@@ -2183,6 +2194,16 @@ def _apply_live_pose(transform, live_pose):
     return transform.GetMatrix()
 
 
+def _transform_tensor(matrix, device):
+    """Copy USD row vectors to a column-vector tensor on the requested device."""
+    if isinstance(matrix, lazy.pxr.Gf.Matrix4d):
+        # Gf exports the entire double matrix as a buffer. The float32 conversion owns
+        # its storage and avoids asking Python for each of the sixteen coefficients.
+        host = th.from_numpy(np.asarray(matrix, dtype=np.float32))
+        return host.to(device, non_blocking=NATIVE_ASSETS).T
+    return th.tensor(matrix, dtype=th.float32, device=device).T
+
+
 def get_world_pose_with_scale(prim_path, *, device=None):
     """
     This is used when information about the prim's global scale is needed,
@@ -2191,7 +2212,7 @@ def get_world_pose_with_scale(prim_path, *, device=None):
 
     # Host geometry consumers can request CPU directly. Public pose reads still follow the simulation device.
     device = og.require_simulator().device if device is None else device
-    return th.tensor(_get_world_transform_with_scale(prim_path), dtype=th.float32, device=device).T
+    return _transform_tensor(_get_world_transform_with_scale(prim_path), device)
 
 
 def get_local_pose(prim_path):
@@ -2206,12 +2227,7 @@ def get_local_pose(prim_path):
             - torch.Tensor: (x,y,z) position in the parent frame
             - torch.Tensor: (x,y,z,w) quaternion orientation in the parent frame
     """
-    matrix = _get_local_transform_with_scale(prim_path)
-    quaternion = matrix.RemoveScaleShear().ExtractRotationQuat()
-    # See get_world_pose()'s equivalent comment -- must match og.sim.device explicitly, not default CPU.
-    position = th.tensor(matrix.ExtractTranslation(), dtype=th.float32, device=og.sim.device)
-    orientation = th.tensor([*quaternion.GetImaginary(), quaternion.GetReal()], dtype=th.float32, device=og.sim.device)
-    return position, orientation
+    return _pose_tensors(*_pose_values(_get_local_transform_with_scale(prim_path)))
 
 
 def _get_local_transform_with_scale(prim_path):
@@ -2224,7 +2240,7 @@ def get_local_pose_with_scale(prim_path):
     for converting points between the prim frame and the parent frame.
     """
 
-    return th.tensor(_get_local_transform_with_scale(prim_path), dtype=th.float32, device=og.sim.device).T
+    return _transform_tensor(_get_local_transform_with_scale(prim_path), og.require_simulator().device)
 
 
 class BatchControlViewAPIImpl:

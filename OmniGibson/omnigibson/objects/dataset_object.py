@@ -389,10 +389,16 @@ class DatasetObject(USDObject):
             log.info(f"Applying USD hotfix for {self.category}/{self.model}")
             hotfix(stage, default_prim)
 
+    def _can_reuse_prebuild(self) -> bool:
+        # The derived scale is already in the load config. A resolved False stays
+        # False, and a resolved True reuses the same scale and joint topology.
+        return type(self) is DatasetObject and self.model not in MODEL_USD_HOTFIXES
+
     def _prepare_to_load_cache_key(self, source_path):
         # _apply_usd_hotfixes reads the model, _get_preapply_scale the bounding box
         return super()._prepare_to_load_cache_key(source_path) + (
             self.model,
+            MODEL_USD_HOTFIXES.get(self.model),
             _as_key(self._load_config.get("bounding_box", None)),
         )
 

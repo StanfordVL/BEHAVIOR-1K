@@ -1,16 +1,25 @@
 """Loss-checked USD transform edits shared by asset import and explicit pose writes."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import struct
 
+import numpy as np
 import torch as th
 
 import omnigibson as og
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
+from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.usd.stage import set_prim_attribute
 from omnigibson.utils.ui_utils import create_module_logger
-from omnigibson.utils.usd_utils import _world_pose_tensors, _world_pose_values, get_world_pose_with_scale
+from omnigibson.utils.usd_utils import (
+    _transform_tensor,
+    _pose_tensors,
+    _pose_values,
+    get_world_pose_with_scale,
+)
 
 logger = create_module_logger(module_name=__name__)
 
@@ -18,11 +27,62 @@ logger = create_module_logger(module_name=__name__)
 # came from: the scenes of a vector env load the same objects at the same temporary pose, so the same inputs repeat
 _PARENT_POSES = dict()
 _PARENT_POSES_MAX = 10000
+_VERIFIED_ROUND_TRIPS = set()
+_IMPORT_ROTATIONS: ContextVar[dict[tuple[str, th.device, bytes], th.Tensor] | None] = ContextVar(
+    "import_rotations", default=None
+)
+
+
+@contextmanager
+def reuse_import_rotations():
+    """Share validated rotations during one scene import, without retaining device tensors after load."""
+    rotations = {}
+    token = _IMPORT_ROTATIONS.set(rotations)
+    try:
+        yield
+    finally:
+        _IMPORT_ROTATIONS.reset(token)
+        rotations.clear()
+
+
+def import_rotation_matrix(orientation, *, device=None):
+    """Return a read-only rotation for one float32 quaternion during scene import."""
+    rotations = _IMPORT_ROTATIONS.get()
+    target = orientation.device if device is None else th.device(device)
+    if (
+        rotations is None
+        or orientation.dtype != th.float32
+        or orientation.shape != (4,)
+        or orientation.requires_grad
+        or not orientation.is_contiguous()
+    ):
+        return T.quat2mat(orientation.to(target))
+    key = "quaternion", target, orientation.cpu().numpy().tobytes()
+    matrix = rotations.get(key)
+    if matrix is None:
+        matrix = T.quat2mat(orientation.to(target, non_blocking=True))
+        rotations[key] = matrix
+    return matrix
 
 
 def clear_pose_cache():
     """Release cached parent-frame poses when the owning simulation is cleared."""
     _PARENT_POSES.clear()
+    _VERIFIED_ROUND_TRIPS.clear()
+
+
+def _round_trip_key(before, after):
+    """All inputs of the position and rotation checks, including signed zeros."""
+    if not NATIVE_ASSETS or not og.require_simulator().is_stopped():
+        return None
+    values = (*before, *after)
+    device = values[0].device
+    if any(
+        t.dtype != th.float32 or t.device != device or t.shape != (n,) or t.requires_grad
+        for t, n in zip(values, (3, 4, 3, 4), strict=True)
+    ):
+        return None
+    return device, th.cat(values).cpu().numpy().tobytes()
 
 
 def _world_pose_bytes(translation, quaternion):
@@ -32,7 +92,14 @@ def _world_pose_bytes(translation, quaternion):
 
 
 def get_prim_scale(prim):
-    return th.tensor(prim.GetAttribute("xformOp:scale").Get(), device=og.require_simulator().device)
+    scale = prim.GetAttribute("xformOp:scale").Get()
+    device = og.require_simulator().device
+    if NATIVE_ASSETS and th.device(device).type == "cuda" and th.get_default_dtype() == th.float32:
+        # Gf indexes its floating vectors as Python floats, so torch uses the
+        # default dtype even for double USD attributes. Keep that conversion.
+        if isinstance(scale, (lazy.pxr.Gf.Vec3d, lazy.pxr.Gf.Vec3f, lazy.pxr.Gf.Vec3h)):
+            return th.from_numpy(np.asarray(scale, dtype=np.float32)).to(device, non_blocking=True)
+    return th.tensor(scale, device=device)
 
 
 class TransformEditor:
@@ -63,13 +130,24 @@ class TransformEditor:
         parent_world_transform = get_world_pose_with_scale(str(self.prim.GetParent().GetPath()))
         _, parent_pose = self._parent_pose_for_authoring(current_position, current_orientation, parent_world_transform)
         self._set_parent_pose_attributes(*parent_pose)
-        self._verify_world_pose(current_position, current_orientation, *read_pose())
+        # Always read back this write. Only reuse a successful numerical check
+        # when the caller provided exactly the same four vectors on this device.
+        before = current_position, current_orientation
+        after = read_pose()
+        key = _round_trip_key(before, after)
+        if key is not None and key in _VERIFIED_ROUND_TRIPS:
+            return
+        self._verify_world_pose(*before, *after)
+        if key is not None:
+            if len(_VERIFIED_ROUND_TRIPS) >= _PARENT_POSES_MAX:
+                _VERIFIED_ROUND_TRIPS.clear()
+            _VERIFIED_ROUND_TRIPS.add(key)
 
     def normalize_mesh(self, verified):
-        """Share only exact, already verified round trips within one stopped link import."""
+        """Reuse verified round trips for stopped meshes, still checking each authored result."""
         sim = og.require_simulator()
         read_matrix = sim.physics_backend.get_world_transform_with_scale
-        before = _world_pose_values(read_matrix(self.prim_path))
+        before = _pose_values(read_matrix(self.prim_path))
         self._reset_xform_ops()
         parent = read_matrix(str(self.prim.GetParent().GetPath()))
         inputs = (str(sim.device), _world_pose_bytes(*before), memoryview(parent).tobytes())
@@ -79,18 +157,20 @@ class TransformEditor:
             # Follow the same cache eviction policy as regular XFormPrims.
             if _PARENT_POSES.get(key) is cached_pose:
                 self._set_parent_pose_attributes(*cached_pose)
-                actual = _world_pose_values(read_matrix(self.prim_path))
+                actual = _pose_values(read_matrix(self.prim_path))
                 if _world_pose_bytes(*actual) != expected:
-                    self._verify_world_pose(*_world_pose_tensors(*before), *_world_pose_tensors(*actual))
+                    self._verify_world_pose(*_pose_tensors(*before), *_pose_tensors(*actual))
                 return
 
-        world_pose = _world_pose_tensors(*before)
-        parent_world_transform = th.tensor(parent, dtype=th.float32, device=sim.device).T
+        world_pose = _pose_tensors(*before)
+        parent_world_transform = _transform_tensor(parent, sim.device)
         key, parent_pose = self._parent_pose_for_authoring(*world_pose, parent_world_transform)
         self._set_parent_pose_attributes(*parent_pose)
-        actual = _world_pose_values(read_matrix(self.prim_path))
-        self._verify_world_pose(*world_pose, *_world_pose_tensors(*actual))
+        actual = _pose_values(read_matrix(self.prim_path))
+        self._verify_world_pose(*world_pose, *_pose_tensors(*actual))
         if key in _PARENT_POSES:
+            if len(verified) >= _PARENT_POSES_MAX:
+                verified.clear()
             verified[inputs] = (key, _PARENT_POSES[key], _world_pose_bytes(*actual))
 
     def _reset_xform_ops(self):
@@ -155,8 +235,8 @@ class TransformEditor:
         return key, parent_pose
 
     def _verify_world_pose(self, current_position, current_orientation, new_position, new_orientation):
-        r1 = T.quat2mat(current_orientation)
-        r2 = T.quat2mat(new_orientation)
+        r1 = import_rotation_matrix(current_orientation)
+        r2 = import_rotation_matrix(new_orientation)
         # Make sure setting is done correctly. Position check now also uses rtol (not just atol) -- this
         # round trip goes through a world->local matrix inverse (in set_position_orientation) and back
         # (in get_position_orientation's fallback path for a not-yet-live-tracked body), and CUDA's
@@ -178,21 +258,23 @@ class TransformEditor:
         self._set_parent_pose_attributes(position, orientation)
 
     def _world_to_parent_pose(self, position, orientation, parent_world_transform):
-        """
-        Converts a world-frame pose of this prim into its parent's frame.
-
-        Args:
-            position (th.tensor): (x,y,z) world position, float32 on og.sim.device
-            orientation (th.tensor): (x,y,z,w) world quaternion, float32 on og.sim.device
-            parent_world_transform (th.tensor): (4, 4) world transform of the parent, with scale
-
-        Returns:
-            2-tuple:
-                - th.tensor: (x,y,z) position in the parent frame
-                - th.tensor: (x,y,z,w) quaternion orientation in the parent frame
-        """
         world_transform = T.pose2mat((position, orientation))
-        local_transform = th.linalg.inv_ex(parent_world_transform).inverse @ world_transform
+        inverse = th.linalg.inv_ex(parent_world_transform).inverse
+        local_transform = inverse @ world_transform
+        # Keep the single-matrix multiply above. Batched GEMM can change its reduction order.
+        # With homogeneous weight one, mat2pose copies xyz unchanged. All validation and
+        # rotation inputs are then in the first three columns, including scale and signed zeros.
+        # Object import and scene restores can use the same validated orientation.
+        rotations = _IMPORT_ROTATIONS.get()
+        key = None
+        if rotations is not None and local_transform.dtype == th.float32 and not local_transform.requires_grad:
+            matrix = local_transform.cpu().numpy()
+            if matrix[3, 3] == 1.0:
+                key = ("matrix", local_transform.device, matrix[:, :3].tobytes())
+                cached = rotations.get(key)
+                if cached is not None:
+                    return local_transform[:3, 3], cached
+
         local_transform[:3, :3] /= th.linalg.norm(local_transform[:3, :3], dim=0)  # unscale local transform's rotation
 
         # Check that the local transform consists only of a position, scale and rotation
@@ -201,8 +283,10 @@ class TransformEditor:
             f"{self.prim.GetPath()} local transform is not orthogonal."
         )
 
-        # Return the local pose
-        return T.mat2pose(local_transform)
+        position, orientation = T.mat2pose(local_transform)
+        if key is not None and rotations is not None:
+            rotations[key] = orientation
+        return position, orientation
 
     def _set_parent_pose_attributes(self, position, orientation):
         """
@@ -217,23 +301,21 @@ class TransformEditor:
             f"{self.prim_path} desired orientation {orientation} is not a unit quaternion."
         )
 
-        # Actually set the local pose now.
-        properties = self.prim.GetPropertyNames()
+        sim = og.require_simulator()
         position = lazy.pxr.Gf.Vec3d(*position.tolist())
-        if "xformOp:translate" not in properties:
+        translate = self.prim.GetAttribute("xformOp:translate")
+        if not translate:
             logger.error("Translate property needs to be set for {} before setting its position".format(self.prim_path))
         set_prim_attribute(self.prim, "xformOp:translate", position)
-        orientation = orientation[[3, 0, 1, 2]].tolist()
-        if "xformOp:orient" not in properties:
-            logger.error("Orient property needs to be set for {} before setting its orientation".format(self.prim_path))
-        xform_op = self.prim.GetAttribute("xformOp:orient")
-        if xform_op.GetTypeName() == "quatf":
-            rotq = lazy.pxr.Gf.Quatf(*orientation)
-        else:
-            rotq = lazy.pxr.Gf.Quatd(*orientation)
-        sim = og.require_simulator()
         with sim.editing_usd():
-            xform_op.Set(rotq)
+            orient = self.prim.GetAttribute("xformOp:orient")
+            if not orient:
+                logger.error(
+                    "Orient property needs to be set for {} before setting its orientation".format(self.prim_path)
+                )
+            x, y, z, w = orientation.tolist()
+            quat = lazy.pxr.Gf.Quatf if orient.GetTypeName() == "quatf" else lazy.pxr.Gf.Quatd
+            orient.Set(quat(w, x, y, z))
 
         hierarchy = sim.fabric_hierarchy
         if hierarchy is not None:

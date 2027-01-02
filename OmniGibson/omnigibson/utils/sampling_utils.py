@@ -4,7 +4,6 @@ import random
 from collections import Counter, defaultdict
 
 import torch as th
-from scipy.stats import truncnorm
 
 import omnigibson as og
 import omnigibson.utils.transform_utils as T
@@ -203,6 +202,8 @@ def sample_origin_positions(mins, maxes, count, bimodal_mean_fraction, bimodal_s
         list: List where each element is (ray cast axis index, bool whether the axis was sampled from the top side,
             [x, y, z]) tuples.
     """
+    from scipy.stats import truncnorm
+
     assert len(mins.shape) == 1
     assert mins.shape == maxes.shape
 

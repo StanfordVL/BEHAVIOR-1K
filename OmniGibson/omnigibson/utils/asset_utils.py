@@ -16,7 +16,6 @@ from pathlib import Path
 from urllib.request import urlretrieve
 import zipfile
 
-from huggingface_hub import hf_hub_download
 from cryptography.fernet import Fernet
 
 import omnigibson as og
@@ -52,6 +51,20 @@ def is_dot_file(p):
 
 def get_dataset_path(dataset_name):
     return os.path.join(gm.DATA_PATH, dataset_name)
+
+
+def get_default_robot_usd_path(model):
+    """Default asset location before robot or end-effector overrides."""
+    model = model.lower()
+    return os.path.join(get_dataset_path("omnigibson-robot-assets"), "models", model, "usd", f"{model}.usda")
+
+
+def get_usd_source_path(usd_path, *, encrypted):
+    """Only the asset's final extension identifies its encoded counterpart."""
+    if not encrypted:
+        return usd_path
+    stem, extension = os.path.splitext(usd_path)
+    return f"{stem}.encrypted{extension}"
 
 
 def get_key_path():
@@ -313,7 +326,7 @@ def get_all_object_category_models_with_abilities(category, abilities):
 
     for model in all_models:
         usd_path = DatasetObject.get_usd_path(category=category, model=model)
-        usd_path = usd_path.replace(".usd", ".encrypted.usd")
+        usd_path = get_usd_source_path(usd_path, encrypted=True)
         with decrypted(usd_path) as fpath:
             stage = lazy.pxr.Usd.Stage.Open(fpath)
             prim = stage.GetDefaultPrim()
@@ -339,7 +352,7 @@ def get_attachment_meta_links(category, model):
     from omnigibson.objects.dataset_object import DatasetObject
 
     usd_path = DatasetObject.get_usd_path(category=category, model=model)
-    usd_path = usd_path.replace(".usd", ".encrypted.usd")
+    usd_path = get_usd_source_path(usd_path, encrypted=True)
     with decrypted(usd_path) as fpath:
         stage = lazy.pxr.Usd.Stage.Open(fpath)
         prim = stage.GetDefaultPrim()
@@ -432,6 +445,8 @@ def get_texture_file(mesh_file):
 
 
 def download_and_unpack_zipped_dataset(dataset_name):
+    from huggingface_hub import hf_hub_download
+
     tempdir = tempfile.mkdtemp()
     real_target = get_dataset_path(dataset_name)
     if dataset_name == "behavior-1k-assets":

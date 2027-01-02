@@ -1438,7 +1438,6 @@ def _launch_simulator(*args, **kwargs):
                 yield
                 return
 
-            caller = traceback.extract_stack(limit=3)[0]
             assert not self._editing_usd, (
                 f"Cannot nest editing_usd() contexts. All USD edits for a logical operation "
                 f"should be in a single editing_usd() block.\n"
@@ -1446,8 +1445,12 @@ def _launch_simulator(*args, **kwargs):
             )
             self._check_usd_guard()
             assert not self.currently_in_isaac_step, "Cannot edit USD while simulation is stepping!"
+            # Skip contextlib.__enter__. Record the location without loading source lines
+            # for every edit or retaining the caller's frame across the yield.
+            caller = sys._getframe(2)
+            self._editing_usd_caller = f"{caller.f_code.co_filename}:{caller.f_lineno} in {caller.f_code.co_name}"
+            del caller
             self._editing_usd = True
-            self._editing_usd_caller = f"{caller.filename}:{caller.lineno} in {caller.name}"
             try:
                 yield
             finally:

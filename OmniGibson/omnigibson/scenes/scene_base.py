@@ -346,13 +346,14 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
         Loads scene objects based on metadata information found in the current USD stage's scene info
         (information stored in the world prim's CustomData)
         """
+        sim = og.require_simulator()
         # Add the prebuilt scene USD to the stage
         scene_relative_path = f"/scene_{self.idx}"
         scene_absolute_path = f"/World{scene_relative_path}"
 
         # If there is already a prim at the absolute path, the scene has been loaded. If not, load the prebuilt scene USD now.
         if self.scene_file is not None:
-            scene_prim_obj = og.sim.stage.GetPrimAtPath(scene_absolute_path)
+            scene_prim_obj = sim.stage.GetPrimAtPath(scene_absolute_path)
             if not scene_prim_obj:
                 scene_prim_obj = add_asset_to_stage(asset_path=self.prebuild(), prim_path=scene_absolute_path)
 
@@ -377,7 +378,8 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
         self._scene_prim.set_position_orientation(position=initial_scene_prim_pos)
 
         # Now load the objects with their own logic
-        with og.sim.adding_objects(objs=self._init_objs.values()):
+        with sim.adding_objects(objs=self._init_objs.values()), contextlib.ExitStack() as resources:
+            sim.physics_backend.preload_scene_assets(scene_absolute_path, self._init_objs.values(), resources)
             for obj_name, obj in self._init_objs.items():
                 # Import into the simulator
                 self.add_object(obj, _batched_call=True)
@@ -398,11 +400,9 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
         # Position the scene prim based on the last scene's right edge
         # NOTE: for empty scenes (no objects), the computed AABB is degenerate, so we manually use a zero extent
         if self.idx != 0:
-            aabb_min, aabb_max = og.sim.render_backend.compute_world_aabb(scene_absolute_path)
+            aabb_min, aabb_max = sim.render_backend.compute_world_aabb(scene_absolute_path)
             left_edge_to_center = 0.0 if len(self._init_objs) == 0 else -aabb_min[0]
-            scene_position = th.tensor(
-                [last_scene_edge + scene_margin + left_edge_to_center, 0, 0], device=og.sim.device
-            )
+            scene_position = th.tensor([last_scene_edge + scene_margin + left_edge_to_center, 0, 0], device=sim.device)
             identity_quat = th.tensor([0.0, 0.0, 0.0, 1.0])
             self._scene_prim.set_position_orientation(position=scene_position, orientation=identity_quat)
             if len(self._init_objs) == 0:
@@ -410,8 +410,8 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             else:
                 new_scene_edge = last_scene_edge + scene_margin + (aabb_max[0] - aabb_min[0])
         else:
-            scene_position = th.zeros(3, device=og.sim.device)
-            aabb_min, aabb_max = og.sim.render_backend.compute_world_aabb(scene_absolute_path)
+            scene_position = th.zeros(3, device=sim.device)
+            aabb_min, aabb_max = sim.render_backend.compute_world_aabb(scene_absolute_path)
             new_scene_edge = 0.0 if len(self._init_objs) == 0 else aabb_max[0]
 
         return new_scene_edge, scene_position

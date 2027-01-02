@@ -15,6 +15,7 @@ from omnigibson.scene_graphs.graph_builder import SceneGraphBuilder
 from omnigibson.scenes import REGISTERED_SCENES
 from omnigibson.sensors import TiledVisionSensor, VisionSensor, create_sensor
 from omnigibson.tasks import REGISTERED_TASKS
+from omnigibson.utils.asset_utils import get_default_robot_usd_path
 from omnigibson.utils.config_utils import parse_config
 from omnigibson.utils.gym_utils import (
     GymObservable,
@@ -480,6 +481,54 @@ class Environment(gym.Env, GymObservable, Recreatable):
         # Load config variables
         self._load_variables()
 
+        sim = og.require_simulator()
+
+        def asset_hints():
+            for config in self.robots_config:
+                model = config.get("model") or config.get("type")
+                if isinstance(model, str) and model not in ("", ".", "..") and os.path.basename(model) == model:
+                    yield get_default_robot_usd_path(model)
+
+        with sim.physics_backend.scene_import(asset_hints=asset_hints()):
+            self._load_scene_and_play()
+
+        # Run any additional task post-loading behavior
+        self.task.post_play_load(env=self)
+
+        # Save the state for objects from load_robots / load_objects / load_task
+        for scene in self._scenes:
+            scene.update_initial_file()
+
+        # Load the obs / action spaces
+        self.load_observation_space()
+        self._load_action_space()
+
+        # Build sensor registry for get_obs()
+        self._build_sensor_registry()
+
+        # When tiled rendering is active, robot camera observations come from the tiled render product.
+        # Pause the individual render products: hiding their UI viewports is a no-op in headless mode and
+        # leaves those unused products rendering every frame alongside the tiled product.
+        keep_individual_render_products = os.getenv("OMNIGIBSON_KEEP_INDIVIDUAL_RENDER_PRODUCTS", "0") == "1"
+        if self._tiled_sensor is not None and not keep_individual_render_products:
+            with sim.editing_usd():
+                for sensors in self._robot_sensor_map.values():
+                    for sensor in sensors:
+                        if isinstance(sensor, VisionSensor):
+                            sensor.viewer_visibility = False
+                            sensor.render_product.hydra_texture.updates_enabled = False
+
+        self.reset()
+
+        # Start the scene graph builders
+        for builder, scene in zip(self._scene_graph_builders, self._scenes):
+            builder.start(scene)
+
+        # Denote that the scene is loaded
+        self._loaded = True
+
+    def _load_scene_and_play(self):
+        sim = og.require_simulator()
         # Load the scene, robots, and task
         self._load_scene()
         self._load_objects()
@@ -500,45 +549,11 @@ class Environment(gym.Env, GymObservable, Recreatable):
         )
         if gm.ENABLE_TILED_RENDERING and self.num_envs > 1 and has_vision_sensors:
             # Creating the tiled render product and attaching annotators edits the USD stage
-            with og.sim.editing_usd():
+            with sim.editing_usd():
                 self._tiled_sensor = TiledVisionSensor(envs=self._scenes)
 
         # Play and complete loading
-        og.sim.play()
-        # Run any additional task post-loading behavior
-        self.task.post_play_load(env=self)
-
-        # Save the state for objects from load_robots / load_objects / load_task
-        for scene in self._scenes:
-            scene.update_initial_file()
-
-        # Load the obs / action spaces
-        self.load_observation_space()
-        self._load_action_space()
-
-        # Build sensor registry for get_obs()
-        self._build_sensor_registry()
-
-        # When tiled rendering is active, robot camera observations come from the tiled render product.
-        # Pause the individual render products: hiding their UI viewports is a no-op in headless mode and
-        # leaves those unused products rendering every frame alongside the tiled product.
-        keep_individual_render_products = os.getenv("OMNIGIBSON_KEEP_INDIVIDUAL_RENDER_PRODUCTS", "0") == "1"
-        if self._tiled_sensor is not None and not keep_individual_render_products:
-            with og.sim.editing_usd():
-                for sensors in self._robot_sensor_map.values():
-                    for sensor in sensors:
-                        if isinstance(sensor, VisionSensor):
-                            sensor.viewer_visibility = False
-                            sensor.render_product.hydra_texture.updates_enabled = False
-
-        self.reset()
-
-        # Start the scene graph builders
-        for builder, scene in zip(self._scene_graph_builders, self._scenes):
-            builder.start(scene)
-
-        # Denote that the scene is loaded
-        self._loaded = True
+        sim.play()
 
     def close(self):
         """No-op to satisfy certain RL frameworks."""

@@ -10,13 +10,15 @@ class LazyImporter(ModuleType):
         self._module_path = module_name
         self._module = module
         self._not_module = set()
-        self._submodules = {}
 
     def __getattr__(self, name: str):
         # First, try the argument as a module name.
         if name not in self._not_module:
             submodule = self._get_module(name)
             if submodule:
+                # Resolved modules have a stable wrapper. Keep ordinary members
+                # dynamic so that the underlying module can still replace them.
+                setattr(self, name, submodule)
                 return submodule
             else:
                 # Record module not found so that we don't keep looking.
@@ -35,12 +37,7 @@ class LazyImporter(ModuleType):
         if self._module_path:
             module_name = f"{self._module_path}.{module_name}"
 
-        if module_name in self._submodules:
-            return self._submodules[module_name]
-
         try:
-            wrapper = LazyImporter(module_name, importlib.import_module(module_name))
-            self._submodules[module_name] = wrapper
-            return wrapper
+            return LazyImporter(module_name, importlib.import_module(module_name))
         except ModuleNotFoundError:
             return None

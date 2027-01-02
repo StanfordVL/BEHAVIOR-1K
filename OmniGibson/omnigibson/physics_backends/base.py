@@ -9,6 +9,7 @@ Rendering lives in the sibling ``render_backends.RenderBackend`` interface.
 
 import math
 from abc import ABC, abstractmethod
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING
 
 import torch as th
@@ -103,6 +104,13 @@ class PhysicsBackend(ABC):
         One-time, process-level setup performed once before any Simulator/Kit app exists (called from
         `Simulator._launch_app()` on a transient, sim-less backend instance).
         """
+
+    def scene_import(self, *, asset_hints=()) -> AbstractContextManager:
+        """Scope resources shared by scene initialization and the subsequent robot import."""
+        return nullcontext()
+
+    def preload_scene_assets(self, scene_path, objects, resources):
+        """Optionally schedule read-only work on composed references. The caller owns the ExitStack."""
 
     def before_play(self, sim):
         """
