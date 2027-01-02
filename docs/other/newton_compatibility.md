@@ -22,6 +22,10 @@ File names below are relative to `OmniGibson/omnigibson` unless otherwise specif
 | `usd/stage.py`, `usd/entity.py`, `entities/state.py` | During import, `.prim` reads the borrowed `_authoring` node. A finally block releases it. Later edits resolve the owning stage and path. A stage listener retires the shared address on deletion or deactivation. Native cameras register only after setup. Kit needs the registration earlier to count viewports. EntityState manages scene membership, setup and rollback. The legacy loader still retains a node after loading. A legacy handle overrides address validation and keeps the prim for editors and PhysX particle instancers. | Pass the node directly to any remaining authoring callbacks before retiring temporary access. Replace explicit edit handles only after verifying identity, refresh, unload, stage replacement, reactivation, repeated removal and exception cleanup. |
 | `entities/articulation.py`, `entities/dynamic.py`, `entities/joint.py`, `simulator.py` | The shared API still calls `sync_physx_to_fabric`. Sleep state, kinematic children and authored transforms affect reset behavior. | Inspect the implementation on each backend. Keep authored solver attributes available to editors and saved assets. Check those attributes, the loaded state and the first simulated state before changing synchronization or authoring. |
 
+Native sensors use `TransformAPI` directly. Keep `SpatialEntity` and `NewtonClothLink`
+as standalone constructor names while archives may refer to them. Replace those
+names only after testing reconstruction of previously saved objects.
+
 ### Type declarations and optional imports
 
 Some USD extension builds declare the return types of prim queries as `None`. The protocols in
