@@ -50,7 +50,7 @@ from omnigibson.controllers import (
 from omnigibson.utils.ui_utils import create_module_logger, suppress_omni_log
 from omnigibson.usd import NATIVE_ASSETS
 from omnigibson.usd.geometry import import_visual_mesh, set_mesh_local_pose
-from omnigibson.usd.stage import require_prim
+from omnigibson.usd.stage import require_prim, write_attribute
 from omnigibson.utils.constants import JointType, PrimType, ROBOT_CATEGORY
 from omnigibson.utils.sampling_utils import raytest_batch
 from omnigibson.utils.usd_utils import (
@@ -957,8 +957,10 @@ class Robot(USDObject, GymObservable):
         # Resolve the anchor on the robot's own stage. It may have been replaced since loading.
         joint = require_prim(self.prim).GetChild("rootJoint")
         with og.require_simulator().editing_usd():
-            joint.GetAttribute("physics:localPos0").Set(tuple(position))
-            joint.GetAttribute("physics:localRot0").Set(lazy.pxr.Gf.Quatf(*orientation[[3, 0, 1, 2]].tolist()))
+            write_attribute(joint.GetAttribute("physics:localPos0"), tuple(position))
+            write_attribute(
+                joint.GetAttribute("physics:localRot0"), lazy.pxr.Gf.Quatf(*orientation[[3, 0, 1, 2]].tolist())
+            )
 
     def set_position_orientation(
         self, position=None, orientation=None, frame: Literal["world", "parent", "scene"] = "world"

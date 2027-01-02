@@ -6,7 +6,7 @@ Requirement: diced food (diced__apple etc., macro physical particles, 8% of task
 particles appearing / vanishing, with positive masses (#2065 reported negative masses) and without creeping.
 
 Backends: each macro physical particle is a separate rigid body prim under <system>/particles with
-UsdPhysics.MassAPI density = particle_density. Newton imports them as extra bodies (_ParticleImportRoot) and clamps
+UsdPhysics.MassAPI density = particle_density. Newton imports them as extra bodies after scene objects and clamps
 every body mass <= 0 to MIN_MASS = 1e-4 kg after finalize (newton_backend.py), so a negative mass shows up there as
 exactly 1e-4 (metrics.n_mass_clamped); PhysX computes the mass itself (read through the system's rigid body view).
 

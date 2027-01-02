@@ -26,7 +26,7 @@ import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros
 from omnigibson.usd.geometry import GeometryAPI
-from omnigibson.usd.stage import require_prim
+from omnigibson.usd.stage import require_prim, write_attribute
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.usd_utils import (
     ensure_usd_api,
@@ -285,8 +285,8 @@ class ClothAPI(GeometryAPI):
         with og.require_simulator().editing_usd():
             face_vertex_counts = th.tensor([len(face) for face in tm.faces], dtype=th.int64).cpu().numpy()
             prim = require_prim(self.prim)
-            prim.GetAttribute("faceVertexCounts").Set(face_vertex_counts)
-            prim.GetAttribute("faceVertexIndices").Set(tm.faces.flatten())
+            write_attribute(prim.GetAttribute("faceVertexCounts"), face_vertex_counts)
+            write_attribute(prim.GetAttribute("faceVertexIndices"), tm.faces.flatten())
             prim.GetAttribute("normals").Set(lazy.pxr.Vt.Vec3fArray.FromNumpy(tm.vertex_normals))
             if has_uv_mapping:
                 prim.GetAttribute("primvars:st").Set(lazy.pxr.Vt.Vec2fArray.FromNumpy(texcoord))
@@ -794,7 +794,7 @@ class ClothAPI(GeometryAPI):
         """
         with og.require_simulator().editing_usd():
             # We have to set the mass directly in the cloth prim
-            self._mass_api.GetMassAttr().Set(mass)
+            write_attribute(self._mass_api.GetMassAttr(), mass)
 
     @property
     def density(self):

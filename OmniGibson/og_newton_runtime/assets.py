@@ -1,10 +1,24 @@
 """USD input to Newton. The builder owns all geometry, mass and inertia math.
 
-Collect scene metadata before appending each asset to the builder.
+Shared scene metadata and the compatibility reader for render backends.
+The headless native path is implemented in importer.py.
 """
 
 from dataclasses import dataclass, replace
 import math
+
+
+def contains_physics(prim, *, subtree=True):
+    """A single USD resync can introduce a whole subtree under an ordinary transform."""
+    from pxr import Usd, UsdPhysics
+
+    return bool(prim) and any(
+        node.HasAPI(UsdPhysics.RigidBodyAPI)
+        or node.HasAPI(UsdPhysics.CollisionAPI)
+        or node.IsA(UsdPhysics.Joint)
+        or node.IsA(UsdPhysics.CollisionGroup)
+        for node in (Usd.PrimRange(prim) if subtree else (prim,))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,39 +42,71 @@ class Topology:
         return len(self.joints) - self.fixed
 
 
-def read_topology(root, *, source=False, link_type="Xform"):
-    """Preserve authored link order and the reverse DFS order of OG's articulation graph."""
+@dataclass(frozen=True, slots=True)
+class AssetLayout:
+    """Source names, independent of the instance path and physics relationships."""
+
+    links: tuple[str, ...]
+    joints: tuple[tuple[str, str], ...]
+    fixed: int
+    has_attachment: bool
+
+    @property
+    def movable(self):
+        return len(self.joints) - self.fixed
+
+    def bind(self, path, endpoints, *, source=False) -> Topology:
+        """Only a source asset can still acquire its child endpoint during composition."""
+        children = set()
+        edges = []
+        for suffix, kind in self.joints:
+            joint = path + suffix
+            parent, child = endpoints[joint]
+            if not source and parent and not child:
+                raise ValueError(f"Invalid joint endpoints at {joint}")
+            if parent and child:
+                children.add(child.rsplit("/", 1)[-1])
+            edges.append(JointEdge(joint.rsplit("/", 1)[-1], kind, parent or None, child or None))
+        roots = [name for name in self.links if name not in children]
+        if len(roots) != 1:
+            raise ValueError(f"Expected a single root link at {path}, found {roots}")
+        return Topology(self.links, roots[0], tuple(edges), self.fixed, self.has_attachment)
+
+
+def read_layout(root, *, link_type="Xform") -> AssetLayout:
+    """Preserve link order and reverse DFS joint order without reading physics targets."""
+    path = str(root.GetPath())
     pending = list(root.GetChildren())
     links = tuple(p.GetName() for p in pending if p.GetTypeName() == link_type)
-    children = set()
     joints = []
     fixed = 0
     attachment = False
     while pending:
         prim = pending.pop()
         pending.extend(prim.GetChildren())
-        name = prim.GetName()
-        attachment = attachment or "attachment" in name.lower()
+        attachment = attachment or "attachment" in prim.GetName().lower()
         kind = prim.GetPrimTypeInfo().GetTypeName()
-        if "joint" not in kind.lower():
-            continue
-        fixed += int("fixed" in kind.lower())
-        rel0 = prim.GetRelationship("physics:body0")
-        rel1 = prim.GetRelationship("physics:body1")
-        parents = rel0.GetTargets() if rel0 else ()
-        targets = rel1.GetTargets() if rel1 else ()
-        if not source and (not rel0 or not rel1 or (parents and not targets)):
-            raise ValueError(f"Invalid joint endpoints at {prim.GetPath()}")
-        parent = str(parents[0]) if parents else None
-        child = str(targets[0]) if targets else None
-        if parent and child:
-            children.add(child.rsplit("/", 1)[-1])
-        joints.append(JointEdge(name, kind, parent, child))
+        if "joint" in kind.lower():
+            fixed += int("fixed" in kind.lower())
+            joints.append((str(prim.GetPath())[len(path) :], kind))
+    return AssetLayout(links, tuple(joints), fixed, attachment)
 
-    roots = [name for name in links if name not in children]
-    if len(roots) != 1:
-        raise ValueError(f"Expected a single root link at {root.GetPath()}, found {roots}")
-    return Topology(links, roots[0], tuple(joints), fixed, attachment)
+
+def read_topology(root, *, source=False, link_type="Xform"):
+    """Read an editable stage for compatibility callers without a native importer."""
+    layout = read_layout(root, link_type=link_type)
+    path = str(root.GetPath())
+    endpoints = {}
+    for suffix, _ in layout.joints:
+        prim = root.GetStage().GetPrimAtPath(path + suffix)
+        first = prim.GetRelationship("physics:body0")
+        second = prim.GetRelationship("physics:body1")
+        if not source and (not first or not second):
+            raise ValueError(f"Invalid joint endpoints at {prim.GetPath()}")
+        parents = first.GetTargets() if first else ()
+        children = second.GetTargets() if second else ()
+        endpoints[path + suffix] = (str(parents[0]) if parents else "", str(children[0]) if children else "")
+    return layout.bind(path, endpoints, source=source)
 
 
 @dataclass(frozen=True, slots=True)

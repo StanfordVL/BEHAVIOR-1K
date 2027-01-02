@@ -128,7 +128,11 @@ class ArticulationAPI(TransformAPI):
         # By default, this prim cannot be instantiated from scratch!
         raise NotImplementedError("By default, an entity prim cannot be created from scratch.")
 
+    def _configure_input_geometry(self):
+        """Allow procedural objects to resize their geometry before link creation or cloth remeshing."""
+
     def _post_load(self):
+        self._configure_input_geometry()
         sim = og.require_simulator()
         if self._prim_type == PrimType.CLOTH:
             prepare_cloth_mesh(require_prim(self.prim), sim)

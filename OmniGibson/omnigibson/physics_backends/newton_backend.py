@@ -1,14 +1,17 @@
+import inspect
 import math
 import weakref
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from itertools import zip_longest
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch as th
 from packaging.version import Version
 
-from og_newton_runtime.assembly import SceneAssembly, import_rigid_asset
-from og_newton_runtime.assets import ClothAsset, RigidAsset, read_scene_assets
+from og_newton_runtime.assembly import SceneAssembly, assemble_inputs, import_rigid_asset
+from og_newton_runtime.assets import ClothAsset, RigidAsset, contains_physics, read_scene_assets
 from og_newton_runtime.entities import NewtonEntityIndex, register_view
 from og_newton_runtime.initialization import (
     model_defaults,
@@ -20,16 +23,103 @@ from og_newton_runtime.initialization import (
 from og_newton_runtime.mesh_inputs import SceneMeshInputs
 import omnigibson.lazy as lazy
 from omnigibson.macros import gm
-from omnigibson.usd import NATIVE_ASSETS
+from omnigibson.usd import NATIVE_ASSETS, PHYSICS_EQUIVALENT
 from omnigibson.physics_backends.base import ParticleInstancer, PhysicsBackend
 from omnigibson.physics_backends.standalone_sim_context import StandaloneSimulationContext
 import omnigibson.utils.transform_utils as T
 from omnigibson.utils.constants import GROUND_CATEGORIES, PrimType
-from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import _apply_live_pose, _live_matrix_from_pose
 
+if TYPE_CHECKING:
+    from omnigibson.scenes.scene_base import Scene
+
 log = create_module_logger(module_name=__name__)
+
+
+@dataclass(slots=True)
+class _InitialModel:
+    """One stopped-to-playing transition during an environment import."""
+
+    scene: "Scene"
+    stage_robots: bool
+    generation: int | None = None
+    robots: tuple = ()
+    objects: tuple = ()
+    limits: tuple[th.Tensor, th.Tensor] | None = None
+    physical_paths: frozenset[str] = frozenset()
+    scales: dict[str, tuple] = field(default_factory=dict)
+    check_scales: set[str] = field(default_factory=set)
+    invalidated: bool = False
+
+    @staticmethod
+    def _scale(stage, path):
+        prim = stage.GetPrimAtPath(path)
+        if not prim:
+            return ()
+        attr = prim.GetAttribute("xformOp:scale")
+        scale = attr.Get() if attr else None
+        return (1.0, 1.0, 1.0) if scale is None else tuple(scale)
+
+    def bind(self, model, generation, stage):
+        self.generation = generation
+        self.objects = tuple((obj.prim_path, obj) for obj in self.scene.objects)
+        if self.stage_robots:
+            self.robots = tuple(self.scene.robots)
+        if model.joint_dof_count:
+            self.limits = (
+                _wp_to_torch(model.joint_limit_lower).clone(),
+                _wp_to_torch(model.joint_limit_upper).clone(),
+            )
+        # A collider can live below intermediate transforms. Rescaling or
+        # removing their parent changes the physics even if the leaf survives.
+        paths = set()
+        for labels in (model.body_label, model.shape_label, model.joint_label):
+            for path in labels:
+                while path.startswith("/") and path not in paths:
+                    paths.add(path)
+                    path = path.rpartition("/")[0]
+        self.physical_paths = frozenset(paths)
+        self.scales = {path: self._scale(stage, path) for path in model.body_label if path.startswith("/")}
+
+    def matches_objects(self):
+        # Retain the objects for this single stop/play transition. Both paths
+        # and Python addresses can be reused by replacements during startup.
+        current = self.scene.objects
+        return len(current) == len(self.objects) and all(
+            obj is original and obj.prim_path == path for obj, (path, original) in zip(current, self.objects)
+        )
+
+    def changed(self, notice, stage):
+        # Visual particles and markers can be authored during initialization.
+        # Only edits that would change physics invalidate the import.
+        for path in notice.GetResyncedPaths():
+            if path.IsPropertyPath():
+                if self._physical_property(path):
+                    return True
+                continue
+            if str(path) in self.physical_paths or contains_physics(stage.GetPrimAtPath(path)):
+                return True
+        return any(self._physical_property(path) for path in notice.GetChangedInfoOnlyPaths() if path.IsPropertyPath())
+
+    def _physical_property(self, path):
+        # Live friction writes are checked against the model by the normal joint listener.
+        if path.name == "physxJoint:jointFriction":
+            return False
+        if path.name.startswith(("physics:", "drive:", "newton:", "physxJoint:", "mjc:")):
+            return True
+        if path.name.startswith("xformOp"):
+            node = str(path.GetPrimPath())
+            if node in self.scales:
+                # A live body pose goes through its handle. Writing an identity
+                # scale for the first time also resyncs the USD property.
+                if path.name in ("xformOp:scale", "xformOpOrder"):
+                    self.check_scales.add(node)
+                return False
+            return node in self.physical_paths
+        if path.name in ("points", "faceVertexCounts", "faceVertexIndices", "size", "radius", "height"):
+            return str(path.GetPrimPath()) in self.physical_paths
+        return False
 
 
 def raw_world_transform(prim):
@@ -699,6 +789,8 @@ class NewtonRigidBodyHandle:
     def set_masses(self, masses):
         mass = float(th.as_tensor(masses).reshape(-1)[0])
         self._mass_api(apply=True).CreateMassAttr().Set(mass)
+        if self._backend.asset_importer is not None:
+            self._backend.asset_importer.set(self.prim_path, "physics:mass", mass)
         if not self._has_body():
             return
         if mass <= 0.0:
@@ -711,7 +803,10 @@ class NewtonRigidBodyHandle:
         return th.tensor([0.0 if density is None else float(density)], device=self._backend.sim.device)
 
     def set_densities(self, densities):
-        self._mass_api(apply=True).CreateDensityAttr().Set(float(th.as_tensor(densities).reshape(-1)[0]))
+        density = float(th.as_tensor(densities).reshape(-1)[0])
+        self._mass_api(apply=True).CreateDensityAttr().Set(density)
+        if self._backend.asset_importer is not None:
+            self._backend.asset_importer.set(self.prim_path, "physics:density", density)
         if self._has_body():
             self._backend._mass_properties_dirty = True
 
@@ -719,6 +814,8 @@ class NewtonRigidBodyHandle:
         bound = self._has_body()
         prim = self._backend.sim.stage.GetPrimAtPath(self.prim_path)
         prim.CreateAttribute("mjc:gravcomp", lazy.pxr.Sdf.ValueTypeNames.Float).Set(value)
+        if self._backend.asset_importer is not None:
+            self._backend.asset_importer.set(self.prim_path, "mjc:gravcomp", value)
         if bound:
             self._backend._mass_properties_dirty = True
 
@@ -1318,7 +1415,9 @@ class NewtonBackend(PhysicsBackend):
         self._post_step_cb = None
         self._joint_break_cb = None
         self._preloaded_map_roots = None
+        self._import_cache = None
         self._mesh_inputs = None
+        self.asset_importer = None
         self.collision_geometry = None
         self._path_body_map = {}
         self._world_transform_attachments = (0, {})
@@ -1362,6 +1461,7 @@ class NewtonBackend(PhysicsBackend):
         self._known_object_paths = frozenset()
         self._joints_dirty = False
         self._joint_change_listener = None
+        self._initial_model = None
         self._step_graphs = {}
         self._step_graph_substeps = 0
         self._step_graph_disabled = False
@@ -1445,11 +1545,26 @@ class NewtonBackend(PhysicsBackend):
                 self.sim.stage.DefinePrim(prim_path, "Xform")
 
     def create_physics_context(self, physics_dt, rendering_dt, device):
+        self.asset_importer = None
         self.collision_geometry = None
         if NATIVE_ASSETS and gm.RENDER_BACKEND == "none":
             from og_newton_runtime.geometry import CollisionGeometryPool
 
             self.collision_geometry = CollisionGeometryPool()
+            if self.physics_equivalent:
+                import newton
+                from og_newton_runtime.importer import AssetImporter
+
+                defaults = model_defaults(self._gravity)
+                defaults.import_cache = newton.ModelBuilder.ImportCache()
+                self.asset_importer = AssetImporter(
+                    defaults,
+                    [
+                        newton.usd.SchemaResolverNewton(),
+                        _physx_schema_resolver_type()(),
+                        newton.usd.SchemaResolverMjc(),
+                    ],
+                )
         self._world_transform_cache = None
         self._world_frames.clear()
         self._sim_context = StandaloneSimulationContext(
@@ -1869,12 +1984,18 @@ class NewtonBackend(PhysicsBackend):
         """{particle prim path: owning system} for every live MacroPhysicalParticleSystem particle."""
         from omnigibson.systems.macro_particle_system import MacroPhysicalParticleSystem
 
+        if self.sim is None:
+            raise RuntimeError("Cannot enumerate particles before simulator creation")
         paths = {}
         for scene in self.sim.scenes:
             for system in scene.active_systems.values():
                 if not isinstance(system, MacroPhysicalParticleSystem) or not system.initialized:
                     continue
-                root = self.sim.stage.GetPrimAtPath(f"{system.prim_path}/particles")
+                scope = f"{system.prim_path}/particles"
+                if self.asset_importer is not None:
+                    paths.update(dict.fromkeys(self.asset_importer.particle_paths(self.sim.stage, scope), system))
+                    continue
+                root = self.sim.stage.GetPrimAtPath(scope)
                 if not root.IsValid():
                     continue
                 for child in root.GetChildren():
@@ -2141,18 +2262,28 @@ class NewtonBackend(PhysicsBackend):
         """Places every body moved by set_kinematic_world_pose() @frac of the way to its target pose."""
         import newton
 
+        if self._model is None or self._state_0 is None or self._solver is None:
+            raise RuntimeError("Kinematic updates require a live Newton model and solver")
         body_idx = list(self._kinematic_moves)
         joint_idx, start, target = zip(*(self._kinematic_moves[b] for b in body_idx))
-        start, target = th.stack(start), th.stack(target)
+        count = len(body_idx)
+        if count == 1 and self.physics_equivalent and not self._substeps_particles():
+            # Restoring one fixed body at a time needs no index tensors or gathered copies.
+            body_idx = slice(body_idx[0], body_idx[0] + 1)
+            joint_idx = slice(joint_idx[0], joint_idx[0] + 1)
+            start, target = start[0].unsqueeze(0), target[0].unsqueeze(0)
+        else:
+            joint_idx = list(joint_idx)
+            start, target = th.stack(start), th.stack(target)
         pos = start[:, :3] + frac * (target[:, :3] - start[:, :3])
-        quat = T.quat_slerp(start[:, 3:], target[:, 3:], th.full((len(body_idx), 1), frac, device=start.device))
-        joint_X_c = _wp_to_torch(self._model.joint_X_c)[list(joint_idx)]
+        quat = T.quat_slerp(start[:, 3:], target[:, 3:], th.full((count, 1), frac, device=start.device))
+        joint_X_c = _wp_to_torch(self._model.joint_X_c)[joint_idx]
         # A fixed joint places its child at X_p * inv(X_c), so X_p = pose * X_c
         u, w, v = quat[:, :3], quat[:, 3:], joint_X_c[:, :3]
         uv = th.linalg.cross(u, v)
         joint_X_p = _wp_to_torch(self._model.joint_X_p)
-        joint_X_p[list(joint_idx), :3] = pos + v + 2.0 * (w * uv + th.linalg.cross(u, uv))
-        joint_X_p[list(joint_idx), 3:] = T.quat_multiply(quat.T, joint_X_c[:, 3:].T).T
+        joint_X_p[joint_idx, :3] = pos + v + 2.0 * (w * uv + th.linalg.cross(u, uv))
+        joint_X_p[joint_idx, 3:] = T.quat_multiply(quat.T, joint_X_c[:, 3:].T).T
         _wp_to_torch(self._state_0.body_q)[body_idx] = th.cat([pos, quat], dim=1)
         self._solver.notify_model_changed(newton.ModelFlags.JOINT_PROPERTIES)
         self._bvh_dirty = True
@@ -2179,16 +2310,37 @@ class NewtonBackend(PhysicsBackend):
             try:
                 yield
             finally:
+                self._initial_model = None
                 self._preloaded_map_roots = None
                 self._mesh_inputs = None
+                self._import_cache = None
 
-    def preload_scene_assets(self, scene_path, objects, resources):
+    def preload_scene_assets(self, scene_path, objects, resources, *, exports=None):
         """Prepare sibling inputs without committing objects or callbacks out of order."""
         if len(objects) < 2 or self.sim is None:
             return
+        if exports is not None and self.asset_importer is not None and self.collision_geometry is not None:
+            from omnigibson.objects.dataset_object import DatasetObject
+            from omnigibson.utils.asset_utils import batch_category_specs
+
+            paths = (
+                scene_path + obj.relative_prim_path
+                for obj in objects
+                if type(obj) is DatasetObject
+                and obj.prim_type == PrimType.RIGID
+                and obj._can_reuse_prebuild()
+                and not getattr(obj, "ignore_paths", ())
+            )
+            workers = exports.workers or None
+            resources.enter_context(batch_category_specs())
+            batch = resources.enter_context(self.asset_importer.capture(self.sim.stage, scene_path, paths, workers))
+            resources.enter_context(self.collision_geometry.scene(batch.inputs.values(), workers))
+            return
+
         if (
             self._preloaded_map_roots is None
             or self._path_body_map
+            or self.physics_equivalent
             or not self.sim.render_backend.requires_physics_visual_shapes
         ):
             return
@@ -2200,8 +2352,123 @@ class NewtonBackend(PhysicsBackend):
         # current material and verifies the file contents on each cache lookup.
         self._preloaded_map_roots.update(pending)
 
+    @property
+    def physics_equivalent(self):
+        """The opt-in physics-only model leaves visual meshes on the live USD stage."""
+        return PHYSICS_EQUIVALENT and gm.RENDER_BACKEND == "none"
+
+    def build_visual_snapshot(self):
+        """Materialize current visual meshes for recording, indexed by the live model's body IDs."""
+        import newton
+
+        from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes
+
+        if self._model is None or self.sim is None:
+            raise RuntimeError("A visual snapshot requires a live Newton model")
+        builder = newton.ModelBuilder()
+        for label in self._model.body_label:
+            builder.add_link(label=label)
+        roots = [obj.prim_path for scene in self.sim.scenes for obj in scene.objects if obj.prim_type == PrimType.RIGID]
+        roots.extend(sorted({system.prim_path for system in self._macro_particle_roots().values()}))
+        for path in roots:
+            add_usd_visual_shapes(newton, builder, self.sim.stage, path, self._path_body_map)
+        return builder
+
+    def prepare_initial_model(self, scene):
+        if (
+            not self.physics_equivalent
+            or self._preloaded_map_roots is None
+            or self.sim is None
+            or len(self.sim.scenes) != 1
+        ):
+            return False
+        if any(obj.prim_type != PrimType.RIGID for obj in scene.objects):
+            return False
+        self._initial_model = _InitialModel(scene, stage_robots=not scene.robots)
+        return True
+
+    @contextmanager
+    def initialization_step(self):
+        """Keep newly staged robots out of the scene-only particle initialization step."""
+        initial = self._initial_model
+        if (
+            not initial
+            or not initial.robots
+            or initial.generation != self._model_generation
+            or self._fluid_systems
+            or self._collision_pipeline is None
+        ):
+            yield
+            return
+        import warp as wp
+
+        # An explicit broad phase uses a precomputed pair list. Masking shape
+        # flags alone does not remove those pairs. Retain the original order
+        # for the scene and restore the full list before graph capture resumes.
+        pipeline = self._collision_pipeline
+        original = pipeline.shape_pairs_filtered
+        if original is None:
+            raise RuntimeError("Staged robot initialization requires explicit collision pairs")
+        index = self._require_entities()
+        staged = {idx for robot in initial.robots for _, idx in index.links_below(robot.prim_path)}
+        pairs = _wp_to_torch(original)
+        mask = th.tensor([i in staged for i in index.shape_body], device=pairs.device, dtype=th.bool)
+        keep = ~(mask[pairs[:, 0]] | mask[pairs[:, 1]])
+        robots = [(robot, robot.dump_state(serialized=False)) for robot in initial.robots]
+        pipeline.shape_pairs_filtered = wp.from_torch(pairs[keep], dtype=original.dtype)
+        try:
+            yield
+        finally:
+            pipeline.shape_pairs_filtered = original
+            self._step_graphs = {}
+        for robot, state in robots:
+            robot.load_state(state, serialized=False)
+
+    def _can_resume_initial_model(self, initial):
+        # Stop writes cloth coordinates back to USD. Particle sets and topology
+        # edits require a fresh import even when the object names stayed the same.
+        return (
+            not initial.invalidated
+            and self.sim is not None
+            and initial.generation == self._model_generation
+            and (self._solver is not None or not getattr(self._model, "joint_count", 0))
+            and len(self.sim.scenes) == 1
+            and self.sim.scenes[0] is initial.scene
+            and not self._fluid_systems
+            and not self._known_macro_particle_paths
+            and not self._macro_particles_dirty
+            and not self._fluid_particles_dirty
+            and not self._mass_properties_dirty
+            and not self._joints_dirty
+            and not self._joints_friction_authored
+            and initial.matches_objects()
+            and not self._macro_particle_roots()
+            and all(initial.scales[path] == initial._scale(self.sim.stage, path) for path in initial.check_scales)
+        )
+
     def before_play(self, sim):
+        initial = self._initial_model
+        if initial is not None and initial.generation is not None:
+            self._initial_model = None
+            if self._model is not None and self._state_0 is not None and self._can_resume_initial_model(initial):
+                # Articulation initialization temporarily scales prismatic
+                # limits on the live handle. A second import would read the
+                # authored limits again. Restore them before updating MuJoCo.
+                if initial.limits is not None:
+                    lower, upper = initial.limits
+                    _wp_to_torch(self._model.joint_limit_lower).copy_(lower)
+                    _wp_to_torch(self._model.joint_limit_upper).copy_(upper)
+                    self._notify_dof_properties_changed()
+                if self._solver is not None:
+                    # A fresh solver has no warm-start acceleration, applied
+                    # forces or actuator history. Keep the live Newton state.
+                    self._solver.reset(self._state_0, flags=0)
+                self._contacts_dirty = True
+                self._bvh_dirty = True
+                return
         self._rebuild()
+        if self._initial_model is not None:
+            self._initial_model.bind(self._model, self._model_generation, sim.stage)
 
     def on_subtree_moved(self, prim_path, delta_pos, delta_quat):
         # Stopped: the next play() rebuilds from USD, which already has the new pose
@@ -2262,9 +2529,15 @@ class NewtonBackend(PhysicsBackend):
             self._rebuilding = False
 
     def _on_usd_joint_changed(self, notice, stage):
+        if self.asset_importer is not None:
+            self.asset_importer.changed(notice, stage)
         # USD's transform cache does not invalidate itself when the stage changes.
         self._world_transform_cache = None
         self._world_frames.clear()
+        initial = self._initial_model
+        if initial is not None and initial.generation is not None and not self._rebuilding:
+            if not initial.invalidated:
+                initial.invalidated = self.is_stopped() or initial.changed(notice, stage)
         if self._joints_dirty or self._rebuilding:
             return
         for path in notice.GetResyncedPaths():
@@ -2358,8 +2631,17 @@ class NewtonBackend(PhysicsBackend):
 
         from omnigibson.physics_backends.newton_visuals import add_usd_visual_shapes, is_visual_mesh, prefetch_vray_maps
 
+        if self._import_cache is not None and hasattr(self._import_cache, "prepare_mesh_inertias"):
+            self._import_cache.prepare_mesh_inertias(
+                mesh
+                for obj in objects
+                if obj.prim_type == PrimType.RIGID
+                for link in obj.links.values()
+                for mesh in link._cached_collision_triangles()
+            )
+
         stage = sim.stage
-        with_visuals = sim.render_backend.requires_physics_visual_shapes
+        with_visuals = sim.render_backend.requires_physics_visual_shapes and not self.physics_equivalent
         assets = read_scene_assets(
             stage,
             roots,
@@ -2376,8 +2658,10 @@ class NewtonBackend(PhysicsBackend):
             pending_maps = prefetch_vray_maps(stage, pending_roots, resources, assets=assets.rigid)
 
         mesh_inputs = None
-        if self._mesh_inputs is not None and objects:
+        if self._initial_model is None and self._mesh_inputs is not None and objects:
             mesh_inputs = self._mesh_inputs.begin_build(stage)
+            if mesh_inputs is not None and hasattr(builder, "usd_mesh_reader"):
+                builder.usd_mesh_reader = mesh_inputs.read_local_mesh
 
         def add_visuals(root_path, bodies):
             # The next object's textures can still be decoding while this one is imported.
@@ -2393,6 +2677,7 @@ class NewtonBackend(PhysicsBackend):
                 mesh_inputs=mesh_inputs,
             )
 
+        omit_inspection = NATIVE_ASSETS and "collect_schema_attrs" in inspect.signature(builder.add_usd).parameters
         physx_resolver = _physx_schema_resolver_type()
 
         def append(asset):
@@ -2403,6 +2688,7 @@ class NewtonBackend(PhysicsBackend):
                 has_fluid=fluid,
                 schema_resolvers=[newton.usd.SchemaResolverNewton(), physx_resolver(), newton.usd.SchemaResolverMjc()],
                 add_visuals=add_visuals if with_visuals else None,
+                omit_inspection=omit_inspection,
             )
 
         return SceneAssembly(assets, append)
@@ -2416,6 +2702,13 @@ class NewtonBackend(PhysicsBackend):
         self._already_broken_joints = set()
 
         builder = model_defaults(self._gravity)
+        importer = self.asset_importer
+        if importer is not None:
+            builder.import_cache = importer.reader.defaults.import_cache
+        elif self._mesh_inputs is not None and hasattr(newton.ModelBuilder, "ImportCache"):
+            if self._import_cache is None:
+                self._import_cache = newton.ModelBuilder.ImportCache()
+            builder.import_cache = self._import_cache
         ground_shape = builder.add_ground_plane()
         builder.shape_flags[ground_shape] = int(builder.shape_flags[ground_shape]) & ~int(newton.ShapeFlags.VISIBLE)
 
@@ -2454,9 +2747,13 @@ class NewtonBackend(PhysicsBackend):
             else RigidAsset(obj.prim_path, obj.fixed_base, ignore_paths=tuple(getattr(obj, "ignore_paths", None) or ()))
             for obj in objects
         )
-        assembly = self._stage_import(
-            self.sim, builder, objects, roots, macro_particle_paths, has_fluid_particles, resources
-        )
+        if importer is None:
+            assembly = self._stage_import(
+                self.sim, builder, objects, roots, macro_particle_paths, has_fluid_particles, resources
+            )
+        else:
+            assets, inputs = importer.prepare(self.sim.stage, roots, macro_particle_paths)
+            assembly = assemble_inputs(builder, assets, inputs, fluid=has_fluid_particles)
         # One record per object in the same order, then macro particles without scene objects.
         for asset, obj in zip_longest(assembly.assets.ordered, objects):
             if isinstance(asset, ClothAsset):
@@ -2586,13 +2883,19 @@ class NewtonBackend(PhysicsBackend):
             )
             if next_qd_start - qd_start <= 0 or qd_start >= len(builder.joint_target_ke):
                 continue
-            prim = self.sim.stage.GetPrimAtPath(joint_path)
-            drive = lazy.pxr.UsdPhysics.DriveAPI.Get(prim, "angular") or lazy.pxr.UsdPhysics.DriveAPI.Get(
-                prim, "linear"
-            )
-            stiffness = drive.GetStiffnessAttr().Get() if drive else 0.0
-            damping = drive.GetDampingAttr().Get() if drive else 0.0
-            acceleration = drive and drive.GetTypeAttr().Get() == "acceleration"
+            if assembly.drives is not None:
+                drive = assembly.drives.get(joint_path)
+                stiffness = drive.stiffness if drive else 0.0
+                damping = drive.damping if drive else 0.0
+                acceleration = drive and drive.acceleration
+            else:
+                prim = self.sim.stage.GetPrimAtPath(joint_path)
+                drive = lazy.pxr.UsdPhysics.DriveAPI.Get(prim, "angular") or lazy.pxr.UsdPhysics.DriveAPI.Get(
+                    prim, "linear"
+                )
+                stiffness = drive.GetStiffnessAttr().Get() if drive else 0.0
+                damping = drive.GetDampingAttr().Get() if drive else 0.0
+                acceleration = drive and drive.GetTypeAttr().Get() == "acceleration"
             builder.joint_target_ke[qd_start] = stiffness if stiffness is not None else 0.0
             builder.joint_target_kd[qd_start] = damping if damping is not None else 0.0
             # Passive damping is authored as a PhysX acceleration drive (per degree). MuJoCo kd is a torque.
@@ -2680,7 +2983,7 @@ class NewtonBackend(PhysicsBackend):
             prim = self.sim.stage.GetPrimAtPath(body_path)
             return pose_from_matrix(raw_world_transform(prim))
 
-        set_root_frames(index, free, joint_q, joint_X_p, read_root_pose)
+        set_root_frames(index, free, joint_q, joint_X_p, importer.root_pose if importer is not None else read_root_pose)
         repair_moving_bodies(model, index.types, index.child, int(newton.JointType.FIXED))
         set_joint_defaults(model, index, free, int(newton.JointType.BALL))
 
@@ -2853,7 +3156,10 @@ class NewtonBackend(PhysicsBackend):
             self._mpm_in_place = False
         elif self._model.joint_count > 0:
             try:
-                self._solver = newton.solvers.SolverMuJoCo(self._model, **self._mujoco_solver_kwargs())
+                options = self._mujoco_solver_kwargs()
+                if assembly.body_group_order is not None:
+                    options["body_group_order"] = assembly.body_group_order
+                self._solver = newton.solvers.SolverMuJoCo(self._model, **options)
                 self._collision_pipeline = self._make_collision_pipeline(
                     newton, max(self._RIGID_CONTACT_MAX, self._solver.get_max_contact_count())
                 )
@@ -2988,7 +3294,7 @@ class NewtonBackend(PhysicsBackend):
     # Must match or exceed every SolverMuJoCo construction's nconmax below.
     _RIGID_CONTACT_MAX = 250_000
 
-    def _mujoco_solver_kwargs(self):
+    def _mujoco_solver_kwargs(self) -> dict:
         """An undersized nconmax corrupts heap memory and segfaults later at an unrelated location."""
         return dict(
             solver="newton",
@@ -3336,10 +3642,16 @@ class NewtonBackend(PhysicsBackend):
         """Imports @obj's cloth mesh into @builder and records its particle range by its mesh prim path."""
         import warp as wp
 
-        mesh_prim = self.sim.stage.GetPrimAtPath(obj.root_link.prim_path)
-        points = mesh_prim.GetAttribute("points").Get()
-        face_vertex_counts = mesh_prim.GetAttribute("faceVertexCounts").Get()
-        face_vertex_indices = mesh_prim.GetAttribute("faceVertexIndices").Get()
+        if self.asset_importer is not None:
+            mesh = self.asset_importer.assets[obj.prim_path]
+            matrix, points, face_vertex_counts, face_vertex_indices, mass = mesh.geometry()
+        else:
+            mesh_prim = self._cloth_stage().GetPrimAtPath(obj.root_link.prim_path)
+            points = mesh_prim.GetAttribute("points").Get()
+            face_vertex_counts = mesh_prim.GetAttribute("faceVertexCounts").Get()
+            face_vertex_indices = mesh_prim.GetAttribute("faceVertexIndices").Get()
+            matrix = lazy.pxr.UsdGeom.Xformable(mesh_prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
+            mass = obj.root_link.mass
 
         # Fan-triangulate arbitrary polygon faces into a flat triangle index list.
         indices = []
@@ -3347,22 +3659,20 @@ class NewtonBackend(PhysicsBackend):
         for count in face_vertex_counts:
             face = face_vertex_indices[offset : offset + count]
             for i in range(1, count - 1):
-                indices.extend([face[0], face[i], face[i + 1]])
+                indices.extend([int(face[0]), int(face[i]), int(face[i + 1])])
             offset += count
 
-        matrix = lazy.pxr.UsdGeom.Xformable(mesh_prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
         transform = lazy.pxr.Gf.Transform(matrix)
         pos = transform.GetTranslation()
         rot = transform.GetRotation().GetQuat()
         # add_cloth_mesh() only accepts a single uniform scale -- bake any (possibly non-uniform)
         # object scale directly into the vertices instead, and pass scale=1.0 below.
         scale = transform.GetScale()
-        vertices = [(p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]) for p in points]
+        vertices = [tuple(float(p[axis]) * scale[axis] for axis in range(3)) for p in points]
         particle_radius = self._cloth_particle_radius(vertices, indices)
 
         # Use the mass authored on the mesh, as PhysX does
         density = self._CLOTH_DEFAULT_DENSITY
-        mass = obj.root_link.mass
         tris = th.tensor(vertices, dtype=th.float64)[th.tensor(indices, dtype=th.int64).reshape(-1, 3)]
         area = (
             0.5 * th.linalg.norm(th.linalg.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), dim=1).sum().item()
@@ -3499,8 +3809,26 @@ class NewtonBackend(PhysicsBackend):
             handle.set_linear_velocities(data["lin_vel"])
             handle.set_angular_velocities(data["ang_vel"])
 
-    def _cloth_world_transform(self, prim):
-        matrix = lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
+    def _cloth_stage(self):
+        # Cloth can be authored before the physics context has a stage.
+        if self.sim is None:
+            raise RuntimeError("Cloth edits require a simulator stage")
+        return self.sim.stage
+
+    def _cloth_input_points(self, prim_path):
+        if self.asset_importer is None:
+            return super().get_cloth_local_points(prim_path)
+        mesh = self.asset_importer.cloth(self._cloth_stage(), prim_path)
+        return th.tensor(mesh.topology.points, dtype=th.float32, device="cpu")
+
+    def _cloth_world_transform(self, prim_path):
+        stage = self._cloth_stage()
+        if self.asset_importer is None:
+            prim = stage.GetPrimAtPath(prim_path)
+            matrix = lazy.pxr.UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(lazy.pxr.Usd.TimeCode.Default())
+        else:
+            mesh = self.asset_importer.cloth(stage, prim_path)
+            matrix = mesh.frames.worlds()[prim_path]
         linear = th.tensor([[matrix[i][j] for j in range(3)] for i in range(3)], dtype=th.float32)
         translation = th.tensor([matrix[3][j] for j in range(3)], dtype=th.float32)
         return linear, translation
@@ -3511,18 +3839,17 @@ class NewtonBackend(PhysicsBackend):
 
     def get_cloth_local_points(self, prim_path):
         if not self._cloth_particles_live(prim_path):
-            return super().get_cloth_local_points(prim_path)
+            return self._cloth_input_points(prim_path)
         # The USD points aren't updated while simulating, so map the particles back into the mesh's local frame
         positions = self.get_cloth_particle_positions(prim_path)
-        linear, translation = self._cloth_world_transform(self.sim.stage.GetPrimAtPath(prim_path))
+        linear, translation = self._cloth_world_transform(prim_path)
         return (positions - translation.to(positions.device)) @ th.linalg.inv(linear).to(positions.device)
 
     def sync_cloth_particles_from_usd(self, prim_path):
         if not self._cloth_particles_live(prim_path):
             return
-        prim = self.sim.stage.GetPrimAtPath(prim_path)
-        local = vtarray_to_torch(prim.GetAttribute("points").Get(), dtype=th.float32)
-        linear, translation = self._cloth_world_transform(prim)
+        local = self._cloth_input_points(prim_path)
+        linear, translation = self._cloth_world_transform(prim_path)
         self.set_cloth_particle_positions(prim_path, local @ linear + translation)
         self.set_cloth_particle_velocities(prim_path, th.zeros_like(local))
 
@@ -3533,7 +3860,7 @@ class NewtonBackend(PhysicsBackend):
         # Move the particles along with the mesh, as on PhysX (where they are its local-frame points)
         local = self.get_cloth_local_points(prim_path)
         set_pose()
-        linear, translation = self._cloth_world_transform(self.sim.stage.GetPrimAtPath(prim_path))
+        linear, translation = self._cloth_world_transform(prim_path)
         self.set_cloth_particle_positions(prim_path, local @ linear.to(local.device) + translation.to(local.device))
 
     def get_cloth_particle_positions(self, prim_path, idxs=None):
@@ -3542,10 +3869,9 @@ class NewtonBackend(PhysicsBackend):
             # A copy, as on PhysX
             particle_q = _wp_to_torch(self._state_0.particle_q)[start:end, :3]
             return particle_q[th.as_tensor(idxs, device=particle_q.device)] if idxs is not None else particle_q.clone()
-        prim = self.sim.stage.GetPrimAtPath(prim_path)
-        p_local = vtarray_to_torch(prim.GetAttribute("points").Get())
+        p_local = self._cloth_input_points(prim_path)
         p_local = p_local[idxs] if idxs is not None else p_local
-        linear, translation = self._cloth_world_transform(prim)
+        linear, translation = self._cloth_world_transform(prim_path)
         return p_local @ linear + translation
 
     def set_cloth_particle_positions(self, prim_path, positions, idxs=None):
@@ -3580,15 +3906,17 @@ class NewtonBackend(PhysicsBackend):
             self._hold_cloth_particles()
             return
         prim = self.sim.stage.GetPrimAtPath(prim_path)
-        linear, translation = self._cloth_world_transform(prim)
+        linear, translation = self._cloth_world_transform(prim_path)
         p_local = (th.as_tensor(positions, dtype=th.float32, device=translation.device) - translation) @ th.linalg.inv(
             linear
         )
         if idxs is not None:
-            p_local_full = vtarray_to_torch(prim.GetAttribute("points").Get())
+            p_local_full = self._cloth_input_points(prim_path)
             p_local_full[idxs] = p_local
             p_local = p_local_full
-        prim.GetAttribute("points").Set(lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
+        from omnigibson.usd.stage import write_attribute
+
+        write_attribute(prim.GetAttribute("points"), lazy.pxr.Vt.Vec3fArray(p_local.tolist()))
 
     def _vbd_solver(self):
         """The SolverVBD stepping the cloth: self._solver, or its entry in a coupled solver."""
@@ -4448,7 +4776,11 @@ class NewtonBackend(PhysicsBackend):
     def _body_scale(self, prim_path):
         from pxr import Gf
 
-        scale = Gf.Transform(raw_world_transform(self.sim.stage.GetPrimAtPath(prim_path))).GetScale()
+        if self.asset_importer is not None and prim_path in self.asset_importer.paths:
+            matrix = self.asset_importer.raw_transform(prim_path)
+        else:
+            matrix = raw_world_transform(self.stage.GetPrimAtPath(prim_path))
+        scale = Gf.Transform(matrix).GetScale()
         return th.tensor(tuple(scale), dtype=th.float32)
 
     def _mujoco_view_index_maps(self, solver):

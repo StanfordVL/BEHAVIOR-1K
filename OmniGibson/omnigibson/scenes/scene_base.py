@@ -4,7 +4,9 @@ import os
 import shutil
 import tempfile
 from abc import ABC
+from contextvars import ContextVar
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch as th
 from packaging.version import InvalidVersion, Version
@@ -15,7 +17,6 @@ import omnigibson.utils.asset_utils
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import gm
 from omnigibson.objects.usd_object import USDObject
-from omnigibson.usd.transform import import_frame, remove_frame
 from omnigibson.robots import REGISTERED_ROBOTS
 from omnigibson.systems import Cloth
 from omnigibson.systems.micro_particle_system import FluidSystem
@@ -28,6 +29,8 @@ from omnigibson.systems.system_base import (
     get_all_system_names,
 )
 from omnigibson.transition_rules import TransitionRuleAPI
+from omnigibson.usd import PHYSICS_EQUIVALENT
+from omnigibson.usd.transform import import_frame, remove_frame
 from omnigibson.utils.asset_utils import get_dataset_path
 from omnigibson.utils.config_utils import TorchEncoder
 from omnigibson.utils.constants import ROBOT_CATEGORY, STRUCTURAL_DOOR_CATEGORIES
@@ -44,6 +47,9 @@ from omnigibson.utils.registry_utils import SerializableRegistry
 from omnigibson.utils.ui_utils import create_module_logger
 from omnigibson.utils.usd_utils import CollisionAPI, add_asset_to_stage, create_usd_stage
 
+if TYPE_CHECKING:
+    from og_newton_runtime.exports import LayerExports
+
 # Create module logger
 log = create_module_logger(module_name=__name__)
 
@@ -52,6 +58,62 @@ REGISTERED_SCENES = dict()
 
 # Prebuilt USDs that are cached per scene file to speed things up.
 PREBUILT_USDS = dict()
+_LAYER_EXPORTS: ContextVar["LayerExports | None"] = ContextVar("layer_exports", default=None)
+
+
+@contextlib.contextmanager
+def scene_layer_exports(num_envs):
+    """Limit private layer work to the initial import of a single Newton scene."""
+    if not PHYSICS_EQUIVALENT or num_envs != 1 or og.require_simulator().scenes:
+        yield
+        return
+
+    from og_newton_runtime.exports import LayerExports
+
+    with contextlib.closing(LayerExports()) as exports:
+        token = _LAYER_EXPORTS.set(exports)
+        try:
+            yield
+        finally:
+            _LAYER_EXPORTS.reset(token)
+
+
+def _standard_asset(obj):
+    from omnigibson.objects.dataset_object import DatasetObject
+
+    return (
+        type(obj) is DatasetObject
+        and obj._encrypted
+        and obj._can_reuse_prebuild()
+        and getattr(obj.prebuild, "__func__", None) is USDObject.prebuild
+    )
+
+
+def _prebuild_objects(stage, objects):
+    exports = _LAYER_EXPORTS.get()
+    if not exports:
+        for obj in objects:
+            obj.prebuild(stage)
+        return
+
+    pending = []
+
+    def publish(*, final):
+        exports.finish(final=final)
+        for obj, prepared in pending:
+            obj._add_prebuilt_reference(stage, prepared)
+        pending.clear()
+
+    for obj in objects:
+        if _standard_asset(obj):
+            pending.append((obj, obj._prepare_reference(exports)))
+        else:
+            # A robot or custom hook must see all preceding scene edits. It can
+            # change the inputs of later objects before their live verification.
+            if pending:
+                publish(final=False)
+            obj.prebuild(stage)
+    publish(final=True)
 
 
 class Scene(Serializable, Registerable, Recreatable, ABC):
@@ -123,6 +185,9 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             self._check_versions_compatible(scene_info.get("versions", {}))
 
             init_info = scene_info["objects_info"]["init_info"]
+            exports = _LAYER_EXPORTS.get()
+            if exports is not None:
+                exports.workers.start(len(init_info))
             # TODO: Remove this backwards-compatibility once newer RC is released
             self._init_state = (
                 scene_info["state"]["registry"]["object_registry"]
@@ -284,7 +349,7 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             scene_file_hash = get_uuid(scene_file_str, deterministic=True)
             scene_file_path = os.path.join(og.tempdir, f"scene_file_{scene_file_hash}.json")
             with open(scene_file_path, "w+") as f:
-                json.dump(self.scene_file, f, cls=TorchEncoder, indent=4)
+                f.write(scene_file_str)
 
         if scene_file_path not in PREBUILT_USDS:
             # Prebuild the scene USD
@@ -299,9 +364,7 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             world_prim = stage.DefinePrim("/World", "Xform")
             stage.SetDefaultPrim(world_prim)
 
-            # Iterate through all objects and add them to the stage
-            for obj_name, obj in self._init_objs.items():
-                obj.prebuild(stage)
+            _prebuild_objects(stage, self._init_objs.values())
 
             stage.Save()
             del stage
@@ -379,7 +442,9 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
 
         # Now load the objects with their own logic
         with sim.adding_objects(objs=self._init_objs.values()), contextlib.ExitStack() as resources:
-            sim.physics_backend.preload_scene_assets(scene_absolute_path, self._init_objs.values(), resources)
+            sim.physics_backend.preload_scene_assets(
+                scene_absolute_path, self._init_objs.values(), resources, exports=_LAYER_EXPORTS.get()
+            )
             for obj_name, obj in self._init_objs.items():
                 # Import into the simulator
                 self.add_object(obj, _batched_call=True)
@@ -453,8 +518,8 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
         The elements to load may include: floor, building, objects, etc.
         Do not override this function. Override _load instead.
         """
-        # Make sure simulator is stopped
-        assert og.sim.is_stopped(), "Simulator should be stopped when loading this scene!"
+        sim = og.require_simulator()
+        assert sim.is_stopped(), "Simulator should be stopped when loading this scene!"
 
         # Check if scene is already loaded
         if self._loaded:
@@ -466,23 +531,35 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
         # Create the registry for tracking all objects in the scene
         self._registry = self._create_registry()
 
-        # Load floor plane and skybox
-        if self.use_floor_plane:
-            og.sim.add_ground_plane(
-                floor_plane_visible=self._floor_plane_visible, floor_plane_color=self._floor_plane_color
-            )
-        if self._use_skybox:
-            og.sim.add_skybox()
+        with contextlib.ExitStack() as resources:
+            exports = _LAYER_EXPORTS.get()
+            if exports and self.scene_file is not None:
+                from og_newton_runtime.layers import prefetch_digests
+                from omnigibson.utils.asset_utils import decrypt_file, get_usd_source_path
 
-        # Go through whatever else loading the scene needs to do.
-        self._load()
+                inputs = {
+                    get_usd_source_path(obj._usd_path, encrypted=True): os.path.basename(obj._usd_path) + ".usd"
+                    for obj in self._init_objs.values()
+                    if _standard_asset(obj)
+                }
+                resources.enter_context(prefetch_digests(inputs))
+                resources.enter_context(exports.prepare(inputs.items(), decrypt_file, og.tempdir))
 
-        # We're now loaded
-        self._loaded = True
+            # Load floor plane and skybox
+            if self.use_floor_plane:
+                sim.add_ground_plane(
+                    floor_plane_visible=self._floor_plane_visible, floor_plane_color=self._floor_plane_color
+                )
+            if self._use_skybox:
+                sim.add_skybox()
 
-        # If we have any scene file specified, use it to load the objects within it and also update the initial state
-        # and metadata
-        new_scene_edge, scene_position = self._load_scene_prim_with_objects(**kwargs)
+            # Go through whatever else loading the scene needs to do.
+            self._load()
+
+            # We're now loaded
+            self._loaded = True
+
+            new_scene_edge, scene_position = self._load_scene_prim_with_objects(**kwargs)
         if self.scene_file is not None:
             self._load_metadata_from_scene_file()
 
@@ -565,6 +642,14 @@ class Scene(Serializable, Registerable, Recreatable, ABC):
             else:
                 scene_info = self.scene_file
             init_state = scene_info["state"]
+            # A robot staged from the environment config before play would normally
+            # join after this restore. It must not inherit a same-named recording's
+            # pose or controller state. Keep the recording intact for later playback.
+            staged = {robot.name for robot in self.robots if self._init_objs.get(robot.name) is not robot}
+            if staged:
+                registry = init_state["registry"]
+                objects = {name: state for name, state in registry["object_registry"].items() if name not in staged}
+                init_state = {**init_state, "registry": {**registry, "object_registry": objects}}
             init_state = recursively_convert_to_torch(init_state)
             # In VectorEnvironment, the scene pose loaded from the file should be updated
             init_state["pos"], init_state["ori"] = self._pose_info["pos_ori"]

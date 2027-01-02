@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable
+from contextvars import ContextVar
 from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
@@ -78,16 +80,41 @@ def get_avg_category_specs():
     Returns:
         dict: Average category specifications for all object categories
     """
-    avg_obj_dim_file = os.path.join(og.example_config_path, "avg_category_specs.json")
-    if os.path.exists(avg_obj_dim_file):
-        with open(avg_obj_dim_file) as f:
-            return json.load(f)
-    else:
-        log.warning(
-            "Requested average specs of the object categories in the BEHAVIOR-1K Dataset of objects, but the "
-            "file cannot be found. Did you download the dataset? Returning an empty dictionary"
-        )
-        return dict()
+    return json.loads(_category_text())
+
+
+def _category_text():
+    filename = os.path.join(og.example_config_path, "avg_category_specs.json")
+    if os.path.exists(filename):
+        with open(filename) as stream:
+            return stream.read()
+    log.warning(
+        "Requested average specs of the object categories in the BEHAVIOR-1K Dataset of objects, but the "
+        "file cannot be found. Did you download the dataset? Returning an empty dictionary"
+    )
+    return "{}"
+
+
+_category_decoder: ContextVar[Callable[[str], dict] | None] = ContextVar("category_decoder", default=None)
+
+
+@contextlib.contextmanager
+def batch_category_specs():
+    """Decode one table per distinct, consecutive file revision in this object batch."""
+    token = _category_decoder.set(lru_cache(maxsize=1)(json.loads))
+    try:
+        yield
+    finally:
+        _category_decoder.reset(token)
+
+
+def category_mass_density(category):
+    """Return only the two physics values. Public callers still get independent dictionaries."""
+    decode = _category_decoder.get()
+    specs = get_avg_category_specs() if decode is None else decode(_category_text())
+    if category in specs:
+        return specs[category]["mass"], specs[category]["density"]
+    return None
 
 
 def get_behavior_1k_category_ids():

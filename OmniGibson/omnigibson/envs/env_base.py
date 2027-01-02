@@ -13,9 +13,11 @@ from omnigibson.objects import REGISTERED_OBJECTS
 from omnigibson.robots import Robot, REGISTERED_ROBOTS
 from omnigibson.scene_graphs.graph_builder import SceneGraphBuilder
 from omnigibson.scenes import REGISTERED_SCENES
+from omnigibson.scenes.scene_base import scene_layer_exports
 from omnigibson.sensors import TiledVisionSensor, VisionSensor, create_sensor
 from omnigibson.tasks import REGISTERED_TASKS
 from omnigibson.utils.asset_utils import get_default_robot_usd_path
+from omnigibson.usd.authoring import reuse_load_poses
 from omnigibson.utils.config_utils import parse_config
 from omnigibson.utils.gym_utils import (
     GymObservable,
@@ -257,21 +259,36 @@ class Environment(gym.Env, GymObservable, Recreatable):
         """
         Load the scene and robot specified in the config file.
         """
-        assert og.sim.is_stopped(), "Simulator must be stopped before loading scene!"
+        sim = og.require_simulator()
+        assert sim.is_stopped(), "Simulator must be stopped before loading scene!"
 
-        # Create the scene(s) from our scene config
-        self._scenes = [
-            create_class_from_registry_and_config(
-                cls_name=self.scene_config["type"],
-                cls_registry=REGISTERED_SCENES,
-                cfg=deepcopy(self.scene_config),
-                cls_type_descriptor="scene",
-            )
-            for _ in range(self.num_envs)
-        ]
-        og.sim.import_scene(self._scenes)
+        robots_staged = False
 
-        assert og.sim.is_stopped(), "Simulator must be stopped after loading scene!"
+        def finish_authoring():
+            nonlocal robots_staged
+            if (
+                self.num_envs == 1
+                and not self.objects_config
+                and sim.physics_backend.prepare_initial_model(self._scenes[0])
+            ):
+                self._load_robots()
+                robots_staged = True
+
+        with scene_layer_exports(self.num_envs):
+            # Create the scene(s) from our scene config
+            self._scenes = [
+                create_class_from_registry_and_config(
+                    cls_name=self.scene_config["type"],
+                    cls_registry=REGISTERED_SCENES,
+                    cfg=deepcopy(self.scene_config),
+                    cls_type_descriptor="scene",
+                )
+                for _ in range(self.num_envs)
+            ]
+            sim.import_scene(self._scenes, before_initialize=finish_authoring)
+
+        assert sim.is_stopped(), "Simulator must be stopped after loading scene!"
+        return robots_staged
 
     def _load_robots(self):
         """
@@ -471,6 +488,7 @@ class Environment(gym.Env, GymObservable, Recreatable):
         # Store action space
         self.action_space = action_space
 
+    @reuse_load_poses()
     def load(self):
         """
         Load the scene and robot specified in the config file.
@@ -530,9 +548,10 @@ class Environment(gym.Env, GymObservable, Recreatable):
     def _load_scene_and_play(self):
         sim = og.require_simulator()
         # Load the scene, robots, and task
-        self._load_scene()
+        robots_staged = self._load_scene()
         self._load_objects()
-        self._load_robots()
+        if not robots_staged:
+            self._load_robots()
         self._load_task()
         self._load_external_sensors()
 

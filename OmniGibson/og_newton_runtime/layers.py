@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
+import hashlib
 import os
 import stat
 import tempfile
@@ -25,12 +26,19 @@ class _FileStamp(NamedTuple):
 LayerStamps = tuple[tuple[str, _FileStamp], ...]
 
 
+# Smaller files fit in a single read by the synchronous loader.
+_MIN_PREFETCH_BYTES = 64 * 1024
+# Limit each queue independently. Encrypted source bytes and private layers can coexist.
+PREFETCH_BUDGET_BYTES = 128 << 20
+
+
 class _LayerRead(NamedTuple):
     stamp: _FileStamp
     future: Future[Sdf.Layer | None]
 
 
 _pending: ContextVar[dict[str, _LayerRead] | None] = ContextVar("pending_asset_layer", default=None)
+_digests: ContextVar[dict[str, Future[tuple[bytes, str] | None]] | None] = ContextVar("asset_digests", default=None)
 
 
 def resolve_asset_paths(stage, directory):
@@ -109,6 +117,53 @@ def attach_reference(stage, prim_path, usd_path):
             if spec and (prefix == path or not spec.nameChildren):
                 stage.RemovePrim(prefix)
         raise
+
+
+def _digest(path, size):
+    try:
+        with open(path, "rb") as file:
+            data = file.read(size)
+    except OSError:
+        return None
+    return data, hashlib.md5(data).hexdigest()
+
+
+@contextmanager
+def prefetch_digests(paths, *, budget=PREFETCH_BUDGET_BYTES):
+    """Overlap hashing encrypted assets with initial loading. Keep only bounded source bytes."""
+    pending = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for path in paths:
+            if path in pending:
+                continue
+            stamp = _stamp(path)
+            if stamp is not None and _MIN_PREFETCH_BYTES <= stamp.size <= budget:
+                try:
+                    pending[path] = pool.submit(_digest, path, stamp.size)
+                except RuntimeError:
+                    # A process at its thread limit can still load the remaining files synchronously.
+                    break
+                budget -= stamp.size
+        token = _digests.set(pending)
+        try:
+            yield
+        finally:
+            _digests.reset(token)
+            for task in pending.values():
+                task.cancel()
+
+
+def checked_digest(path, file):
+    """Reuse a worker's result only for an exact match with the file opened by the loader."""
+    pending = _digests.get()
+    if pending and path in pending:
+        result = pending[path].result()
+        if result is not None:
+            data, digest = result
+            if file.read(len(data) + 1) == data:
+                return digest
+            file.seek(0)
+    return None
 
 
 def _read(path: str) -> Sdf.Layer | None:
@@ -260,3 +315,46 @@ def can_reuse_binary_layer(stage):
         and binary is not None
         and binary.CanRead(layer.realPath)
     )
+
+
+def flatten_file(source, target, directory):
+    from pxr import Usd
+
+    return _flatten(Usd.Stage.Open(source), target, directory)
+
+
+def _flatten(stage, target, directory):
+    from pxr import UsdPhysics
+
+    if directory is not None:
+        resolve_asset_paths(stage, directory)
+        for prim in stage.Traverse():
+            # Even an absent API must get the original explicit removal opinion.
+            prim.RemoveAPI(UsdPhysics.ArticulationRootAPI)
+    return stage.Export(target)
+
+
+def prepare_layer(source, target, directory, version, early):
+    from pxr import Sdf, Usd
+    from og_newton_runtime.assets import read_layout
+
+    if Usd.GetVersion() != version:
+        return False, None
+    if early:
+        # A provisional request must not resolve external composition arcs.
+        binary = Sdf.FileFormat.FindById("usdc")
+        if not binary or not binary.CanRead(source):
+            return False, None
+        layer = Sdf.Layer.FindOrOpen(source)
+        if not layer or any(layer.GetCompositionAssetDependencies()):
+            return False, None
+
+    stage = Usd.Stage.Open(source)
+    if not stage:
+        return False, None
+    layout = None
+    if early and not stage.GetRootLayer().dirty and stage.GetSessionLayer().empty and not stage.GetCompositionErrors():
+        root = stage.GetDefaultPrim()
+        if root:
+            layout = read_layout(root)
+    return _flatten(stage, target, directory), layout

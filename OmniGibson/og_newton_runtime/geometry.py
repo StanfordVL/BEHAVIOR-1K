@@ -5,6 +5,7 @@ vertices during processing, so its processed topology is kept separately for
 volume calculations. Never substitute one representation for the other.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,15 +30,20 @@ class Triangles:
         )
 
 
-def read_triangles(prim, max_bytes):
+def read_triangles(prim, max_bytes, topology=None):
     """Read one default-time triangle mesh. Decline unsupported data before any processing."""
-    if prim.GetTypeName() != "Mesh":
+    if prim is not None and prim.GetTypeName() != "Mesh":
         return None
-    counts = np.asarray(prim.GetAttribute("faceVertexCounts").Get())
+    if topology is not None:
+        counts, points, indices = topology.counts, topology.points, topology.indices
+    elif prim is not None:
+        counts = np.asarray(prim.GetAttribute("faceVertexCounts").Get())
+        points = np.asarray(prim.GetAttribute("points").Get())
+        indices = np.asarray(prim.GetAttribute("faceVertexIndices").Get())
+    else:
+        return None
     if counts.dtype != np.int32 or counts.ndim != 1 or not counts.size or not (counts == 3).all():
         return None
-    points = np.asarray(prim.GetAttribute("points").Get())
-    indices = np.asarray(prim.GetAttribute("faceVertexIndices").Get())
     if not (
         points.dtype == np.float32
         and points.ndim == 2
@@ -48,7 +54,8 @@ def read_triangles(prim, max_bytes):
         and points.nbytes + indices.nbytes <= max_bytes
     ):
         return None
-    # A change to the merge tolerance also invalidates a cached volume.
+    # Capture the caller's tolerance. CPU workers need only NumPy and must
+    # not pick up a different process's global Trimesh settings.
     import trimesh
 
     digits = trimesh.util.decimal_to_digits(trimesh.constants.tol.merge)
@@ -72,8 +79,8 @@ class CollisionGeometry:
     def center_mass(self):
         return np.frombuffer(self.center, dtype=np.float64).copy()
 
-    def matches(self, prim):
-        return self.source == read_triangles(prim, len(self.source.points) + len(self.source.indices))
+    def matches(self, prim, topology=None):
+        return self.source == read_triangles(prim, len(self.source.points) + len(self.source.indices), topology)
 
     def world_volume(self, transform):
         """Measure the processed triangles without creating another full mesh."""
@@ -172,6 +179,10 @@ def _prepare_collision(source):
     return CollisionGeometry(source, points.tobytes(), triangles.tobytes(), volume, center.tobytes())
 
 
+def _prepare_object(sources):
+    return tuple(_prepare_collision(source) for source in sources)
+
+
 # Bound dictionary overhead and retained buffers separately. One large input
 # can expand to both the original and the processed triangle representation.
 _MAX_MESH_ENTRIES = 8192
@@ -187,9 +198,48 @@ class CollisionGeometryPool:
         self._limit = min(max_bytes, _MAX_SOURCE_BYTES)
         self._remaining = max_bytes
         self._items = {}
+        self._pending = {}
 
-    def read(self, prim):
-        source = read_triangles(prim, self._limit)
+    @contextmanager
+    def scene(self, inputs, workers):
+        """Retain results only until the last ordered object has been loaded."""
+        try:
+            if workers is not None:
+                self.dispatch(inputs, workers)
+            yield
+        finally:
+            self._pending.clear()
+
+    def dispatch(self, inputs, workers):
+        """Issue one job per object with new triangle inputs. Publish only on read()."""
+        remaining = self._remaining
+        capacity = self._max_entries - len(self._items)
+        for item in inputs:
+            sources = {}
+            for mesh in item.meshes.values():
+                if capacity <= 0:
+                    break
+                source = read_triangles(None, min(remaining, self._limit), mesh)
+                if (
+                    source is not None
+                    and source not in self._items
+                    and source not in self._pending
+                    and source not in sources
+                ):
+                    sources[source] = None
+                    remaining -= len(source.points) + len(source.indices)
+                    capacity -= 1
+            if not sources:
+                continue
+            try:
+                future = workers.submit_geometry(tuple(sources))
+            except (OSError, RuntimeError):
+                break
+            for i, source in enumerate(sources):
+                self._pending[source] = future, i
+
+    def read(self, prim, topology=None):
+        source = read_triangles(prim, self._limit, topology)
         if source is None:
             return None
         known = self._items.get(source)
@@ -197,7 +247,16 @@ class CollisionGeometryPool:
             return known
         if len(self._items) >= self._max_entries or len(source.points) + len(source.indices) > self._remaining:
             return None
-        data = _prepare_collision(source)
+        pending = self._pending.pop(source, None)
+        if pending is None:
+            data = _prepare_collision(source)
+        else:
+            future, index = pending
+            try:
+                data = future.result()[index]
+            except Exception:
+                # Re-run in order so input errors surface at the same object.
+                data = _prepare_collision(source)
         if data is None or data.size > self._remaining:
             return None
         self._items[source] = data

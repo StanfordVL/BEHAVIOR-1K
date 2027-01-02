@@ -4,7 +4,7 @@ import tempfile
 from abc import ABCMeta
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -51,8 +51,14 @@ from omnigibson.utils.vision_utils import add_semantic_label
 
 # Base classes are fixed when importing OmniGibson. Check the actual
 # backend on load, after the application has configured its macros.
-from omnigibson.usd import NATIVE_ASSETS as _NATIVE_ASSETS
+from omnigibson.usd import NATIVE_ASSETS as _NATIVE_ASSETS, get_asset_importer
 
+
+if TYPE_CHECKING:
+    from pxr import Usd
+
+    from og_newton_runtime.assets import AssetLayout
+    from og_newton_runtime.exports import LayerJob
 
 if TYPE_CHECKING or _NATIVE_ASSETS:
     from omnigibson.objects.newton_entity import NewtonEntity as _EntityBase
@@ -98,6 +104,7 @@ class _PreparedUSD:
     scale: th.Tensor | None
     kinematic_only: bool
     articulated_prefix: bool
+    articulated: bool | None
 
 
 # Multiple instances can reference the same private USD. Always compare the
@@ -105,8 +112,10 @@ class _PreparedUSD:
 _PREPARED_USDS: dict[tuple, _PreparedUSD] = {}
 
 
-def _prepared_reference(obj, key, digest):
-    entry = _PREPARED_USDS.get(key)
+def _prepared_reference(obj, key, digest, exports):
+    entry = exports.pending_references.get(key) if exports is not None else None
+    if entry is None:
+        entry = _PREPARED_USDS.get(key)
     prebuilt = vars(obj).pop("_prebuilt_asset", None)
     if entry is None and prebuilt is not None:
         # Prebuild may have resolved kinematic_only and the articulated prefix.
@@ -123,20 +132,51 @@ def _prepared_reference(obj, key, digest):
     return entry
 
 
-def _open_private_layer(obj, usd_path, directory):
-    """Path-based hooks need the saved, reopened layer, including their own corrections."""
+@dataclass(frozen=True, slots=True)
+class _LayerInput:
+    """An opened stage or a verified worker preview, with its composition dependencies."""
+
+    stage: "Usd.Stage | None" = None
+    directory: str | None = None
+    preview: "tuple[AssetLayout, LayerJob] | None" = None
+    dependencies: LayerStamps | None = ()
+
+
+def _open_private_layer(obj, usd_path, directory, exports):
+    """Keep path-based hooks on their saved input and delegate only pristine datasets."""
     from og_newton_runtime.layers import can_reuse_binary_layer, resolve_asset_paths
 
-    stage = lazy.pxr.Usd.Stage.Open(usd_path)
-    resolve_asset_paths(stage, directory)
-    reuse = (
+    backend = og.require_simulator().physics_backend
+    standard = (
         _NATIVE_ASSETS
         and getattr(obj._preapply_articulation_root, "__func__", None) is USDObject._preapply_articulation_root
-        and can_reuse_binary_layer(stage)
     )
-    stage.Save()
-    inputs = composition_inputs(stage)
-    return (stage if reuse and not stage.GetRootLayer().dirty else None), inputs
+    equivalent = getattr(backend, "physics_equivalent", False)
+    eligible = (
+        exports
+        and standard
+        and obj._can_reuse_prebuild()
+        and get_asset_importer() is not None
+        and obj.prim_type == PrimType.RIGID
+    )
+    # Deriving a scale from ig:nativeBB requires the live default prim.
+    needs_bounds = obj._load_config.get("bounding_box") is not None and obj._load_config.get("scale") is None
+    if eligible and equivalent and not needs_bounds:
+        preview = exports.take_layout(usd_path, directory)
+        if preview is not None:
+            return _LayerInput(directory=directory, preview=preview)
+
+    stage = lazy.pxr.Usd.Stage.Open(usd_path)
+    if eligible and not stage.GetRootLayer().dirty and can_reuse_binary_layer(stage):
+        return _LayerInput(stage, directory)
+
+    resolve_asset_paths(stage, directory)
+    reuse = standard and can_reuse_binary_layer(stage)
+    if not (reuse and equivalent and obj._can_reuse_prebuild()):
+        stage.Save()
+        if not reuse or stage.GetRootLayer().dirty:
+            return _LayerInput(dependencies=composition_inputs(stage))
+    return _LayerInput(stage)
 
 
 def _as_key(value):
@@ -315,7 +355,7 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
         # Update init info for this
         self._init_info["args"]["name"] = self.name
 
-    def _prepare_to_load(self):
+    def _prepare_to_load(self, *, exports=None):
         """Prepare to load the USD by decrypting, correcting paths, checking hashes, and
         pre-applying ArticulationRootAPI at the correct location."""
         usd_path = self._usd_path
@@ -324,8 +364,9 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
         source_hash = self.check_hash(source_path)
 
         key = self._prepare_to_load_cache_key(source_path)
-        cached = _prepared_reference(self, key, source_hash)
+        cached = _prepared_reference(self, key, source_hash, exports)
         if cached is not None:
+            self._native_articulation = cached.articulated
             if cached.scale is not None:
                 self._load_config["scale"] = cached.scale.clone()
             self._load_config["kinematic_only"] = cached.kinematic_only
@@ -334,35 +375,44 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
             return cached.path
 
         relative_prim_path = self._relative_prim_path
-        side_stage = None
-        dependencies = None
+        layer = _LayerInput(dependencies=None)
         if self._encrypted:
             basename = os.path.basename(usd_path)
             tempdir_path = tempfile.mkdtemp(basename, dir=og.tempdir)
             usd_path = os.path.join(tempdir_path, f"{basename}.usd")
             decrypt_file(source_path, usd_path)
-            side_stage, dependencies = _open_private_layer(self, usd_path, os.path.dirname(source_path))
+            layer = _open_private_layer(self, usd_path, os.path.dirname(source_path), exports)
         elif getattr(self._preapply_articulation_root, "__func__", None) is USDObject._preapply_articulation_root:
-            side_stage = _open_source_stage(self, usd_path)
-            if side_stage is not None:
-                dependencies = composition_inputs(side_stage)
+            stage = _open_source_stage(self, usd_path)
+            if stage is not None:
+                layer = _LayerInput(stage, dependencies=composition_inputs(stage))
 
-        if side_stage is None:
-            usd_path = self._preapply_articulation_root(usd_path)
+        prepared = layer.stage is not None or layer.preview is not None
+        if prepared:
+            usd_path = self._preapply_articulation_root(usd_path, layer=layer, exports=exports)
         else:
-            usd_path = self._preapply_articulation_root(usd_path, stage=side_stage)
+            usd_path = self._preapply_articulation_root(usd_path)
 
-        revision = layer_stamp(usd_path)
-        if revision is None or dependencies is None:
+        if layer.dependencies is None:
             return usd_path
+        if exports is not None and usd_path in exports:
+            cache = exports.pending_references
+            inputs = layer.dependencies
+        else:
+            cache = _PREPARED_USDS
+            revision = layer_stamp(usd_path)
+            if revision is None:
+                return usd_path
+            inputs = ((usd_path, revision), *layer.dependencies)
         scale = self._load_config.get("scale")
-        _PREPARED_USDS[key] = _PreparedUSD(
+        cache[key] = _PreparedUSD(
             path=usd_path,
             source_hash=source_hash,
-            layers=((usd_path, revision), *dependencies),
-            reuse_after_prebuild=self._encrypted and side_stage is not None,
+            layers=inputs,
+            reuse_after_prebuild=self._encrypted and prepared,
             scale=scale.clone() if isinstance(scale, th.Tensor) else None,
             kinematic_only=self._load_config["kinematic_only"],
+            articulated=getattr(self, "_native_articulation", None),
             articulated_prefix=self._relative_prim_path != relative_prim_path,
         )
         return usd_path
@@ -393,6 +443,7 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
             self._relative_prim_path.startswith("/controllable"),
             self._relative_prim_path.startswith("/articulated__"),
             type(sim.physics_backend),
+            get_asset_importer() is not None,
             str(sim.device),
         )
 
@@ -438,38 +489,56 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
         topology = read_topology(default_prim, source=True)
         return topology.movable, topology.fixed, topology.has_attachment, default_prim.GetChild(topology.root)
 
-    def _preapply_articulation_root(self, usd_path, *, stage=None):
+    def _preapply_articulation_root(self, usd_path, *, layer=None, exports=None):
         """
         Opens @usd_path if necessary, strips any existing ArticulationRootAPI, determines the correct prim to
         carry it, applies it there, and returns a path to the modified USD written to a temp file.
         """
         sim = og.require_simulator()
-        if stage is None:
-            stage = _open_source_stage(self, usd_path)
-        if stage is None:
-            raise ValueError(f"Could not open USD asset {usd_path}")
-        default_prim = stage.GetDefaultPrim()
-        self._apply_usd_hotfixes(stage, default_prim)
-        for p in cast(Iterable, stage.Traverse()):
-            p.RemoveAPI(lazy.pxr.UsdPhysics.ArticulationRootAPI)
-            sim.physics_backend.strip_articulation_schemas(p)
-        n_joints, n_fixed_joints, has_attachment, root_link = self._source_topology(default_prim)
+        if layer is None:
+            layer = _LayerInput(_open_source_stage(self, usd_path))
+        stage = layer.stage
+        layout, prepared = layer.preview or (None, None)
+        default_prim = root_link = None
+        if layout is None:
+            if stage is None:
+                raise ValueError(f"Could not open USD asset {usd_path}")
+            default_prim = stage.GetDefaultPrim()
+            self._apply_usd_hotfixes(stage, default_prim)
+            if layer.directory is None:
+                for p in cast(Iterable, stage.Traverse()):
+                    p.RemoveAPI(lazy.pxr.UsdPhysics.ArticulationRootAPI)
+                    sim.physics_backend.strip_articulation_schemas(p)
+
+        native = get_asset_importer() is not None and self.prim_type == PrimType.RIGID
+        if native:
+            from og_newton_runtime.assets import read_layout
+
+            if layout is None:
+                layout = read_layout(default_prim)
+            n_joints, n_fixed_joints, has_attachment = layout.movable, layout.fixed, layout.has_attachment
+        else:
+            n_joints, n_fixed_joints, has_attachment, root_link = self._source_topology(default_prim)
+
         kinematic_only = _resolve_kinematic_mode(self, default_prim, n_joints, n_fixed_joints, has_attachment)
         if self.fixed_base and not kinematic_only:
-            if not default_prim or not root_link:
-                raise ValueError(f"Missing fixed base for {usd_path}")
-            create_joint(
-                prim_path=f"{default_prim.GetPath()}/rootJoint",
-                joint_type="FixedJoint",
-                body1=f"{root_link.GetPath()}",
-                stage=stage,
-            )
+            if not native:
+                if not default_prim or not root_link:
+                    raise ValueError(f"Missing fixed base for {usd_path}")
+                create_joint(
+                    prim_path=f"{default_prim.GetPath()}/rootJoint",
+                    joint_type="FixedJoint",
+                    body1=f"{root_link.GetPath()}",
+                    stage=stage,
+                )
             n_fixed_joints += 1
 
         articulated = not kinematic_only and n_joints + n_fixed_joints > 0
         if articulated and not self._relative_prim_path.startswith("/controllable"):
             self._relative_prim_path = f"/articulated__{self.name}"
-        if articulated:
+        if native:
+            self._native_articulation = articulated
+        elif articulated:
             articulation_root_prim = default_prim if self.fixed_base else root_link
             lazy.pxr.UsdPhysics.ArticulationRootAPI.Apply(articulation_root_prim)
             sim.physics_backend.apply_articulation_schemas(
@@ -478,7 +547,41 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
 
         basename = os.path.basename(usd_path)
         target = os.path.join(tempfile.mkdtemp(basename, dir=og.tempdir), basename)
+        # Text layers require a verified binary round trip on the scene thread.
+        if exports is not None and not (_NATIVE_ASSETS and target.endswith(".usda")):
+            if exports.submit(stage, target, directory=layer.directory, prepared=prepared):
+                return target
         return export_reference(stage, target, binary_copy=_NATIVE_ASSETS)
+
+    def _publish_articulation(self, root_link):
+        """Mirror the root selected at preparation for public stage queries and edits."""
+        sim, root = og.require_simulator(), self.prim
+        if not root:
+            raise RuntimeError("Articulation publication requires an attached object")
+        link = root.GetChild(root_link)
+        if not link:
+            raise ValueError(f"Missing articulation link {root_link} below {self.prim_path}")
+        if self.fixed_base:
+            create_joint(
+                prim_path=f"{self.prim_path}/rootJoint",
+                joint_type="FixedJoint",
+                body1=str(link.GetPath()),
+                stage=root.GetStage(),
+            )
+        with sim.editing_usd():
+            target = root if self.fixed_base else link
+            schema = lazy.pxr.UsdPhysics.ArticulationRootAPI
+            if not target.HasAPI(schema):
+                schema.Apply(target)
+                # The old reference layer appended this role after existing link roles.
+                # A strong prepend in the scene would instead put it before the reference.
+                token = "PhysicsArticulationRootAPI"
+                spec = target.GetStage().GetEditTarget().GetPrimSpecForScenePath(target.GetPath())
+                edits = spec.GetInfo("apiSchemas")
+                if token in edits.prependedItems and target.GetAppliedSchemas()[-1] != token:
+                    edits.prependedItems = [name for name in edits.prependedItems if name != token]
+                    edits.appendedItems = [*edits.appendedItems, token]
+                    spec.SetInfo("apiSchemas", edits)
 
     def _can_reuse_prebuild(self) -> bool:
         """Opt in only for in-memory preparation with no path-based hooks or second-pass changes."""
@@ -489,16 +592,33 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
         Pre-build this object on an USD stage that is not loaded into Isaac Sim.
         This is useful for pre-compiling scene USDs, speeding up load times especially for parallel envs.
         """
+        self._add_prebuilt_reference(stage, self._prepare_reference())
+
+    def _prepare_reference(self, exports=None):
+        """Resolve this object's final path and configuration on the scene thread."""
         source = get_usd_source_path(self._usd_path, encrypted=self._encrypted)
         reuse = _NATIVE_ASSETS and self._encrypted and self._can_reuse_prebuild()
         input_key = self._prepare_to_load_cache_key(source) if reuse else None
-        usd_path = self._prepare_to_load()
+        usd_path = self._prepare_to_load() if exports is None else self._prepare_to_load(exports=exports)
+        pending = exports.pending_references.get(input_key) if exports is not None else None
+        return usd_path, input_key, pending
 
+    def _add_prebuilt_reference(self, stage, prepared):
+        usd_path, input_key, pending = prepared
         # The /World in the scene USD will be mapped to /World/scene_i in Isaac Sim.
         attach_reference(stage, "/World" + self._relative_prim_path, usd_path)
 
-        entry = _PREPARED_USDS.get(input_key) if input_key is not None else None
+        if input_key is None:
+            return
+        if pending is not None:
+            revision = layer_stamp(usd_path)
+            if revision is None or pending.path != usd_path:
+                return
+            _PREPARED_USDS[input_key] = replace(pending, layers=((usd_path, revision), *pending.layers))
+
+        entry = _PREPARED_USDS.get(input_key)
         if entry and entry.reuse_after_prebuild and entry.path == usd_path:
+            source = get_usd_source_path(self._usd_path, encrypted=self._encrypted)
             self._prebuilt_asset = self._prepare_to_load_cache_key(source), self._relative_prim_path, input_key
 
     def _load(self):
@@ -640,11 +760,17 @@ class USDObject(_EntityBase, Registerable, metaclass=ABCMeta):
             str: The actual digest, even if a saved object expected a different version.
         """
         # Hash the file to record the loaded asset's version
-        hash_md5 = hashlib.md5()
         with open(usd_path, "rb") as f:
-            for chunk in iter(lambda: f.read(65536), b""):
-                hash_md5.update(chunk)
-        file_hash = hash_md5.hexdigest()
+            file_hash = None
+            if _NATIVE_ASSETS:
+                from og_newton_runtime.layers import checked_digest
+
+                file_hash = checked_digest(usd_path, f)
+            if file_hash is None:
+                hash_md5 = hashlib.md5()
+                for chunk in iter(lambda: f.read(65536), b""):
+                    hash_md5.update(chunk)
+                file_hash = hash_md5.hexdigest()
 
         # If there is a file hash already in the init info, compare against it to see if the file has changed
         if self._expected_file_hash is not None:

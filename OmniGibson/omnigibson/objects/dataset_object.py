@@ -5,15 +5,16 @@ import random
 import torch as th
 
 import omnigibson as og
+from omnigibson.usd.stage import write_attribute
 import omnigibson.lazy as lazy
 import omnigibson.utils.transform_utils as T
 from omnigibson.macros import create_module_macros, gm
 from omnigibson.entities.dynamic import DynamicBodyAPI
 from omnigibson.objects.usd_object import USDObject, _as_key
 from omnigibson.utils.asset_utils import (
+    category_mass_density,
     check_minimum_behavior_1k_assets_version,
     get_all_object_category_models,
-    get_avg_category_specs,
     get_dataset_path,
 )
 from omnigibson.utils.constants import (
@@ -433,10 +434,9 @@ class DatasetObject(USDObject):
         category_density = None
         if self._load_config["dataset_name"] == "behavior-1k-assets":
             # Get the average mass/density for this object category
-            avg_specs = get_avg_category_specs()
-            if self.category in avg_specs:
-                category_mass = avg_specs[self.category]["mass"]
-                category_density = avg_specs[self.category]["density"]
+            values = category_mass_density(self.category)
+            if values is not None:
+                category_mass, category_density = values
             else:
                 log.warning(
                     f"Category {self.category} not found in average object specs! Defaulting to unit mass or density."
@@ -475,18 +475,19 @@ class DatasetObject(USDObject):
             #       the friction coefficient only accounts for static friction
             prismatic_joints, revolute_joints = _drive_joints(self.prim)
             with og.sim.editing_usd():
-                for prismatic_joint in prismatic_joints:
-                    prismatic_joint.GetAttribute("drive:linear:physics:type").Set("acceleration")
-                    prismatic_joint.GetAttribute("drive:linear:physics:damping").Set(DEFAULT_PRISMATIC_JOINT_DAMPING)
-                    prismatic_joint.GetAttribute("drive:linear:physics:stiffness").Set(0.0)
-                    prismatic_joint.GetAttribute("drive:linear:physics:targetPosition").Set(0.0)
-                    prismatic_joint.GetAttribute("drive:linear:physics:targetVelocity").Set(0.0)
-                for revolute_joint in revolute_joints:
-                    revolute_joint.GetAttribute("drive:angular:physics:type").Set("acceleration")
-                    revolute_joint.GetAttribute("drive:angular:physics:damping").Set(DEFAULT_REVOLUTE_JOINT_DAMPING)
-                    revolute_joint.GetAttribute("drive:angular:physics:stiffness").Set(0.0)
-                    revolute_joint.GetAttribute("drive:angular:physics:targetPosition").Set(0.0)
-                    revolute_joint.GetAttribute("drive:angular:physics:targetVelocity").Set(0.0)
+                for joints, axis, damping in (
+                    (prismatic_joints, "linear", DEFAULT_PRISMATIC_JOINT_DAMPING),
+                    (revolute_joints, "angular", DEFAULT_REVOLUTE_JOINT_DAMPING),
+                ):
+                    for joint in joints:
+                        for name, value in (
+                            ("type", "acceleration"),
+                            ("damping", damping),
+                            ("stiffness", 0.0),
+                            ("targetPosition", 0.0),
+                            ("targetVelocity", 0.0),
+                        ):
+                            write_attribute(joint.GetAttribute(f"drive:{axis}:physics:{name}"), value)
 
         elif self._prim_type == PrimType.CLOTH:
             if category_mass is not None:

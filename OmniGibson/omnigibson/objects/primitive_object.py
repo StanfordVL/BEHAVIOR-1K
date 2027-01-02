@@ -7,7 +7,7 @@ import omnigibson as og
 import omnigibson.lazy as lazy
 from omnigibson.objects.usd_object import USDObject
 from omnigibson.usd.geometry import set_mesh_color, set_mesh_opacity
-from omnigibson.usd.stage import require_prim
+from omnigibson.usd.stage import require_prim, write_attribute
 from omnigibson.utils.constants import PRIMITIVE_MESH_TYPES, PrimType
 from omnigibson.utils.python_utils import assert_valid_key
 from omnigibson.utils.ui_utils import create_module_logger
@@ -165,7 +165,7 @@ class PrimitiveObject(USDObject):
             )
         )
 
-    def _post_load(self):
+    def _configure_input_geometry(self):
         # Create a material and bind it to the visual geom. Purely visual, so only a render backend
         # that actually draws does anything here (this is also the only reason the step is deferred
         # to here rather than done in _prepare_to_load(): Kit's own create_pbr_material/bind_material
@@ -187,8 +187,7 @@ class PrimitiveObject(USDObject):
             if self._load_config["size"] is not None:
                 self.size = self._load_config["size"]
 
-        # This step might will perform cloth remeshing if self._prim_type == PrimType.CLOTH.
-        # Therefore, we need to apply size, radius, and height before this to scale the points properly.
+    def _post_load(self):
         super()._post_load()
 
         # Cloth primitive does not have collision meshes
@@ -267,7 +266,7 @@ class PrimitiveObject(USDObject):
                 else:
                     vals[:, :2] = vals[:, :2] * scaling_factor
                 # Set the value
-                attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v.tolist()) for v in vals]))
+                write_attribute(attr, lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v.tolist()) for v in vals]))
 
     @property
     def height(self):
@@ -305,7 +304,7 @@ class PrimitiveObject(USDObject):
                     vals = th.tensor(attr.Get()).double()
                     # Scale the z axis by the scaling factor
                     vals[:, 2] = vals[:, 2] * scaling_factor
-                    attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v) for v in vals.tolist()]))
+                    write_attribute(attr, lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v) for v in vals.tolist()]))
                 self._write_mesh_extent(geom)
 
     @property
@@ -344,7 +343,7 @@ class PrimitiveObject(USDObject):
                 for attr in (geom.GetPointsAttr(), geom.GetNormalsAttr()):
                     # Scale all three axes by the scaling factor
                     vals = th.tensor(attr.Get()).double() * scaling_factor
-                    attr.Set(lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v.tolist()) for v in vals]))
+                    write_attribute(attr, lazy.pxr.Vt.Vec3fArray([lazy.pxr.Gf.Vec3f(*v.tolist()) for v in vals]))
                 self._write_mesh_extent(geom)
 
     def _dump_state(self):

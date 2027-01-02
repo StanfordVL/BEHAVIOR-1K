@@ -18,7 +18,7 @@ import omnigibson.utils.transform_utils_np as NT
 from omnigibson.utils.backend_utils import _compute_backend as cb
 from omnigibson.utils.backend_utils import add_compute_function
 from omnigibson.macros import gm
-from omnigibson.usd import NATIVE_ASSETS
+from omnigibson.usd import NATIVE_ASSETS, get_asset_importer
 from omnigibson.utils.constants import PRIMITIVE_MESH_TYPES, JointType, PrimType
 from omnigibson.utils.numpy_utils import vtarray_to_torch
 from omnigibson.utils.python_utils import assert_valid_key, torch_compile
@@ -409,8 +409,9 @@ def create_joint(
     Returns:
         Usd.Prim: Created joint prim
     """
-    with og.sim.editing_usd(stage=stage):
-        current_stage = stage or og.sim.stage
+    sim = og.require_simulator()
+    with sim.editing_usd(stage=stage):
+        current_stage = stage or sim.stage
         # Make sure we have valid joint_type
         assert JointType.is_valid(joint_type=joint_type), f"Invalid joint specified for creation: {joint_type}"
 
@@ -433,46 +434,41 @@ def create_joint(
         # Get the prim pointed to at this path
         joint_prim = current_stage.GetPrimAtPath(prim_path)
 
-    og.sim.physics_backend.apply_joint_schemas(joint_prim)
+    sim.physics_backend.apply_joint_schemas(joint_prim)
 
     # We need to step rendering once to auto-fill the local pose before overwriting it.
     # Note that for some reason, if multi_gpu is used, this line will crash if create_joint is called during on_contact
     # callback, e.g. when an attachment joint is being created due to contacts.
     # TODO(#2082): Is this necessary? Can it be removed altogether or replaced with a refresh?
     if stage is None:
-        og.sim.render()
+        sim.render()
 
-    with og.sim.editing_usd(stage=stage):
-        if joint_frame_in_parent_frame_pos is not None:
-            joint_prim.GetAttribute("physics:localPos0").Set(
-                lazy.pxr.Gf.Vec3f(*joint_frame_in_parent_frame_pos.tolist())
-            )
-        if joint_frame_in_parent_frame_quat is not None:
-            joint_prim.GetAttribute("physics:localRot0").Set(
-                lazy.pxr.Gf.Quatf(*joint_frame_in_parent_frame_quat[[3, 0, 1, 2]].tolist())
-            )
-        if joint_frame_in_child_frame_pos is not None:
-            joint_prim.GetAttribute("physics:localPos1").Set(
-                lazy.pxr.Gf.Vec3f(*joint_frame_in_child_frame_pos.tolist())
-            )
-        if joint_frame_in_child_frame_quat is not None:
-            joint_prim.GetAttribute("physics:localRot1").Set(
-                lazy.pxr.Gf.Quatf(*joint_frame_in_child_frame_quat[[3, 0, 1, 2]].tolist())
-            )
-
-        if break_force is not None:
-            joint_prim.GetAttribute("physics:breakForce").Set(break_force)
-        if break_torque is not None:
-            joint_prim.GetAttribute("physics:breakTorque").Set(break_torque)
-
-        # Possibly (un-/)enable this joint
-        joint_prim.GetAttribute("physics:jointEnabled").Set(enabled)
-
-        # Possibly exclude this joint from the articulation
-        joint_prim.GetAttribute("physics:excludeFromArticulation").Set(exclude_from_articulation)
+    values = {}
+    for i, (pos, quat) in enumerate(
+        (
+            (joint_frame_in_parent_frame_pos, joint_frame_in_parent_frame_quat),
+            (joint_frame_in_child_frame_pos, joint_frame_in_child_frame_quat),
+        )
+    ):
+        if pos is not None:
+            values[f"physics:localPos{i}"] = lazy.pxr.Gf.Vec3f(*pos.tolist())
+        if quat is not None:
+            values[f"physics:localRot{i}"] = lazy.pxr.Gf.Quatf(*quat[[3, 0, 1, 2]].tolist())
+    if break_force is not None:
+        values["physics:breakForce"] = break_force
+    if break_torque is not None:
+        values["physics:breakTorque"] = break_torque
+    values["physics:jointEnabled"] = enabled
+    values["physics:excludeFromArticulation"] = exclude_from_articulation
+    with sim.editing_usd(stage=stage):
+        for key, value in values.items():
+            joint_prim.GetAttribute(key).Set(value)
+    importer = get_asset_importer(current_stage)
+    if importer is not None and body0 and body1:
+        importer.attach(str(prim_path), str(body0), str(body1), joint_type == JointType.JOINT_SPHERICAL, values)
 
     # Update handles to include the new joint
-    og.sim.update_handles()
+    sim.update_handles()
 
     # Return this joint
     return joint_prim
@@ -813,6 +809,17 @@ class RigidBodyViewAPI:
         mesh_id_list = [0] * len(cls._PATH_TO_IDX)
         vertex_count_list = [0] * len(cls._PATH_TO_IDX)
         rows, links = [], []
+        if (
+            reuse_meshes
+            and not previous
+            and not sim.currently_stepping
+            and getattr(sim.physics_backend, "physics_equivalent", False)
+            and th.get_default_dtype() == th.float32
+            and not th.is_autocast_enabled("cuda")
+        ):
+            from omnigibson.usd.geometry import prepare_link_meshes
+
+            prepare_link_meshes(link_by_idx.values())
         for idx, link in link_by_idx.items():
             data = link.collision_mesh_cpu_data
             if data is not None:
@@ -2067,7 +2074,23 @@ class CollisionAPI:
         cls.ACTIVE_COLLISION_GROUPS = {}
 
 
-def setup_collision_apis(prim):
+def ensure_collision_schemas(prim):
+    """Establish collision roles before importing a procedurally created mesh."""
+    # Create / get CollisionAPI reference
+    collision_api = ensure_usd_api(prim, lazy.pxr.UsdPhysics.CollisionAPI)
+    backend = og.require_simulator().physics_backend
+    backend.apply_collision_schemas(prim)
+    engine_collision_api = backend.get_collision_api(prim)
+    mesh_collision_api = (
+        ensure_usd_api(prim, lazy.pxr.UsdPhysics.MeshCollisionAPI)
+        if prim.GetPrimTypeInfo().GetTypeName() == "Mesh"
+        else None
+    )
+
+    return collision_api, engine_collision_api, mesh_collision_api
+
+
+def setup_collision_apis(prim, *, schemas=None):
     """
     Apply collision-related physics APIs to a USD prim. This should be called for prims
     that are identified as collision meshes (e.g. those appearing under a "collisions" scope prim).
@@ -2082,21 +2105,14 @@ def setup_collision_apis(prim):
 
     Args:
         prim: The USD prim to set up collision APIs on.
+        schemas: Optional result of ensure_collision_schemas for an already registered shape.
 
     Returns:
         tuple: (collision_api, engine_collision_api, mesh_collision_api) where engine_collision_api
             is None for a backend with no collider API of its own, and mesh_collision_api may be
             None for non-mesh prims.
     """
-    # Create / get CollisionAPI reference
-    collision_api = ensure_usd_api(prim, lazy.pxr.UsdPhysics.CollisionAPI)
-    og.sim.physics_backend.apply_collision_schemas(prim)
-    engine_collision_api = og.sim.physics_backend.get_collision_api(prim)
-    mesh_collision_api = (
-        ensure_usd_api(prim, lazy.pxr.UsdPhysics.MeshCollisionAPI)
-        if prim.GetPrimTypeInfo().GetTypeName() == "Mesh"
-        else None
-    )
+    collision_api, engine_collision_api, mesh_collision_api = schemas or ensure_collision_schemas(prim)
 
     # Optionally add mesh collision API if this is a mesh
     if mesh_collision_api is not None:
@@ -2105,7 +2121,9 @@ def setup_collision_apis(prim):
 
     with og.sim.editing_usd():
         # Set collision enabled based on global setting
-        collision_api.GetCollisionEnabledAttr().Set(not gm.VISUAL_ONLY)
+        from omnigibson.usd.stage import write_attribute
+
+        write_attribute(collision_api.GetCollisionEnabledAttr(), not gm.VISUAL_ONLY)
 
     return collision_api, engine_collision_api, mesh_collision_api
 
@@ -2140,7 +2158,9 @@ def apply_collision_approximation(prim, mesh_collision_api, approximation_type):
     og.sim.physics_backend.configure_collision_approximation(prim, approximation_type)
 
     with og.sim.editing_usd():
-        mesh_collision_api.GetApproximationAttr().Set(approximation_type)
+        from omnigibson.usd.stage import write_attribute
+
+        write_attribute(mesh_collision_api.GetApproximationAttr(), approximation_type)
 
 
 def get_world_pose(prim_path):
@@ -3205,6 +3225,26 @@ def fan_triangulate_faces(face_vertex_counts, face_indices):
     return face_indices[th.from_numpy(corners)].to(th.int)
 
 
+def imported_topology(prim):
+    """Only the simulation stage owns live input records. Side stages may reuse the same paths."""
+    importer = get_asset_importer(prim.GetStage())
+    if importer is None:
+        return None
+    return importer.mesh(str(prim.GetPath()))
+
+
+def mesh_arrays(prim):
+    """Return private tensors in original USD point and corner order."""
+    topology = imported_topology(prim)
+    if topology is not None:
+        return tuple(th.tensor(array) for array in topology)
+    return (
+        vtarray_to_torch(prim.GetAttribute("points").Get(), dtype=th.float32),
+        vtarray_to_torch(prim.GetAttribute("faceVertexIndices").Get(), dtype=th.int),
+        vtarray_to_torch(prim.GetAttribute("faceVertexCounts").Get(), dtype=th.int),
+    )
+
+
 def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texcoord=True):
     """
     Generates trimesh mesh from @mesh_prim if mesh_type is "Mesh"
@@ -3220,9 +3260,7 @@ def mesh_prim_mesh_to_trimesh_mesh(mesh_prim, include_normals=True, include_texc
     """
     mesh_type = mesh_prim.GetPrimTypeInfo().GetTypeName()
     assert mesh_type == "Mesh", f"Expected mesh prim to have type Mesh, got {mesh_type}"
-    face_vertex_counts = vtarray_to_torch(mesh_prim.GetAttribute("faceVertexCounts").Get(), dtype=th.int)
-    vertices = vtarray_to_torch(mesh_prim.GetAttribute("points").Get())
-    face_indices = vtarray_to_torch(mesh_prim.GetAttribute("faceVertexIndices").Get(), dtype=th.int)
+    vertices, face_indices, face_vertex_counts = mesh_arrays(mesh_prim)
 
     faces = fan_triangulate_faces(face_vertex_counts, face_indices).numpy()
 
@@ -3360,8 +3398,14 @@ def _mesh_geometry_key(mesh_prim):
     mesh_type = mesh_prim.GetTypeName()
     if mesh_type == "Mesh":
         digest = hashlib.blake2b(digest_size=20)
-        for name in ("faceVertexCounts", "points", "faceVertexIndices"):
-            value = mesh_prim.GetAttribute(name).Get()
+        topology = imported_topology(mesh_prim)
+        for name, value in zip(
+            ("faceVertexCounts", "points", "faceVertexIndices"),
+            (topology.counts, topology.points, topology.indices) if topology is not None else (None, None, None),
+            strict=True,
+        ):
+            if value is None:
+                value = mesh_prim.GetAttribute(name).Get()
             if value is None:
                 return None
             array = np.array(value)
@@ -3825,29 +3869,38 @@ class PhysicsMaterial:
             else lazy.pxr.UsdPhysics.MaterialAPI.Apply(self.prim)
         )
         if static_friction is not None:
-            self.set_static_friction(static_friction)
+            self._material_api.CreateStaticFrictionAttr().Set(static_friction)
         if dynamic_friction is not None:
-            self.set_dynamic_friction(dynamic_friction)
+            self._material_api.CreateDynamicFrictionAttr().Set(dynamic_friction)
         if restitution is not None:
-            self.set_restitution(restitution)
+            self._material_api.CreateRestitutionAttr().Set(restitution)
+        self._publish(static_friction=static_friction, dynamic_friction=dynamic_friction, restitution=restitution)
+
+    def _publish(self, **values):
+        importer = get_asset_importer(self.prim.GetStage())
+        if importer is not None:
+            importer.material(self.prim, **values)
 
     def get_static_friction(self):
         return self._material_api.GetStaticFrictionAttr().Get()
 
     def set_static_friction(self, friction):
         self._material_api.CreateStaticFrictionAttr().Set(friction)
+        self._publish(static_friction=friction)
 
     def get_dynamic_friction(self):
         return self._material_api.GetDynamicFrictionAttr().Get()
 
     def set_dynamic_friction(self, friction):
         self._material_api.CreateDynamicFrictionAttr().Set(friction)
+        self._publish(dynamic_friction=friction)
 
     def get_restitution(self):
         return self._material_api.GetRestitutionAttr().Get()
 
     def set_restitution(self, restitution):
         self._material_api.CreateRestitutionAttr().Set(restitution)
+        self._publish(restitution=restitution)
 
 
 def activate_prim_and_children(prim_path):
