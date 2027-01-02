@@ -44,10 +44,14 @@ a call that previously entered through one of those modules.
 | `GeomPrim`, `ClothPrim` | `usd/geometry.py`, `usd/rigid.py` and `usd/cloth.py` | Imported shapes or a cloth particle range |
 | `MaterialPrim` and its subclasses | `usd/surface.py` reads preset inputs. `usd/material.py` implements editable materials. | Material inputs for headless fluid color |
 
-`EntityState` owns the name, initialization and serialized state. It has no stage
-reference or loading callbacks. Transforms and joints share this state and the `UsdProperties`
-editing API, which validates the relative path. The native path binds a stage address during import. The legacy `BasePrim` overrides
-loading and removal to keep a persistent USD node for explicitly requested handles.
+`EntityState` owns scene membership, initialization and serialization. During
+loading it makes the scene available to callbacks and defers publication of
+physics views until setup succeeds. If a callback fails, the entity releases
+its bindings and can retry without deleting a pre-existing scene node.
+
+`UsdProperties` resolves the stage address, checks its validity and provides
+the public attribute and property editors. A native entity borrows the node
+during setup. The legacy `BasePrim` keeps it for explicit editing and rendering.
 
 A joint and its owning articulation each hold their own view. Reads check the address before
 using a bound view. Detaching a binding releases its view even if another object later reuses the

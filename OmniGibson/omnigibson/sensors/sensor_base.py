@@ -8,7 +8,7 @@ from omnigibson.utils.gym_utils import GymObservable
 from omnigibson.utils.python_utils import Registerable, assert_valid_key, classproperty
 
 if TYPE_CHECKING or NATIVE_ASSETS:
-    from omnigibson.objects.newton_entity import SpatialEntity as _SensorBase
+    from omnigibson.usd.transform import TransformAPI as _SensorBase
 else:
     from omnigibson.usd.handles import XFormPrim as _SensorBase
 

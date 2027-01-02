@@ -18,31 +18,22 @@ from omnigibson.entities.dynamic import DynamicBodyAPI
 from omnigibson.entities.kinematic import KinematicBodyAPI
 from omnigibson.entities.rigid import RigidBodyAPI
 from omnigibson.usd.cloth import ClothAPI
-from omnigibson.usd.entity import bind_address, import_entity
+from omnigibson.entities.state import bind_scene, import_entity
 from omnigibson.usd.transform import TransformAPI
 from omnigibson.utils.constants import PrimType
 
 
 class SpatialEntity(TransformAPI):
-    """A standalone transform for sensors and other spatial clients."""
+    """Standalone transform retained for saved construction records."""
 
 
 class NewtonDynamicLink(DynamicBodyAPI):
     _defer_meshes = True
 
-    def _require_body_view(self):
-        # A new body can reuse the row without changing the previous view.
-        self._current_stage()
-        return super()._require_body_view()
-
     def _serialized_size(self) -> int:
         # Keep the quaternion check, without reading velocities just to count elements.
         self.get_position_orientation()
         return 7 + 6
-
-    def _detach(self):
-        self._rigid_prim_view = None
-        super()._detach()
 
 
 class NewtonKinematicLink(KinematicBodyAPI):
@@ -60,14 +51,10 @@ class NewtonClothLink(ClothAPI):
 
 
 class NewtonJoint(JointAPI):
-    def _detach(self):
-        self._articulation_view = None
-        super()._detach()
-
     def _bind_layout(self, scene, layout):
         # Drive schemas can change on an explicit refresh. The layout itself
         # comes from Newton and needs no USD load or post-load callback.
-        with bind_address(self, scene) as prim:
+        with bind_scene(self, scene) as prim:
             self._read_joint_properties(prim)
             self._layout = layout
             self.initialize()

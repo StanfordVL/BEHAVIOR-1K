@@ -1,6 +1,9 @@
 """State shared by simulated objects, links, joints and sensors."""
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
+
+from og_newton_runtime.entities import stage_views
 
 from omnigibson.utils.python_utils import Serializable
 
@@ -8,14 +11,48 @@ if TYPE_CHECKING:
     from omnigibson.scenes.scene_base import Scene
 
 
+@contextmanager
+def bind_scene(entity, scene, *, child=None):
+    """Publish the scene during setup and undo only this import on failure."""
+    assert not entity.loaded, f"Already loaded {entity.name}"
+    entity._scene = scene
+    try:
+        node = entity._bind_address(scene, child)
+        entity._loaded = True
+        entity._authoring = node
+        yield node
+        entity._current_stage()
+    except BaseException:
+        try:
+            if entity.loaded:
+                entity._detach()
+        finally:
+            entity._loaded = entity._initialized = False
+            del entity._scene
+        raise
+    finally:
+        vars(entity).pop("_authoring", None)
+
+
+def import_entity(entity, scene, *, child=None):
+    with bind_scene(entity, scene, child=child) as node:
+        entity._post_load()
+        return node
+
+
 class EntityState(Serializable):
     """Initialize the runtime before measuring its serialized state.
 
     Global objects can be assigned to the scene None. A missing scene means the
-    entity has never been inserted. Import and deletion belong to the caller.
+    entity has never been inserted. The concrete binding resolves the address.
     """
 
     _scene: "Scene | None"
+
+    if TYPE_CHECKING:
+
+        def _delete_node(self) -> bool: ...
+        def _detach(self) -> None: ...
 
     def __init__(self, name, load_config=None):
         self._name = name
@@ -43,6 +80,20 @@ class EntityState(Serializable):
     @property
     def state_size(self):
         return self._state_size
+
+    def load(self, scene):
+        """Publish physics views only after all setup callbacks succeed."""
+        with stage_views():
+            return import_entity(self, scene)
+
+    def _post_load(self):
+        """Finish setup while the imported node is available."""
+
+    def remove(self) -> None:
+        if not self._loaded:
+            raise ValueError("Cannot remove an entity that was never loaded.")
+        if self._delete_node():
+            self._detach()
 
     def _initialize(self):
         pass
