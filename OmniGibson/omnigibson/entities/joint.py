@@ -128,6 +128,10 @@ class JointAPI(UsdProperties, EntityState, Recreatable):
             joint_type=self._load_config.get("joint_type", JointType.JOINT),
         )
 
+    def _detach(self):
+        self._articulation_view = None
+        super()._detach()
+
     def _post_load(self):
         super()._post_load()
         self._read_joint_properties(self.prim)

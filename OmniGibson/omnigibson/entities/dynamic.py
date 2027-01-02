@@ -43,7 +43,13 @@ class DynamicBodyAPI(RigidBodyAPI):
             self._rigid_prim_view = sim.physics_backend.create_rigid_body_view(self.prim_path)
         super()._post_load()
 
+    def _detach(self):
+        self._rigid_prim_view = None
+        super()._detach()
+
     def _require_body_view(self):
+        # A replacement body may reuse a row even if the view has not changed.
+        self._check_target()
         view = self._rigid_prim_view
         if view is None:
             raise RuntimeError(f"No rigid body view for {self.name}")
